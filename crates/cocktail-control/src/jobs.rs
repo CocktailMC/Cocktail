@@ -862,3 +862,59 @@ mod tests {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// P3a：通用 Unit 的 Job 包装
+// ---------------------------------------------------------------------------
+
+fn generic_generation(state: &SharedState, id: &str) -> u64 {
+    state
+        .db
+        .try_conn()
+        .ok()
+        .and_then(|conn| crate::units::get(&conn, id).ok().flatten())
+        .map(|unit| unit.generation)
+        .unwrap_or(0)
+}
+
+pub async fn activate_generic_unit(
+    state: &SharedState,
+    id: &str,
+    trigger: &str,
+    client_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let generation = generic_generation(state, id);
+    run(
+        state,
+        JobSpec {
+            unit: id,
+            action: JobAction::Activate,
+            generation,
+            trigger,
+            client_key,
+        },
+        || crate::unit_driver::activate(state, id),
+    )
+    .await
+}
+
+pub async fn deactivate_generic_unit(
+    state: &SharedState,
+    id: &str,
+    trigger: &str,
+    client_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let generation = generic_generation(state, id);
+    run(
+        state,
+        JobSpec {
+            unit: id,
+            action: JobAction::Deactivate,
+            generation,
+            trigger,
+            client_key,
+        },
+        || crate::unit_driver::deactivate(state, id),
+    )
+    .await
+}

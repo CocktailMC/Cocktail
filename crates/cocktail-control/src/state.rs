@@ -44,6 +44,8 @@ pub struct AppState {
     pub ops: OpsRuntime,
     pub feed: RwLock<VecDeque<PanelEvent>>,
     pub node_live: RwLock<HashMap<String, NodeLive>>,
+    /// P3a：通用 Unit 的活句柄（driver 管理）。
+    pub unit_runtime: RwLock<HashMap<String, Arc<crate::instance::ProcessHandle>>>,
     pub plugin_host: String,
     pub plugin_token: String,
 
@@ -112,6 +114,7 @@ impl AppState {
             ops: OpsRuntime::new(),
             feed: RwLock::new(VecDeque::new()),
             node_live: RwLock::new(HashMap::new()),
+            unit_runtime: RwLock::new(HashMap::new()),
             plugin_host,
             plugin_token,
             plugins,
@@ -317,6 +320,7 @@ pub(crate) async fn test_state(db_path: &std::path::Path) -> SharedState {
         ops: OpsRuntime::new(),
         feed: RwLock::new(VecDeque::new()),
         node_live: RwLock::new(HashMap::new()),
+        unit_runtime: RwLock::new(HashMap::new()),
         plugin_host: String::new(),
         plugin_token: String::new(),
         plugins: std::sync::Mutex::new(crate::plugin_bridge::PluginRegistry::default()),

@@ -323,6 +323,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             desired     TEXT NOT NULL DEFAULT 'inactive',
             generation  INTEGER NOT NULL DEFAULT 0,
             node_id     TEXT,
+            driver      TEXT NOT NULL DEFAULT 'minecraft',
+            labels      TEXT NOT NULL DEFAULT '{}',
             created_at  TEXT NOT NULL,
             updated_at  TEXT NOT NULL
         );
@@ -374,6 +376,12 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(conn, "admins", name, decl)?;
+    }
+    for (name, decl) in [
+        ("driver", "TEXT NOT NULL DEFAULT 'minecraft'"),
+        ("labels", "TEXT NOT NULL DEFAULT '{}'"),
+    ] {
+        ensure_column(conn, "units", name, decl)?;
     }
     for (name, decl) in [
         ("token_hash", "TEXT"),

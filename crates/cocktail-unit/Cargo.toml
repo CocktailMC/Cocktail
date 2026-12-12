@@ -8,8 +8,6 @@ description = "Cocktail System — pure Unit/Job model, state machine and depend
 [dependencies]
 chrono.workspace = true
 serde.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true
 
 [lib]

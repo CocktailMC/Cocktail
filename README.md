@@ -42,6 +42,36 @@
 
 Docker 运行时可设 `--memory` / `--cpus`。多节点 Agent 已具备基础能力（心跳、远程命令下发），但断线期间的命令 seq/ack 持久化、远端网络监控尚未实现。
 
+### 通用 Unit（P3a）
+
+非 Minecraft 服务可以直接作为 `service` Unit 管理，不再需要创建实例：
+
+```bash
+# 查看内置模板与 Driver schema
+curl -s http://127.0.0.1:11011/api/v1/system/unit-templates
+curl -s http://127.0.0.1:11011/api/v1/system/unit-drivers
+
+# 创建一个 code-server（process Driver）
+curl -X POST http://127.0.0.1:11011/api/v1/system/units \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "code-server",
+    "driver": "process",
+    "spec": {
+      "command": "code-server",
+      "args": ["--bind-addr", "127.0.0.1:8080", "--auth", "none"],
+      "port": 8080
+    }
+  }'
+
+# 启动 / 停止 / 删除
+curl -X POST http://127.0.0.1:11011/api/v1/system/units/unit:<id>/activate
+curl -X POST http://127.0.0.1:11011/api/v1/system/units/unit:<id>/deactivate
+curl -X DELETE http://127.0.0.1:11011/api/v1/system/units/unit:<id>
+```
+
+P3a 的边界：只支持 `kind=service`、`driver=process`、本机放置；健康检查与自动重启尚未接入，停止使用强制终止。Minecraft 实例仍走 `instances` 表，`/instances` API 保持兼容。
+
 ---
 
 ## 开发启动

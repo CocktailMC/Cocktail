@@ -15,12 +15,16 @@ mod graph;
 mod job;
 mod key;
 mod state;
+mod unit_spec;
 
 pub use action::JobAction;
 pub use graph::{DepKind, Edge, GraphError, topological_layers};
 pub use job::Job;
 pub use key::{MAX_KEY_LEN, idempotency_key};
 pub use state::{JobState, TransitionError, ensure_transition, transition_allowed};
+pub use unit_spec::{
+    DesiredState, PlacementSpec, ResourceSpec, RestartSpec, UnitDeps, UnitKind, UnitSpec,
+};
 
 #[cfg(test)]
 mod tests {

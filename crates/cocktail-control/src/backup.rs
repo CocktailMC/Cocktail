@@ -202,7 +202,11 @@ pub fn create_snapshot(instance_id: &str, workdir: &str, label: &str) -> anyhow:
     }
     let now = Utc::now();
     let parent = latest_snapshot_id(instance_id)?;
-    let id = format!("{}", now.format("%Y%m%d-%H%M%S%.3f"));
+    let id = format!(
+        "{}-{}",
+        now.format("%Y%m%d-%H%M%S%.3f"),
+        crypto::random_token(6)
+    );
     let chain = chain_of(instance_id, parent.as_deref());
     let snapshot = Snapshot {
         id: id.clone(),
@@ -751,9 +755,21 @@ mod tests {
         fs::write(wd.join("new.txt"), b"hi").unwrap();
         let b = create_snapshot("i2", wd.to_str().unwrap(), "").unwrap();
         let (added, removed, changed) = diff_snapshots("i2", &a.id, &b.id).unwrap();
-        assert_eq!(added, vec!["new.txt".to_string()]);
-        assert_eq!(removed, vec!["gone.txt".to_string()]);
-        assert_eq!(changed, vec!["keep.txt".to_string()]);
+        assert_eq!(
+            added,
+            vec!["new.txt".to_string()],
+            "removed={removed:?} changed={changed:?}"
+        );
+        assert_eq!(
+            removed,
+            vec!["gone.txt".to_string()],
+            "added={added:?} changed={changed:?}"
+        );
+        assert_eq!(
+            changed,
+            vec!["keep.txt".to_string()],
+            "added={added:?} removed={removed:?}"
+        );
         std::env::set_current_dir(prev).unwrap();
     }
 

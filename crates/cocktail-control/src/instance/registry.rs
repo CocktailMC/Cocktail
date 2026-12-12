@@ -870,6 +870,9 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
             reconcile_one(state, &id, desired, status).await;
         }
     }
+
+    // P3a：通用 Unit（process Driver）的 reattach 与期望状态对齐。
+    crate::unit_driver::reconcile(state).await;
 }
 
 async fn reconcile_one(

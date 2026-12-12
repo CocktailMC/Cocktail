@@ -2,17 +2,51 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use cocktail_unit::JobState;
+use std::collections::BTreeMap;
+
+use cocktail_unit::{DesiredState, JobState, PlacementSpec, UnitKind, UnitSpec};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::api::handlers::{ApiError, ErrorBody, bad_request, db_conn, not_found};
 use crate::jobs;
 use crate::state::SharedState;
+use crate::unit_driver;
 use crate::units;
 
 #[derive(Debug, Deserialize)]
 pub struct UnitQuery {
     pub kind: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateUnitBody {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Option<String>,
+    pub driver: String,
+    #[serde(default)]
+    pub desired: Option<String>,
+    #[serde(default)]
+    pub labels: BTreeMap<String, String>,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub spec: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUnitBody {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub desired: Option<String>,
+    #[serde(default)]
+    pub labels: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub node: Option<String>,
+    #[serde(default)]
+    pub spec: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,11 +122,178 @@ pub async fn get_unit(
     State(state): State<SharedState>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
+    unit_driver::refresh(&state, &id).await;
     let conn = db_conn(&state)?;
     let unit = units::get(&conn, &id)
         .map_err(|err| bad_request(err.to_string()))?
         .ok_or_else(|| not_found("unit not found"))?;
     Ok(Json(unit))
+}
+
+pub async fn list_unit_drivers() -> impl IntoResponse {
+    Json(serde_json::json!([
+        {
+            "id": "process",
+            "kinds": ["service"],
+            "schema": crate::unit_driver::schema()
+        }
+    ]))
+}
+
+pub async fn list_unit_templates() -> impl IntoResponse {
+    Json(serde_json::json!([
+        {
+            "id": "code-server",
+            "name": "code-server",
+            "kind": "service",
+            "driver": "process",
+            "description": "VS Code in the browser",
+            "spec": {
+                "command": "code-server",
+                "args": ["--bind-addr", "127.0.0.1:8080", "--auth", "none"],
+                "port": 8080
+            }
+        },
+        {
+            "id": "python-http",
+            "name": "Python HTTP server",
+            "kind": "service",
+            "driver": "process",
+            "description": "Static file server on 8000",
+            "spec": {
+                "command": "python3",
+                "args": ["-m", "http.server", "8000", "--bind", "127.0.0.1"],
+                "port": 8000
+            }
+        }
+    ]))
+}
+
+pub async fn create_unit(
+    State(state): State<SharedState>,
+    Json(body): Json<CreateUnitBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(bad_request("name is required"));
+    }
+    let kind = match body.kind.as_deref() {
+        Some(raw) => {
+            UnitKind::parse(raw).ok_or_else(|| bad_request(format!("unknown unit kind: {raw}")))?
+        }
+        None => UnitKind::Service,
+    };
+    let desired = match body.desired.as_deref() {
+        Some(raw) => DesiredState::parse(raw)
+            .ok_or_else(|| bad_request(format!("unknown desired state: {raw}")))?,
+        None => DesiredState::Inactive,
+    };
+    let spec = UnitSpec {
+        kind,
+        driver: body.driver,
+        desired,
+        deps: Default::default(),
+        placement: PlacementSpec {
+            node: body.node,
+            labels: BTreeMap::new(),
+        },
+        resources: Default::default(),
+        restart: Default::default(),
+        labels: body.labels,
+        driver_spec: body.spec,
+    };
+    if let Err(err) = unit_driver::validate_spec(&spec) {
+        return Err(bad_request(err.to_string()));
+    }
+    let conn = db_conn(&state)?;
+    let unit =
+        units::create_generic(&conn, name, &spec).map_err(|err| bad_request(err.to_string()))?;
+    Ok((StatusCode::CREATED, Json(unit)))
+}
+
+pub async fn update_unit(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    Json(body): Json<UpdateUnitBody>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !units::is_generic(&id) {
+        return Err(bad_request("unit is managed by an adapter"));
+    }
+    let conn = db_conn(&state)?;
+    let current = units::get(&conn, &id)
+        .map_err(|err| bad_request(err.to_string()))?
+        .ok_or_else(|| not_found("unit not found"))?;
+    drop(conn);
+    let mut next = units::generic_spec(&current).map_err(|err| bad_request(err.to_string()))?;
+    if let Some(spec) = body.spec {
+        next.driver_spec = spec;
+    }
+    if let Some(desired) = body.desired.as_deref() {
+        next.desired = DesiredState::parse(desired)
+            .ok_or_else(|| bad_request(format!("unknown desired state: {desired}")))?;
+    }
+    if let Some(labels) = body.labels {
+        next.labels = labels;
+    }
+    if let Some(node) = body.node {
+        next.placement.node = Some(node);
+    }
+    if let Err(err) = unit_driver::validate_spec(&next) {
+        return Err(bad_request(err.to_string()));
+    }
+    let name = body
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let conn = db_conn(&state)?;
+    units::update_generic(&conn, &id, name, Some(&next), None)
+        .map(Json)
+        .map_err(|err| bad_request(err.to_string()))
+}
+
+pub async fn delete_unit(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !units::is_generic(&id) {
+        return Err(bad_request("unit is managed by an adapter"));
+    }
+    {
+        let conn = db_conn(&state)?;
+        units::get(&conn, &id)
+            .map_err(|err| bad_request(err.to_string()))?
+            .ok_or_else(|| not_found("unit not found"))?;
+    }
+    // 删除前总是尝试停一次，避免 failed 状态下留下孤儿进程。
+    unit_driver::deactivate(&state, &id)
+        .await
+        .map_err(|err| bad_request(err.to_string()))?;
+    let conn = db_conn(&state)?;
+    units::delete_generic(&conn, &id).map_err(|err| bad_request(err.to_string()))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_unit_actions(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let conn = db_conn(&state)?;
+    let unit = units::get(&conn, &id)
+        .map_err(|err| bad_request(err.to_string()))?
+        .ok_or_else(|| not_found("unit not found"))?;
+    Ok(Json(unit_driver::action_defs(&unit.driver)))
+}
+
+pub async fn invoke_unit_action(
+    State(state): State<SharedState>,
+    Path((id, action)): Path<(String, String)>,
+    Json(params): Json<Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    unit_driver::invoke(&state, &id, &action, params)
+        .await
+        .map(Json)
+        .map_err(|err| bad_request(err.to_string()))
 }
 
 pub async fn activate_unit(
@@ -106,6 +307,13 @@ pub async fn activate_unit(
             .map_err(|err| bad_request(err.to_string()))?
             .ok_or_else(|| not_found("unit not found"))?
     };
+    if units::is_generic(&id) {
+        jobs::activate_generic_unit(&state, &id, "api", jobs::client_key(&headers))
+            .await
+            .map_err(|err| bad_request(err.to_string()))?;
+        unit_driver::refresh(&state, &id).await;
+        return unit_after(&state, &id);
+    }
     if !matches!(unit.kind.as_str(), "group" | "service") {
         return Err(bad_request(format!(
             "unit kind {} cannot be activated directly",
@@ -131,6 +339,13 @@ pub async fn deactivate_unit(
             .map_err(|err| bad_request(err.to_string()))?
             .ok_or_else(|| not_found("unit not found"))?
     };
+    if units::is_generic(&id) {
+        jobs::deactivate_generic_unit(&state, &id, "api", jobs::client_key(&headers))
+            .await
+            .map_err(|err| bad_request(err.to_string()))?;
+        unit_driver::refresh(&state, &id).await;
+        return unit_after(&state, &id);
+    }
     if !matches!(unit.kind.as_str(), "group" | "service") {
         return Err(bad_request(format!(
             "unit kind {} cannot be deactivated directly",
@@ -264,6 +479,113 @@ mod tests {
             &format!("/api/v1/system/units/network:{instance_id}/activate"),
             None,
             None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn generic_process_unit_lifecycle() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let workdir = tmp.path().join("work");
+
+        let (status, body) = request(
+            &state,
+            "POST",
+            "/api/v1/system/units",
+            None,
+            Some(serde_json::json!({
+                "name": "sleepy",
+                "driver": "process",
+                "spec": {
+                    "command": "/bin/cat",
+                    "workdir": workdir.to_str().unwrap()
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = body["id"].as_str().unwrap().to_string();
+        assert!(id.starts_with("unit:"));
+        assert_eq!(body["driver"], "process");
+        assert_eq!(body["desired"], "inactive");
+        assert_eq!(body["state"]["active_state"], "inactive");
+
+        let (status, templates) =
+            request(&state, "GET", "/api/v1/system/unit-templates", None, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(templates.as_array().unwrap().len(), 2);
+
+        let (status, body) = request(
+            &state,
+            "POST",
+            &format!("/api/v1/system/units/{id}/activate"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["state"]["active_state"], "active");
+        assert!(body["instances"][0]["pid"].as_u64().unwrap_or_default() > 0);
+
+        let (status, body) = request(
+            &state,
+            "GET",
+            &format!("/api/v1/system/units/{id}/actions"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body[0]["name"], "command");
+
+        let (status, _) = request(
+            &state,
+            "POST",
+            &format!("/api/v1/system/units/{id}/deactivate"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, body) = request(
+            &state,
+            "GET",
+            &format!("/api/v1/system/units/{id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["state"]["active_state"], "inactive");
+
+        let (status, _) = request(
+            &state,
+            "DELETE",
+            &format!("/api/v1/system/units/{id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn generic_unit_rejects_unknown_driver() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let (status, _) = request(
+            &state,
+            "POST",
+            "/api/v1/system/units",
+            None,
+            Some(serde_json::json!({
+                "name": "dockerish",
+                "driver": "docker",
+                "spec": {"image": "alpine"}
+            })),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);

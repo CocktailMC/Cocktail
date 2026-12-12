@@ -60,10 +60,12 @@ pub struct UnitInstanceView {
 pub struct UnitView {
     pub id: String,
     pub kind: String,
+    pub driver: String,
     pub name: String,
     pub desired: String,
     pub generation: u64,
     pub node_id: Option<String>,
+    pub labels: std::collections::BTreeMap<String, String>,
     pub spec: Value,
     pub created_at: String,
     pub updated_at: String,
@@ -305,8 +307,9 @@ pub fn sync_snapshot(
         for unit in adapt(inst, schedules) {
             keep.insert(unit.id.clone());
             tx.execute(
-                "INSERT INTO units (id, kind, name, spec, desired, generation, node_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                "INSERT INTO units
+                    (id, kind, name, spec, desired, generation, node_id, driver, labels, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT(id) DO UPDATE SET
                     kind = excluded.kind,
                     name = excluded.name,
@@ -314,6 +317,8 @@ pub fn sync_snapshot(
                     desired = excluded.desired,
                     generation = excluded.generation,
                     node_id = excluded.node_id,
+                    driver = excluded.driver,
+                    labels = excluded.labels,
                     updated_at = excluded.updated_at",
                 params![
                     &unit.id,
@@ -323,6 +328,8 @@ pub fn sync_snapshot(
                     unit.desired,
                     inst.generation as i64,
                     &unit.node_id,
+                    "minecraft",
+                    "{}",
                     inst.created_at.to_rfc3339(),
                     inst.updated_at.to_rfc3339(),
                 ],
@@ -407,10 +414,12 @@ fn read_unit(row: &Row<'_>) -> rusqlite::Result<UnitView> {
     Ok(UnitView {
         id: row.get("id")?,
         kind: row.get("kind")?,
+        driver: row.get("driver")?,
         name: row.get("name")?,
         desired: row.get("desired")?,
         generation: row.get::<_, i64>("generation")?.max(0) as u64,
         node_id: row.get("node_id")?,
+        labels: serde_json::from_str(&row.get::<_, String>("labels")?).unwrap_or_default(),
         spec,
         created_at: row.get("created_at")?,
         updated_at: row.get("updated_at")?,
@@ -463,7 +472,8 @@ fn load_instances(conn: &Connection, unit_id: &str) -> anyhow::Result<Vec<UnitIn
 }
 
 pub fn list(conn: &Connection, kind: Option<&str>) -> anyhow::Result<Vec<UnitView>> {
-    let sql = "SELECT id, kind, name, spec, desired, generation, node_id, created_at, updated_at
+    let sql = "SELECT id, kind, name, spec, desired, generation, node_id, driver, labels,
+                      created_at, updated_at
                FROM units WHERE (?1 IS NULL OR kind = ?1) ORDER BY kind ASC, id ASC";
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params![kind], read_unit)?;
@@ -482,7 +492,8 @@ pub fn list(conn: &Connection, kind: Option<&str>) -> anyhow::Result<Vec<UnitVie
 pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Option<UnitView>> {
     let mut unit = conn
         .query_row(
-            "SELECT id, kind, name, spec, desired, generation, node_id, created_at, updated_at
+            "SELECT id, kind, name, spec, desired, generation, node_id, driver, labels,
+                    created_at, updated_at
              FROM units WHERE id = ?1",
             params![id],
             read_unit,
@@ -500,9 +511,10 @@ pub fn local_services(state: &SharedState) -> Vec<LocalService> {
     let Ok(conn) = state.db.try_conn() else {
         return Vec::new();
     };
-    let Ok(mut stmt) =
-        conn.prepare("SELECT id, spec, desired, node_id FROM units WHERE kind = 'service'")
-    else {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, spec, desired, node_id FROM units
+             WHERE kind = 'service' AND driver = 'minecraft'",
+    ) else {
         return Vec::new();
     };
     let Ok(rows) = stmt.query_map([], |row| {
@@ -559,6 +571,181 @@ pub fn instance_id_for(state: &SharedState, unit_id: &str) -> anyhow::Result<Str
 // ---------------------------------------------------------------------------
 // 测试
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 通用 Unit（P3a）
+// ---------------------------------------------------------------------------
+
+/// P3a 生成的通用 Unit ID 前缀；适配器 Unit 使用 `group:/service:/...`。
+pub const GENERIC_PREFIX: &str = "unit:";
+
+pub fn is_generic(id: &str) -> bool {
+    id.starts_with(GENERIC_PREFIX)
+}
+
+pub fn generic_spec(unit: &UnitView) -> anyhow::Result<cocktail_unit::UnitSpec> {
+    serde_json::from_value(unit.spec.clone()).map_err(|e| anyhow::anyhow!("invalid unit spec: {e}"))
+}
+
+pub fn generic_units(conn: &Connection) -> anyhow::Result<Vec<UnitView>> {
+    Ok(list(conn, None)?
+        .into_iter()
+        .filter(|unit| is_generic(&unit.id))
+        .collect())
+}
+
+pub fn create_generic(
+    conn: &Connection,
+    name: &str,
+    spec: &cocktail_unit::UnitSpec,
+) -> anyhow::Result<UnitView> {
+    spec.validate_core().map_err(anyhow::Error::msg)?;
+    let id = format!("{GENERIC_PREFIX}{}", uuid::Uuid::new_v4());
+    let now = Utc::now().to_rfc3339();
+    let node = spec
+        .placement
+        .node
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "local".into());
+    conn.execute(
+        "INSERT INTO units
+            (id, kind, name, spec, desired, generation, node_id, driver, labels, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?9)",
+        params![
+            &id,
+            spec.kind.as_str(),
+            name,
+            serde_json::to_string(spec)?,
+            spec.desired.as_str(),
+            &node,
+            &spec.driver,
+            serde_json::to_string(&spec.labels)?,
+            &now,
+        ],
+    )?;
+    conn.execute(
+        "INSERT INTO unit_state (unit_id, active_state, sub_state, healthy, observed_at, last_error)
+         VALUES (?1, 'inactive', 'dead', NULL, ?2, NULL)
+         ON CONFLICT(unit_id) DO NOTHING",
+        params![&id, &now],
+    )?;
+    get(conn, &id)?.ok_or_else(|| anyhow::anyhow!("unit disappeared after create"))
+}
+
+pub fn update_generic(
+    conn: &Connection,
+    id: &str,
+    name: Option<&str>,
+    spec: Option<&cocktail_unit::UnitSpec>,
+    labels: Option<&std::collections::BTreeMap<String, String>>,
+) -> anyhow::Result<UnitView> {
+    let current = get(conn, id)?.ok_or_else(|| anyhow::anyhow!("unit not found"))?;
+    anyhow::ensure!(is_generic(id), "unit {id} is managed by an adapter");
+    let mut next = match spec {
+        Some(spec) => spec.clone(),
+        None => generic_spec(&current)?,
+    };
+    if let Some(labels) = labels {
+        next.labels = labels.clone();
+    }
+    let name = name.unwrap_or(&current.name).to_string();
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE units SET name = ?1, spec = ?2, desired = ?3, driver = ?4,
+            labels = ?5, node_id = ?6, generation = generation + 1, updated_at = ?7
+         WHERE id = ?8",
+        params![
+            &name,
+            serde_json::to_string(&next)?,
+            next.desired.as_str(),
+            &next.driver,
+            serde_json::to_string(&next.labels)?,
+            next.placement.node.as_deref().unwrap_or("local"),
+            &now,
+            id,
+        ],
+    )?;
+    get(conn, id)?.ok_or_else(|| anyhow::anyhow!("unit disappeared after update"))
+}
+
+pub fn delete_generic(conn: &Connection, id: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(is_generic(id), "unit {id} is managed by an adapter");
+    let changed = conn.execute("DELETE FROM units WHERE id = ?1", params![id])?;
+    anyhow::ensure!(changed == 1, "unit not found");
+    Ok(())
+}
+
+pub fn set_desired(
+    conn: &Connection,
+    id: &str,
+    desired: cocktail_unit::DesiredState,
+) -> anyhow::Result<()> {
+    let changed = conn.execute(
+        "UPDATE units SET desired = ?1, generation = generation + 1, updated_at = ?2
+         WHERE id = ?3",
+        params![desired.as_str(), Utc::now().to_rfc3339(), id],
+    )?;
+    anyhow::ensure!(changed == 1, "unit not found");
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn set_observed(
+    conn: &Connection,
+    id: &str,
+    active_state: &str,
+    sub_state: &str,
+    healthy: Option<bool>,
+    pid: Option<u32>,
+    invocation: Option<&str>,
+    node: Option<&str>,
+    last_error: Option<&str>,
+) -> anyhow::Result<()> {
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO unit_state (unit_id, active_state, sub_state, healthy, observed_at, last_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(unit_id) DO UPDATE SET
+            active_state = excluded.active_state,
+            sub_state = excluded.sub_state,
+            healthy = excluded.healthy,
+            observed_at = excluded.observed_at,
+            last_error = excluded.last_error",
+        params![
+            id,
+            active_state,
+            sub_state,
+            healthy.map(|v| if v { 1 } else { 0 }),
+            &now,
+            last_error,
+        ],
+    )?;
+    conn.execute(
+        "INSERT INTO unit_instances
+            (unit_id, replica, node_id, active_state, sub_state, healthy, invocation_id, pid, observed_at)
+         VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(unit_id, replica) DO UPDATE SET
+            node_id = excluded.node_id,
+            active_state = excluded.active_state,
+            sub_state = excluded.sub_state,
+            healthy = excluded.healthy,
+            invocation_id = excluded.invocation_id,
+            pid = excluded.pid,
+            observed_at = excluded.observed_at",
+        params![
+            id,
+            node.unwrap_or("local"),
+            active_state,
+            sub_state,
+            healthy.map(|v| if v { 1 } else { 0 }),
+            invocation,
+            pid.map(i64::from),
+            &now,
+        ],
+    )?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

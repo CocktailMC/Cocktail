@@ -39,6 +39,7 @@ mod storage;
 mod supervisor;
 mod totp;
 mod tutorials;
+mod unit_driver;
 mod units;
 mod util;
 mod wincompat;
