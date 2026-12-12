@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::http::header;
 use axum::response::IntoResponse;
@@ -62,22 +63,31 @@ pub async fn accept_eula(
 pub async fn start_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::start_instance(&state, &id).await)
+    map_result(
+        crate::jobs::start_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
+    )
 }
 
 pub async fn stop_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::stop_instance(&state, &id).await)
+    map_result(
+        crate::jobs::stop_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
+    )
 }
 
 pub async fn restart_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::restart_instance(&state, &id).await)
+    map_result(
+        crate::jobs::restart_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
+    )
 }
 
 pub async fn delete_instance(

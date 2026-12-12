@@ -10,6 +10,12 @@ const UPLOAD_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/api/v1/health", get(handlers::health))
+        .route("/api/v1/system/jobs", get(handlers::list_jobs))
+        .route("/api/v1/system/jobs/{id}", get(handlers::get_job))
+        .route(
+            "/api/v1/system/jobs/{id}/cancel",
+            post(handlers::cancel_job),
+        )
         .route("/api/v1/update/status", get(handlers::update_status))
         .route("/api/v1/update/assets", get(handlers::update_assets))
         .route("/api/v1/tutorials", get(handlers::list_tutorials))

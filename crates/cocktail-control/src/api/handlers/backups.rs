@@ -1,5 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 
@@ -17,8 +18,11 @@ pub async fn list_backups(
 pub async fn create_backup(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::create_backup(&state, &id).await)
+    map_result(
+        crate::jobs::create_backup(&state, &id, "api", crate::jobs::client_key(&headers)).await,
+    )
 }
 
 pub async fn delete_backup(

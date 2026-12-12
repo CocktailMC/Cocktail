@@ -16,6 +16,7 @@ mod identity;
 mod init_client;
 mod instance;
 mod java;
+mod jobs;
 mod metrics;
 mod netops;
 mod openapi;
@@ -503,6 +504,7 @@ pub async fn run_plane() -> anyhow::Result<()> {
     // 消费 init→control 的事件推送（log 打点 + 映射进实例事件总线）。
     spawn_init_event_consumer(Arc::clone(&state));
     instance::reattach_running(&state).await;
+    jobs::recover(&state).await;
     state.spawn_scheduler();
     state.spawn_reconciler();
     crate::ops::spawn(&state);
@@ -606,6 +608,10 @@ fn resolve_web_root() -> Option<PathBuf> {
 
 fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
     let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if path.starts_with("/api/v1/system") {
+        // P1 复用现有权限：读走 view，写（取消）走 settings。
+        return if read { "view" } else { "settings" };
+    }
     if path.starts_with("/api/v1/bans") {
         if read {
             return "players";

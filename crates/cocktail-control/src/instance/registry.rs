@@ -1891,7 +1891,13 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
     for sched in due {
         match sched.kind {
             ScheduleKind::Backup => {
-                let _ = create_backup(state, &sched.instance_id).await;
+                let _ = crate::jobs::create_backup(
+                    state,
+                    &sched.instance_id,
+                    &format!("schedule:{}", sched.id),
+                    None,
+                )
+                .await;
                 let keep = get_instance(state, &sched.instance_id)
                     .await
                     .map(|v| v.spec.backup_keep.max(1))
@@ -1899,7 +1905,13 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
                 let _ = files::prune_backups(&sched.instance_id, keep).await;
             }
             ScheduleKind::Restart => {
-                let _ = restart_instance(state, &sched.instance_id).await;
+                let _ = crate::jobs::restart_instance(
+                    state,
+                    &sched.instance_id,
+                    &format!("schedule:{}", sched.id),
+                    None,
+                )
+                .await;
             }
             ScheduleKind::Command => {
                 if let Some(cmd) = &sched.command {

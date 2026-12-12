@@ -1,0 +1,17 @@
+[package]
+name = "cocktail-unit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cocktail System — pure Unit/Job model, state machine and dependency graph"
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lib]
+name = "cocktail_unit"
+path = "src/lib.rs"

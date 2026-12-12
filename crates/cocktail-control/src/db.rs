@@ -255,6 +255,63 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             last_fired TEXT,
             created_at TEXT NOT NULL
         );
+
+        -- Cocktail System P1：Job 日志。字段按 RFC §7.2 预留，
+        -- 当前 embedded 执行器只使用其中一部分。
+        CREATE TABLE IF NOT EXISTS jobs (
+            id              TEXT PRIMARY KEY,
+            unit_id         TEXT,
+            action          TEXT NOT NULL,
+            generation      INTEGER NOT NULL,
+            parent_id       TEXT,
+            replica         INTEGER,
+            state           TEXT NOT NULL,
+            blocked_reason  TEXT,
+            priority        INTEGER NOT NULL DEFAULT 100,
+            node_id         TEXT,
+            allocation_id   TEXT,
+            idempotency_key TEXT NOT NULL,
+            attempts        INTEGER NOT NULL DEFAULT 0,
+            max_attempts    INTEGER NOT NULL DEFAULT 3,
+            deadline_at     TEXT,
+            created_at      TEXT NOT NULL,
+            started_at      TEXT,
+            finished_at     TEXT,
+            error           TEXT,
+            result          TEXT,
+            actor           TEXT,
+            actor_role      TEXT,
+            seq             INTEGER NOT NULL DEFAULT 0,
+            UNIQUE (idempotency_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_jobs_state ON jobs(state, priority, created_at);
+        CREATE INDEX IF NOT EXISTS idx_jobs_unit ON jobs(unit_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS job_deps (
+            job_id     TEXT NOT NULL,
+            depends_on TEXT NOT NULL,
+            kind       TEXT NOT NULL,
+            PRIMARY KEY (job_id, depends_on, kind)
+        );
+
+        CREATE TABLE IF NOT EXISTS job_events (
+            seq     INTEGER PRIMARY KEY AUTOINCREMENT,
+            at      TEXT NOT NULL,
+            job_id  TEXT,
+            unit_id TEXT,
+            kind    TEXT NOT NULL,
+            data    TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_job_events_job ON job_events(job_id, seq);
+
+        CREATE TABLE IF NOT EXISTS resource_locks (
+            key         TEXT PRIMARY KEY,
+            job_id      TEXT NOT NULL,
+            acquired_at TEXT NOT NULL,
+            expires_at  TEXT
+        );
         "#,
     )?;
     for (name, decl) in [

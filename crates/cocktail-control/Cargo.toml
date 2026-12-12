@@ -40,6 +40,7 @@ extism = "1.10"
 r2d2 = "0.8"
 r2d2_sqlite = "0.25"
 cocktail-shared = { path = "../cocktail-shared" }
+cocktail-unit = { path = "../cocktail-unit" }
 
 [dev-dependencies]
 tempfile = "3"

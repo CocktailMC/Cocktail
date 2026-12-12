@@ -451,6 +451,7 @@ dependencies = [
  "chrono",
  "cocktail-init",
  "cocktail-shared",
+ "cocktail-unit",
  "extism",
  "flate2",
  "futures-util",
@@ -568,6 +569,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "cocktail-unit"
+version = "26.4.11-DP"
+dependencies = [
+ "chrono",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

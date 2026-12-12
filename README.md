@@ -104,6 +104,7 @@ cd admin && npm install && npm run dev
 | `COCKTAIL_PLUGIN_TOKEN` | .NET 插件宿主与控制面之间的认证 Token |
 | `COCKTAIL_PLUGIN_DIR` | 插件目录，默认 `data/plugins` |
 | `COCKTAIL_PLUGIN_AUTOSTART` | 插件宿主是否自启动，默认 `1` |
+| `COCKTAIL_JOBS` | 设为 `0` 关闭 Job 日志，回退到直接执行（默认开启；P1 内核，见 `.trae/documents/cocktail-system-rfc.md`） |
 
 数据目录（相对工作目录）：
 
@@ -168,6 +169,7 @@ winget install WiXToolset.WiXToolset
 ```
 Cocktail/
   crates/cocktail-control   控制面（Axum + SQLite）
+  crates/cocktail-unit      Unit/Job 内核：状态机、依赖图、幂等键
   admin/                    React 管理端
   packaging/                systemd / env / WiX
   scripts/                  deb、rpm、msi 打包
