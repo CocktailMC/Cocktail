@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |:---|:---|
-| 状态 | Draft v0.3（D1/D9 已决，P1 已落地） |
+| 状态 | Draft v0.4（D1/D9 已决，P1/P2 已落地） |
 | 日期 | 2026-12-06 |
 | 关联 | [cocktail-init-split.md](cocktail-init-split.md) |
 | 适用版本 | 26.4.11-DP 之后 |
@@ -863,7 +863,8 @@ cocktail-agent ──► cocktail-runtime + cocktail-shared
 |:---|:---|:---|
 | `supervisor.rs` | `unit::deps` + `cocktail-runtime::supervisor` | 依赖/顺序语义进 unit；重启/退避/日志轮转留 runtime |
 | `workflow.rs` | `system::scheduler` 基础 | DAG/环检测/Cron/重试/审计链复用；workflow 变模板 |
-| `instance/registry.rs` | `system::manager` 的 service 适配器 | 启动逻辑改为 Job；reconcile/reattach 保留 |
+| `instance/registry.rs` | `system::manager` 的 service 适配器 | 启动逻辑改为 Job；reconcile 读 `units`，reattach 保留 |
+| 新增 `units.rs`（P2） | Unit Manager | Instance→Group 适配、状态投影、`/system/units` |
 | `instance/runtime.rs` | `cocktail-runtime` 客户端 | 句柄归节点，control 只观测 |
 | `init/registry.rs` | `cocktail-runtime::executor` | launch/adopt 保留；增加幂等表 |
 | `cluster.rs` / `agent_runtime.rs` | `cocktail-agent` + 协议 | 补 outbox/ack/重放 |
@@ -893,6 +894,10 @@ cocktail-agent ──► cocktail-runtime + cocktail-shared
 | GET | `/api/v1/system/jobs` | `system.view` | 过滤 unit/state |
 | GET | `/api/v1/system/jobs/{id}` | `system.view` | 详情 + 事件 |
 | POST | `/api/v1/system/jobs/{id}/cancel` | `system.manage` | 取消 |
+| GET | `/api/v1/system/units` | `system.view` | Unit 列表（可 `?kind=`） |
+| GET | `/api/v1/system/units/{id}` | `system.view` | 详情 + 状态 + 实例 |
+| POST | `/api/v1/system/units/{id}/activate` | `start` | group/service 启动（走 Job） |
+| POST | `/api/v1/system/units/{id}/deactivate` | `stop` | group/service 停止（走 Job） |
 | GET | `/api/v1/system/allocations` | `system.view` | 放置视图 |
 
 约定：
@@ -963,6 +968,31 @@ RBAC 新增 `system.view` / `system.manage`，加入 `ALL_PERMISSIONS`；内置�
 - 创建/启停/重启/删除走 Unit；
 - control 重启后状态不漂移，崩溃循环按策略退避；
 - 旧 API 契约测试通过。
+
+**落地记录（2026-12-12）**：
+
+- 新增 `units` / `unit_state` / `unit_instances` 表（`unit_state` / `unit_instances` 对 `units` 级联删除）。
+- `units.rs` 把每个 Instance 适配为四个 Unit：
+  - `group:<id>`（members = service/network/timer）
+  - `service:<id>`（runtime、core、port、workdir、node）
+  - `network:<id>`（暂委托 netops 全局规则）
+  - `timer:<id>`（backup_hour + 该实例的 schedules）
+- `state.persist()` 在同一事务里写 instances 后同步 Units；`AppState::new()` 启动时回填，老库无需手动迁移。
+- `reconcile_local` 的期望状态改为读取 `service:*` Unit；实例仅作为运行时投影提供状态。Unit 缺失时回退到实例字段，保证迁移期不会停止对账。
+- Job 的 `unit` 引用改为 `service:<instance>`（P1 历史行的裸实例 ID 仍可解析）。
+- `/api/v1/instances` 保持原契约；新增：
+  - `GET /api/v1/system/units?kind=`
+  - `GET /api/v1/system/units/{id}`
+  - `POST /api/v1/system/units/{id}/activate`（group/service）
+  - `POST /api/v1/system/units/{id}/deactivate`
+- 插件铺路：Unit 的 `kind` / `spec` 是开放 JSON；本模块只清理 `group:/service:/network:/timer:` 前缀，`plugin.<id>` Unit 不会被适配器删除。插件可通过 system API 读取 Unit 与状态，后续可用同一套 id 引用。
+- 验证：`cargo test -p cocktail-control --lib` 272 通过（新增 4 个 Unit 适配测试 + 1 个 API 测试）；旧实例 API 测试全部保留通过。
+
+**P2 的边界**：
+
+- Instance 仍是运行时与持久化的主数据，Units 是派生投影；完整反转（从 units 恢复实例）留到 P3。
+- `network` Unit 尚未真正下发 per-instance 规则，`timer` 的触发仍由现有 scheduler 执行；它们先建立状态与身份。
+- 插件目前只读 Unit，写插件 Unit 的 API 与权限模型留到插件阶段。
 
 ### P2.5 Runtime 独立化（1–2 周）
 
@@ -1094,3 +1124,4 @@ node.online / node.offline / node.capacity_changed
 | 2026-12-06 | v0.1 | 初稿：对象模型、状态机、Schema、协议、路线 |
 | 2026-12-06 | v0.2 | D1 定为独立 manager（按需 detached + embedded 兼容）；D9 定为 capability broker；新增 P2.5 |
 | 2026-12-06 | v0.3 | P1 落地：cocktail-unit、Job 表、幂等包装、system jobs API、重启恢复 |
+| 2026-12-12 | v0.4 | P2 落地：units/unit_state/unit_instances、Instance→Group 适配、reconcile 读 Unit、system units API |

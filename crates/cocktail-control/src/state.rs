@@ -76,6 +76,11 @@ impl AppState {
                 tracing::warn!(error = %e, "ensure local node");
             }
             let (instances, schedules) = hydrate_state(&conn);
+            let snapshot: Vec<Instance> =
+                instances.values().map(Instance::persist_snapshot).collect();
+            if let Err(e) = crate::units::sync_snapshot(&conn, &snapshot, &schedules) {
+                tracing::warn!(error = %e, "sync units from hydrated instances");
+            }
             let setup_pending = crate::auth::setup_required(&conn).unwrap_or(true);
             (instances, schedules, setup_pending)
         };
@@ -255,6 +260,7 @@ impl AppState {
         {
             let conn = self.db.try_conn().map_err(anyhow::Error::from)?;
             db::replace_instances(&conn, &instances)?;
+            crate::units::sync_snapshot(&conn, &instances, &schedules)?;
         }
 
         let path = PathBuf::from(STATE_PATH);

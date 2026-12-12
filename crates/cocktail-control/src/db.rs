@@ -312,6 +312,45 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             acquired_at TEXT NOT NULL,
             expires_at  TEXT
         );
+
+        -- Cocktail System P2：Unit 化资源。instances 仍是运行时投影，
+        -- units 承载期望状态；插件可使用 kind = 'plugin.<id>' 扩展。
+        CREATE TABLE IF NOT EXISTS units (
+            id          TEXT PRIMARY KEY,
+            kind        TEXT NOT NULL,
+            name        TEXT NOT NULL,
+            spec        TEXT NOT NULL,
+            desired     TEXT NOT NULL DEFAULT 'inactive',
+            generation  INTEGER NOT NULL DEFAULT 0,
+            node_id     TEXT,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_units_kind ON units(kind, desired);
+        CREATE INDEX IF NOT EXISTS idx_units_node ON units(node_id);
+
+        CREATE TABLE IF NOT EXISTS unit_state (
+            unit_id       TEXT PRIMARY KEY REFERENCES units(id) ON DELETE CASCADE,
+            active_state  TEXT NOT NULL,
+            sub_state     TEXT NOT NULL DEFAULT '',
+            healthy       INTEGER,
+            observed_at   TEXT,
+            last_error    TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS unit_instances (
+            unit_id       TEXT NOT NULL REFERENCES units(id) ON DELETE CASCADE,
+            replica       INTEGER NOT NULL DEFAULT 0,
+            node_id       TEXT,
+            active_state  TEXT NOT NULL,
+            sub_state     TEXT NOT NULL DEFAULT '',
+            healthy       INTEGER,
+            invocation_id TEXT,
+            pid           INTEGER,
+            observed_at   TEXT,
+            PRIMARY KEY (unit_id, replica)
+        );
         "#,
     )?;
     for (name, decl) in [

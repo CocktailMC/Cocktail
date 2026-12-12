@@ -1,4 +1,4 @@
-mod handlers;
+pub(crate) mod handlers;
 
 use axum::Router;
 use axum::routing::{any, delete, get, post, put};
@@ -10,6 +10,16 @@ const UPLOAD_BODY_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub fn router() -> Router<SharedState> {
     Router::new()
         .route("/api/v1/health", get(handlers::health))
+        .route("/api/v1/system/units", get(handlers::list_units))
+        .route("/api/v1/system/units/{id}", get(handlers::get_unit))
+        .route(
+            "/api/v1/system/units/{id}/activate",
+            post(handlers::activate_unit),
+        )
+        .route(
+            "/api/v1/system/units/{id}/deactivate",
+            post(handlers::deactivate_unit),
+        )
         .route("/api/v1/system/jobs", get(handlers::list_jobs))
         .route("/api/v1/system/jobs/{id}", get(handlers::get_job))
         .route(

@@ -844,31 +844,55 @@ pub async fn send_command(state: &AppState, id: &str, req: CommandRequest) -> an
 
 pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
     reattach_running(state).await;
-    let ids: Vec<(String, bool, InstanceStatus)> = {
+
+    // P2：以 units 表的 `service:*` 为 reconcile 的枚举源与期望状态源。
+    // 实例只提供运行时观测；unit 缺失的实例回退到自身 desired_running，
+    // 保证迁移期不会停止对账。
+    let services = crate::units::local_services(state);
+    let observed: std::collections::HashMap<String, (InstanceStatus, bool)> = {
         let guard = state.instances.read().await;
         guard
             .values()
             .filter(|i| is_local_node(&i.spec.node_id))
-            .map(|i| (i.id.clone(), i.spec.desired_running, i.status))
+            .map(|i| (i.id.clone(), (i.status, i.spec.desired_running)))
             .collect()
     };
-    for (id, desired, status) in ids {
-        if desired {
-            if matches!(
-                status,
-                InstanceStatus::Created | InstanceStatus::Stopped | InstanceStatus::Crashed
-            ) {
-                if let Err(e) = start_instance(state, &id).await {
-                    tracing::warn!(error = %e, %id, "reconcile start failed");
-                }
-            }
-        } else if matches!(status, InstanceStatus::Running | InstanceStatus::Starting) {
-            if let Err(e) = stop_instance(state, &id).await {
-                tracing::warn!(error = %e, %id, "reconcile stop failed");
-            }
-        } else if status == InstanceStatus::Stopping {
-            recover_stuck_stopping(state, &id).await;
+
+    let mut seen = std::collections::HashSet::new();
+    for service in services {
+        if let Some((status, _)) = observed.get(&service.instance_id) {
+            seen.insert(service.instance_id.clone());
+            reconcile_one(state, &service.instance_id, service.desired_active, *status).await;
         }
+    }
+    for (id, (status, desired)) in observed {
+        if !seen.contains(&id) {
+            reconcile_one(state, &id, desired, status).await;
+        }
+    }
+}
+
+async fn reconcile_one(
+    state: &std::sync::Arc<AppState>,
+    id: &str,
+    desired: bool,
+    status: InstanceStatus,
+) {
+    if desired
+        && matches!(
+            status,
+            InstanceStatus::Created | InstanceStatus::Stopped | InstanceStatus::Crashed
+        )
+    {
+        if let Err(e) = start_instance(state, id).await {
+            tracing::warn!(error = %e, %id, "reconcile start failed");
+        }
+    } else if !desired && matches!(status, InstanceStatus::Running | InstanceStatus::Starting) {
+        if let Err(e) = stop_instance(state, id).await {
+            tracing::warn!(error = %e, %id, "reconcile stop failed");
+        }
+    } else if status == InstanceStatus::Stopping {
+        recover_stuck_stopping(state, id).await;
     }
 }
 

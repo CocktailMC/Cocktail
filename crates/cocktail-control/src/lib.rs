@@ -38,6 +38,7 @@ mod storage;
 mod supervisor;
 mod totp;
 mod tutorials;
+mod units;
 mod util;
 mod wincompat;
 mod winnet;
@@ -608,6 +609,18 @@ fn resolve_web_root() -> Option<PathBuf> {
 
 fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
     let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if path.starts_with("/api/v1/system/units") {
+        if read {
+            return "view";
+        }
+        if path.ends_with("/activate") {
+            return "start";
+        }
+        if path.ends_with("/deactivate") {
+            return "stop";
+        }
+        return "settings";
+    }
     if path.starts_with("/api/v1/system") {
         // P1 复用现有权限：读走 view，写（取消）走 settings。
         return if read { "view" } else { "settings" };

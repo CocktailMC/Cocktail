@@ -402,6 +402,17 @@ fn finish_persist(state: &SharedState, job: &Job, expected: JobState, data: Opti
 // 便捷包装
 // ---------------------------------------------------------------------------
 
+/// P2 起 Job 引用 `service:<instance>` Unit；P1 的历史行仍是裸实例 ID。
+fn instance_unit(instance_id: &str) -> String {
+    format!("service:{instance_id}")
+}
+
+fn instance_from_unit(unit: &str) -> &str {
+    unit.strip_prefix("service:")
+        .or_else(|| unit.strip_prefix("group:"))
+        .unwrap_or(unit)
+}
+
 pub async fn unit_generation(state: &SharedState, id: &str) -> u64 {
     crate::instance::get_instance(state, id)
         .await
@@ -416,10 +427,11 @@ pub async fn start_instance(
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
     let generation = unit_generation(state, id).await;
+    let unit = instance_unit(id);
     run(
         state,
         JobSpec {
-            unit: id,
+            unit: &unit,
             action: JobAction::Activate,
             generation,
             trigger,
@@ -437,10 +449,11 @@ pub async fn stop_instance(
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
     let generation = unit_generation(state, id).await;
+    let unit = instance_unit(id);
     run(
         state,
         JobSpec {
-            unit: id,
+            unit: &unit,
             action: JobAction::Deactivate,
             generation,
             trigger,
@@ -458,10 +471,11 @@ pub async fn restart_instance(
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
     let generation = unit_generation(state, id).await;
+    let unit = instance_unit(id);
     run(
         state,
         JobSpec {
-            unit: id,
+            unit: &unit,
             action: JobAction::Restart,
             generation,
             trigger,
@@ -479,10 +493,11 @@ pub async fn create_backup(
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::BackupInfo> {
     let generation = unit_generation(state, id).await;
+    let unit = instance_unit(id);
     run(
         state,
         JobSpec {
-            unit: id,
+            unit: &unit,
             action: JobAction::Backup,
             generation,
             trigger,
@@ -597,7 +612,8 @@ fn status_label(status: crate::instance::InstanceStatus) -> &'static str {
 }
 
 async fn resolve_unknown(state: &SharedState, mut job: Job) {
-    let Some(view) = crate::instance::get_instance(state, &job.unit).await else {
+    let instance_id = instance_from_unit(&job.unit).to_string();
+    let Some(view) = crate::instance::get_instance(state, &instance_id).await else {
         return;
     };
     use crate::instance::InstanceStatus;
