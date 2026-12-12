@@ -272,7 +272,7 @@ UI：
 
 ## 4. 演进阶段
 
-### P3a：Unit-first 地基 + Process Driver（2–3 周）
+### P3a：Unit-first 地基 + Process / Container Driver（2–3 周）
 
 - `units` 增加 `driver`/`labels`；新增通用 `UnitSpec`；
 - 通用 Unit CRUD（非 Minecraft），状态/Job 走现有内核；
@@ -288,10 +288,11 @@ UI：
 - `units` 增加 `driver`/`labels`，现有行回填 `minecraft`；适配器 Unit 继续写 `minecraft`。
 - 新增通用 Unit CRUD：`POST/PUT/DELETE /api/v1/system/units`，以及 `unit-templates`、`unit-drivers`、`actions`。
 - 实现 `process` Driver：command/args/workdir/port，launch/stop/observe，`command` action；停止使用 Force。
+- 实现 `container` Driver：docker/podman 按 Unit 选择、镜像自动拉取、端口映射、env、cpu/mem、`exec` action；容器名 `cocktail-unit-*` 幂等。
 - 通用 Unit 的期望状态/观测写入 `units`/`unit_state`/`unit_instances`；control 重启后通过 runtime 的 `process.lookup` + pid/workdir 重新 adopt。
 - reconcile 每 10s 对通用 Unit 做 reattach 与期望状态对齐；不自动拉起崩溃进程。
 - 顺手修复备份快照 ID 只到毫秒导致同毫秒覆盖的 flake（加随机后缀）。
-- 验证：control 278 测试、unit 29 测试全绿；手工用 Python HTTP server 作为 process Unit，验证启动、control kill 后重启 reattach、停止、删除。
+- 验证：control 280 测试、unit 29 测试全绿；手工用 Python HTTP server 作为 process Unit，验证启动、control kill 后重启 reattach、停止、删除。容器 Engine 本机不可用，容器路径以 CRUD/校验测试为准。
 - 未做：真实 code-server 二进制（本机未安装）、健康检查、自动重启、容器/远程 Driver、Unit 写主反转。
 
 

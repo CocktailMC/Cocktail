@@ -44,7 +44,7 @@ Docker 运行时可设 `--memory` / `--cpus`。多节点 Agent 已具备基础�
 
 ### 通用 Unit（P3a）
 
-非 Minecraft 服务可以直接作为 `service` Unit 管理，不再需要创建实例：
+非 Minecraft 服务可以直接作为 Unit 管理，不再需要创建实例。当前支持 `process`（command/args）与 `container`（docker/podman）两种 Driver：
 
 ```bash
 # 查看内置模板与 Driver schema
@@ -70,7 +70,27 @@ curl -X POST http://127.0.0.1:11011/api/v1/system/units/unit:<id>/deactivate
 curl -X DELETE http://127.0.0.1:11011/api/v1/system/units/unit:<id>
 ```
 
-P3a 的边界：只支持 `kind=service`、`driver=process`、本机放置；健康检查与自动重启尚未接入，停止使用强制终止。Minecraft 实例仍走 `instances` 表，`/instances` API 保持兼容。
+容器 Unit（选择 docker 或 podman）：
+
+```bash
+curl -X POST http://127.0.0.1:11011/api/v1/system/units \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "name": "nginx",
+    "kind": "container",
+    "driver": "container",
+    "spec": {
+      "image": "nginx:alpine",
+      "engine": "podman",
+      "port": 8080,
+      "container_port": 80
+    }
+  }'
+```
+
+镜像不存在时会先自动拉取；容器名为 `cocktail-unit-<unit-id 前 12 位>`，停止/删除会 `stop + remove`。`unit-templates` 内置 nginx 的 docker / podman 两个模板。
+
+边界：只支持本机放置；健康检查与自动重启尚未接入，process 停止使用强制终止。Minecraft 实例仍走 `instances` 表，`/instances` API 保持兼容。
 
 ---
 

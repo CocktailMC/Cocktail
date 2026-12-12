@@ -20,13 +20,21 @@ use tokio::sync::Mutex;
 use cocktail_shared::logfmt::Badge;
 use cocktail_shared::logging;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ContainerEngine {
     Docker,
     Podman,
 }
 
 impl ContainerEngine {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "docker" => Some(Self::Docker),
+            "podman" => Some(Self::Podman),
+            _ => None,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             ContainerEngine::Docker => "docker",
@@ -40,7 +48,7 @@ pub struct ContainerSpawnSpec {
     pub name: String,
     pub image: String,
     pub workdir: String,
-    pub command: String,
+    pub command: Option<String>,
     pub args: Vec<String>,
     pub memory_mib: u32,
     pub host_port: u16,
@@ -95,6 +103,21 @@ fn spawn_failed(instance: &str, err: &anyhow::Error) {
 }
 
 impl ContainerRuntime {
+    pub async fn connect(engine: ContainerEngine) -> Result<Self> {
+        let docker = match engine {
+            ContainerEngine::Docker => connect_docker_default()?,
+            ContainerEngine::Podman => connect_podman_default()?,
+        };
+        docker
+            .ping()
+            .await
+            .with_context(|| format!("ping {}", engine.as_str()))?;
+        Ok(Self {
+            docker: Arc::new(docker),
+            engine,
+        })
+    }
+
     pub async fn detect() -> Result<Self> {
         if let Ok(docker) = connect_docker_default() {
             if docker.ping().await.is_ok() {
@@ -142,13 +165,15 @@ impl ContainerRuntime {
     pub async fn spawn(&self, spec: ContainerSpawnSpec) -> Result<SpawnedContainer> {
         let port_key = format!("{}/tcp", spec.container_port);
         let mut port_bindings: PortMap = HashMap::new();
-        port_bindings.insert(
-            port_key.clone(),
-            Some(vec![PortBinding {
-                host_ip: None,
-                host_port: Some(spec.host_port.to_string()),
-            }]),
-        );
+        if spec.host_port > 0 && spec.container_port > 0 {
+            port_bindings.insert(
+                port_key.clone(),
+                Some(vec![PortBinding {
+                    host_ip: None,
+                    host_port: Some(spec.host_port.to_string()),
+                }]),
+            );
+        }
 
         let mounts = vec![Mount {
             target: Some("/work".to_string()),
@@ -164,30 +189,38 @@ impl ContainerRuntime {
         });
 
         let host_config = HostConfig {
-            port_bindings: Some(port_bindings),
+            port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
             mounts: Some(mounts),
             network_mode: Some("bridge".into()),
             restart_policy,
             auto_remove: Some(false),
             privileged: Some(false),
-            memory: Some((spec.memory_mib as i64) * 1024 * 1024),
+            memory: (spec.memory_mib > 0).then_some((i64::from(spec.memory_mib)) * 1024 * 1024),
             nano_cpus: spec.cpu_limit.map(|c| (c * 1_000_000_000.0) as i64),
             ..Default::default()
         };
 
-        let mut full_cmd = vec![spec.command.clone()];
-        full_cmd.extend(spec.args.iter().cloned());
+        let full_cmd = match (spec.command, spec.args.is_empty()) {
+            (Some(command), _) => {
+                let mut cmd = vec![command];
+                cmd.extend(spec.args.iter().cloned());
+                Some(cmd)
+            }
+            (None, false) => Some(spec.args.clone()),
+            (None, true) => None,
+        };
 
         let config = ContainerCreateBody {
             image: Some(spec.image.clone()),
-            cmd: Some(full_cmd),
+            cmd: full_cmd,
             working_dir: Some("/work".into()),
             env: if spec.env.is_empty() {
                 None
             } else {
                 Some(spec.env.clone())
             },
-            exposed_ports: Some(vec![port_key]),
+            exposed_ports: (spec.host_port > 0 && spec.container_port > 0)
+                .then_some(vec![port_key]),
             host_config: Some(host_config),
             attach_stdin: Some(false),
             attach_stdout: Some(false),
@@ -555,6 +588,10 @@ fn connect_podman_default() -> Result<Docker> {
 static GLOBAL_RUNTIME: std::sync::OnceLock<Result<Arc<ContainerRuntime>, String>> =
     std::sync::OnceLock::new();
 
+static ENGINE_RUNTIMES: std::sync::OnceLock<
+    Mutex<HashMap<ContainerEngine, Arc<ContainerRuntime>>>,
+> = std::sync::OnceLock::new();
+
 pub fn set_runtime(rt: ContainerRuntime) {
     let _ = GLOBAL_RUNTIME.set(Ok(Arc::new(rt)));
 }
@@ -586,4 +623,17 @@ pub async fn require_runtime() -> Result<Arc<ContainerRuntime>> {
         .as_ref()
         .map(Arc::clone)
         .map_err(|e| anyhow!(e.clone()))
+}
+
+/// 按用户选择的引擎连接（docker/podman），每个引擎独立缓存。
+pub async fn require_engine(raw: &str) -> Result<Arc<ContainerRuntime>> {
+    let engine =
+        ContainerEngine::parse(raw).ok_or_else(|| anyhow!("unknown container engine: {raw}"))?;
+    let cache = ENGINE_RUNTIMES.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(existing) = cache.lock().await.get(&engine).cloned() {
+        return Ok(existing);
+    }
+    let rt = Arc::new(ContainerRuntime::connect(engine).await?);
+    cache.lock().await.insert(engine, Arc::clone(&rt));
+    Ok(rt)
 }

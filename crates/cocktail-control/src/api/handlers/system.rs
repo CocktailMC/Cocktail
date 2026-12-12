@@ -135,7 +135,12 @@ pub async fn list_unit_drivers() -> impl IntoResponse {
         {
             "id": "process",
             "kinds": ["service"],
-            "schema": crate::unit_driver::schema()
+            "schema": crate::unit_driver::schema("process")
+        },
+        {
+            "id": "container",
+            "kinds": ["container"],
+            "schema": crate::unit_driver::schema("container")
         }
     ]))
 }
@@ -164,6 +169,32 @@ pub async fn list_unit_templates() -> impl IntoResponse {
                 "command": "python3",
                 "args": ["-m", "http.server", "8000", "--bind", "127.0.0.1"],
                 "port": 8000
+            }
+        },
+        {
+            "id": "nginx-docker",
+            "name": "nginx (Docker)",
+            "kind": "container",
+            "driver": "container",
+            "description": "nginx:alpine on 8080 via Docker",
+            "spec": {
+                "image": "nginx:alpine",
+                "engine": "docker",
+                "port": 8080,
+                "container_port": 80
+            }
+        },
+        {
+            "id": "nginx-podman",
+            "name": "nginx (Podman)",
+            "kind": "container",
+            "driver": "container",
+            "description": "nginx:alpine on 8081 via Podman",
+            "spec": {
+                "image": "nginx:alpine",
+                "engine": "podman",
+                "port": 8081,
+                "container_port": 80
             }
         }
     ]))
@@ -224,6 +255,14 @@ pub async fn update_unit(
         .map_err(|err| bad_request(err.to_string()))?
         .ok_or_else(|| not_found("unit not found"))?;
     drop(conn);
+    let active = current.desired == "active"
+        || current
+            .state
+            .as_ref()
+            .is_some_and(|s| matches!(s.active_state.as_str(), "active" | "activating"));
+    if active && (body.spec.is_some() || body.node.is_some() || body.desired.is_some()) {
+        return Err(bad_request("deactivate the unit before changing its spec"));
+    }
     let mut next = units::generic_spec(&current).map_err(|err| bad_request(err.to_string()))?;
     if let Some(spec) = body.spec {
         next.driver_spec = spec;
@@ -516,7 +555,7 @@ mod tests {
         let (status, templates) =
             request(&state, "GET", "/api/v1/system/unit-templates", None, None).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(templates.as_array().unwrap().len(), 2);
+        assert_eq!(templates.as_array().unwrap().len(), 4);
 
         let (status, body) = request(
             &state,
@@ -561,6 +600,46 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["state"]["active_state"], "inactive");
 
+        let (status, _) = request(
+            &state,
+            "DELETE",
+            &format!("/api/v1/system/units/{id}"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn container_unit_crud_without_engine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let (status, body) = request(
+            &state,
+            "POST",
+            "/api/v1/system/units",
+            None,
+            Some(serde_json::json!({
+                "name": "nginx",
+                "kind": "container",
+                "driver": "container",
+                "spec": {
+                    "image": "nginx:alpine",
+                    "engine": "podman",
+                    "port": 8088,
+                    "container_port": 80
+                }
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = body["id"].as_str().unwrap().to_string();
+        assert_eq!(body["kind"], "container");
+        assert_eq!(body["driver"], "container");
+        assert_eq!(body["spec"]["driver_spec"]["engine"], "podman");
+
+        // 引擎不存在时，删除仍应成功（deactivate 容忍 stop 失败）。
         let (status, _) = request(
             &state,
             "DELETE",

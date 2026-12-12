@@ -14,6 +14,41 @@ use std::{
 };
 use tokio::sync::{Mutex, broadcast, watch};
 
+#[derive(Debug, serde::Deserialize)]
+struct UnitContainerSpawnParams {
+    unit_id: String,
+    engine: String,
+    image: String,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    args: Vec<String>,
+    workdir: String,
+    #[serde(default)]
+    host_port: u16,
+    #[serde(default)]
+    container_port: u16,
+    #[serde(default)]
+    memory_mib: u32,
+    #[serde(default)]
+    cpu_limit: Option<f32>,
+    #[serde(default)]
+    env: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UnitContainerRef {
+    engine: String,
+    name: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct UnitContainerExec {
+    engine: String,
+    name: String,
+    command: String,
+}
+
 struct Entry {
     info: HandleInfo,
     handle: Option<process::ProcessHandle>,
@@ -346,6 +381,49 @@ pub fn register(server: &mut Server) {
     server.register("process.alive", |p| async move {
         let p: PidRequest = parse_params(p)?;
         encode(Ok(process::pid_is_alive(p.pid)))
+    });
+    server.register("container.unit_spawn", |p| async move {
+        let p: UnitContainerSpawnParams = match parse_params(p) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        encode(
+            container::spawn_unit_container(
+                p.unit_id,
+                p.engine,
+                p.image,
+                p.command,
+                p.args,
+                p.workdir,
+                p.host_port,
+                p.container_port,
+                p.memory_mib,
+                p.cpu_limit,
+                p.env,
+            )
+            .await,
+        )
+    });
+    server.register("container.unit_stop", |p| async move {
+        let p: UnitContainerRef = match parse_params(p) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        encode(container::stop_unit_container(&p.engine, &p.name).await)
+    });
+    server.register("container.unit_exec", |p| async move {
+        let p: UnitContainerExec = match parse_params(p) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        encode(container::exec_unit_container(&p.engine, &p.name, &p.command).await)
+    });
+    server.register("container.unit_status", |p| async move {
+        let p: UnitContainerRef = match parse_params(p) {
+            Ok(p) => p,
+            Err(e) => return Err(e),
+        };
+        encode(container::status_unit_container(&p.engine, p.name).await)
     });
     server.register("container.status", |_| async {
         encode(Ok(container::docker_status().await))

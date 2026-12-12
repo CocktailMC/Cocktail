@@ -60,7 +60,7 @@ pub async fn spawn_docker_instance(
         name: name.clone(),
         image: image.to_string(),
         workdir: workdir.clone(),
-        command: bin.clone(),
+        command: Some(bin.clone()),
         args,
         memory_mib,
         host_port: port,
@@ -121,4 +121,101 @@ pub(crate) fn docker_mount_path(abs: &PathBuf) -> String {
         }
     }
     s.replace('\\', "/")
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UnitContainerStatus {
+    pub name: String,
+    pub engine: String,
+    pub running: bool,
+    pub pid: u32,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn spawn_unit_container(
+    unit_id: String,
+    engine: String,
+    image: String,
+    command: Option<String>,
+    args: Vec<String>,
+    workdir: String,
+    host_port: u16,
+    container_port: u16,
+    memory_mib: u32,
+    cpu_limit: Option<f32>,
+    env: Vec<String>,
+) -> anyhow::Result<UnitContainerStatus> {
+    let rt = runtime::require_engine(&engine).await?;
+    std::fs::create_dir_all(&workdir)?;
+    let name = cocktail_shared::runtime::unit_container_name(&unit_id);
+
+    // 直接创建容器时自动拉取镜像；已有镜像不阻塞。
+    let images = rt.list_images().await.unwrap_or_default();
+    let image_present = images.iter().any(|info| {
+        info.repo_tag == image
+            || (!image.contains(':') && info.repo_tag.starts_with(&format!("{image}:")))
+    });
+    if !image_present {
+        rt.pull_image(&image).await?;
+    }
+
+    if rt.running(&name).await {
+        return status_unit_container(&engine, name).await;
+    }
+    let _ = rt.remove(&name).await;
+
+    rt.spawn(ContainerSpawnSpec {
+        name: name.clone(),
+        image,
+        workdir,
+        command,
+        args,
+        memory_mib,
+        host_port,
+        container_port,
+        cpu_limit,
+        env,
+    })
+    .await?;
+
+    let pid = rt.pid_of(&name).await.unwrap_or(0);
+    Ok(UnitContainerStatus {
+        name,
+        engine,
+        running: true,
+        pid,
+    })
+}
+
+pub async fn stop_unit_container(engine: &str, name: &str) -> anyhow::Result<()> {
+    let rt = runtime::require_engine(engine).await?;
+    if rt.running(name).await {
+        rt.stop(name, 5).await?;
+    }
+    let _ = rt.remove(name).await;
+    Ok(())
+}
+
+pub async fn status_unit_container(
+    engine: &str,
+    name: String,
+) -> anyhow::Result<UnitContainerStatus> {
+    let rt = runtime::require_engine(engine).await?;
+    let running = rt.running(&name).await;
+    let pid = if running {
+        rt.pid_of(&name).await.unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(UnitContainerStatus {
+        name,
+        engine: engine.to_string(),
+        running,
+        pid,
+    })
+}
+
+pub async fn exec_unit_container(engine: &str, name: &str, command: &str) -> anyhow::Result<()> {
+    let rt = runtime::require_engine(engine).await?;
+    rt.write_stdin_exec(name, command).await
 }

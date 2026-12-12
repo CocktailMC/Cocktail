@@ -4,6 +4,21 @@ use serde::{Deserialize, Serialize};
 
 pub const INSTANCE_EVENT: &str = "instance.event";
 
+/// 通用 container Unit 的容器名：control 与 init 必须算出同一个值。
+pub fn unit_container_name(unit_id: &str) -> String {
+    let clean: String = unit_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(12)
+        .collect();
+    let suffix = if clean.is_empty() {
+        "unit"
+    } else {
+        clean.as_str()
+    };
+    format!("cocktail-unit-{suffix}")
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub enum StopMode {
     Graceful,

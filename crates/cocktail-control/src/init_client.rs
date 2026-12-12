@@ -212,6 +212,7 @@ impl InitClient {
         let timeout_secs = match method {
             "process.stop" => 60,
             "process.launch"
+            | "container.unit_spawn"
             | "container.pull"
             | "http.download_to_path"
             | "archive.extract_pack" => 1800,
