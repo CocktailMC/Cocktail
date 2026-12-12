@@ -29,6 +29,7 @@ mod netmon;
 pub mod process;
 pub mod registry;
 pub mod runtime;
+pub mod serve;
 pub use cocktail_shared::stdin_bridge;
 use cocktail_shared::{runtime_util as util, wincompat, winnet};
 

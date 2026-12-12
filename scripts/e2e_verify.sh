@@ -75,7 +75,7 @@ SERVER_PID=$!
 
 echo "server pid=$SERVER_PID"
 
-trap 'kill $SERVER_PID 2>/dev/null; wait $SERVER_PID 2>/dev/null' EXIT
+trap 'kill $SERVER_PID 2>/dev/null; wait $SERVER_PID 2>/dev/null; (cd "$WORK" 2>/dev/null && "$ROOT/target/release/cocktail-control" stop-runtime >/dev/null 2>&1); (cd "$UPG" 2>/dev/null && "$ROOT/target/release/cocktail-control" stop-runtime >/dev/null 2>&1)' EXIT
 
 READY=0
 for _ in $(seq 1 60); do

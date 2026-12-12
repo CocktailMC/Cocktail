@@ -16,6 +16,17 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("stop-runtime") => {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio runtime");
+            if let Err(e) = rt.block_on(cocktail_control::stop_runtime()) {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+            println!("runtime manager stopped");
+        }
         _ => {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()

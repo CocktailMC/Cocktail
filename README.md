@@ -105,6 +105,9 @@ cd admin && npm install && npm run dev
 | `COCKTAIL_PLUGIN_DIR` | 插件目录，默认 `data/plugins` |
 | `COCKTAIL_PLUGIN_AUTOSTART` | 插件宿主是否自启动，默认 `1` |
 | `COCKTAIL_JOBS` | 设为 `0` 关闭 Job 日志，回退到直接执行（默认开启；P1 内核，见 `.trae/documents/cocktail-system-rfc.md`） |
+| `COCKTAIL_RUNTIME_SOCKET` | detached runtime 的 socket 路径；默认 `$XDG_RUNTIME_DIR/cocktail/runtime-<deployment>.sock`，不可写时回退 `data/runtime.sock` |
+| `COCKTAIL_RUNTIME_PATH` | `cocktail-runtime` 二进制路径；默认当前 exe 同目录 / PATH / `cocktail-init --serve` 兜底 |
+| `COCKTAIL_RUNTIME_EMBEDDED` | 设为 `1` 回到 control 子进程 + stdio pipe 模式（Windows 默认如此） |
 
 数据目录（相对工作目录）：
 
@@ -126,7 +129,9 @@ data/
 
 ## 安装包
 
-产物在 `dist/`。生产安装后访问 `http://127.0.0.1:11011`（二进制内嵌 Admin）。
+产物在 `dist/`。生产安装后访问 `http://127.0.0.1:11011`。
+
+Unix 安装包会同时安装 `cocktail-runtime.service`：控制面重启/崩溃不会停止服务器监督；需要显式停止 runtime 时执行 `cocktail-control stop-runtime`。
 
 ### Linux（deb / rpm）
 

@@ -39,3 +39,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "cocktail-init"
 path = "src/main.rs"
+
+[[bin]]
+name = "cocktail-runtime"
+path = "src/bin/cocktail-runtime.rs"

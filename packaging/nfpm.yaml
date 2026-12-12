@@ -20,11 +20,19 @@ contents:
     dst: /usr/bin/cocktail-init
     file_info:
       mode: 0755
+  - src: dist/stage/usr/bin/cocktail-runtime
+    dst: /usr/bin/cocktail-runtime
+    file_info:
+      mode: 0755
   - src: dist/stage/usr/share/cocktail/web
     dst: /usr/share/cocktail/web
     type: tree
   - src: packaging/systemd/cocktail-control.service
     dst: /lib/systemd/system/cocktail-control.service
+    file_info:
+      mode: 0644
+  - src: packaging/systemd/cocktail-runtime.service
+    dst: /lib/systemd/system/cocktail-runtime.service
     file_info:
       mode: 0644
   - src: packaging/env/cocktail.env

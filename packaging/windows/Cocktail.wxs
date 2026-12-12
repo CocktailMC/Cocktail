@@ -75,6 +75,14 @@
           Checksum="yes" />
       </Component>
 
+      <Component Id="CocktailRuntime" Guid="C7D8E9F0-A1B2-4C3D-9E4F-5A6B7C8D9E0F">
+        <File
+          Id="CocktailRuntimeExe"
+          Source="$(var.StageDir)\cocktail-runtime.exe"
+          KeyPath="yes"
+          Checksum="yes" />
+      </Component>
+
       <Component Id="EnvExample" Guid="C3D4E5F6-A7B8-9012-CDEF-123456789012">
         <File
           Id="CocktailEnv"

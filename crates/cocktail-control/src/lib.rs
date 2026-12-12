@@ -30,6 +30,7 @@ mod qqbot;
 mod rbac;
 mod rcon;
 mod release_check;
+mod runtime_host;
 pub mod secrets;
 mod sevenz;
 mod state;
@@ -106,35 +107,30 @@ pub(crate) async fn init_call<P: serde::Serialize>(
         ],
     );
 
-    let sup = match SERVICE_SUPERVISOR.get() {
-        Some(s) => s,
-        None => {
-            // 无托管 init 子进程：测试构建走进程内同一份 handler，生产构建报错。
-            #[cfg(test)]
-            let result = inproc_init_call(method, &params).await;
-            #[cfg(not(test))]
-            let result: anyhow::Result<serde_json::Value> = {
-                let _ = &params;
-                Err(anyhow::anyhow!(
-                    "cocktail-init subprocess not available (SERVICE_SUPERVISOR unset)"
-                ))
-            };
-            match &result {
-                Ok(_) => live.done(
-                    "request.completed",
-                    vec![
-                        ("id".to_string(), id.to_string()),
-                        ("method".to_string(), method.to_string()),
-                        ("duration".to_string(), human_duration(started.elapsed())),
-                    ],
-                ),
-                Err(e) => live.fail("request.failed", &e.to_string()),
-            }
-            return result;
-        }
+    let result = if let Some(client) = crate::runtime_host::current_client().await {
+        client
+            .call(method, params)
+            .await
+            .map_err(|e| anyhow::anyhow!("runtime RPC {method} failed: {e}"))
+    } else if let Some(sup) = SERVICE_SUPERVISOR.get() {
+        sup.ipc_call(INIT_SERVICE, method, params)
+            .await
+            .map_err(|e| anyhow::anyhow!("init RPC {method} failed: {e}"))
+    } else {
+        // 无托管 init 子进程：测试构建走进程内同一份 handler，生产构建报错。
+        #[cfg(test)]
+        let out = inproc_init_call(method, &params).await;
+        #[cfg(not(test))]
+        let out: anyhow::Result<serde_json::Value> = {
+            let _ = &params;
+            Err(anyhow::anyhow!(
+                "cocktail-init/runtime not available (no supervisor or detached manager)"
+            ))
+        };
+        out
     };
 
-    match sup.ipc_call(INIT_SERVICE, method, params).await {
+    match result {
         Ok(v) => {
             let dur = started.elapsed();
             live.done(
@@ -160,7 +156,7 @@ pub(crate) async fn init_call<P: serde::Serialize>(
         }
         Err(e) => {
             live.fail("request.failed", &format!("{e}"));
-            Err(anyhow::anyhow!("init RPC {method} failed: {e}"))
+            Err(e)
         }
     }
 }
@@ -271,9 +267,20 @@ async fn try_spawn_init() -> anyhow::Result<()> {
 /// graceful shutdown：按依赖反向序停止所有托管服务（cocktail-init 关闭 stdin
 /// 触发 EOF 自然退出）。由 run_plane 的 signal handler 在 axum::serve 退出后调用。
 async fn shutdown_init() {
+    if runtime_host::active() {
+        // D1：control 退出不停止 manager，Unit 继续运行。
+        // 显式停止使用 `cocktail-control stop-runtime`。
+        tracing::info!("control stopping; detached runtime manager left running");
+        return;
+    }
     if let Some(sup) = SERVICE_SUPERVISOR.get() {
         sup.shutdown_all().await;
     }
+}
+
+/// 显式停止 detached runtime manager（`cocktail-control stop-runtime`）。
+pub async fn stop_runtime() -> anyhow::Result<()> {
+    runtime_host::stop_manager().await
 }
 
 /// 消费 cocktail-init 推送的 Event：按统一日志格式打点，并把可映射的事件
@@ -303,21 +310,51 @@ fn spawn_init_event_consumer(state: SharedState) {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                if ev.method == cocktail_shared::runtime::INSTANCE_EVENT {
-                    continue;
-                }
-                cocktail_shared::logging::emit(
-                    cocktail_shared::logfmt::Badge::Info,
-                    "cocktail-event",
-                    "event.received",
-                    vec![("method".to_string(), ev.method.clone())],
-                );
-                if let Some(ie) = map_init_event(&ev) {
-                    state.publish(ie);
+                handle_runtime_event(&state, &ev);
+            }
+        }
+    });
+}
+
+/// detached manager 的事件消费：连接断开后重新取 client 并重订阅。
+fn spawn_detached_event_consumer(state: SharedState) {
+    tokio::spawn(async move {
+        loop {
+            let Some(client) = crate::runtime_host::current_client().await else {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            };
+            let mut rx = client.subscribe_events();
+            loop {
+                tokio::select! {
+                    received = rx.recv() => match received {
+                        Ok(ev) => handle_runtime_event(&state, &ev),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
+                            tracing::warn!(n, "runtime event consumer lagged");
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    },
+                    _ = client.closed() => break,
                 }
             }
         }
     });
+}
+
+fn handle_runtime_event(state: &SharedState, ev: &cocktail_shared::proto::Event) {
+    if ev.method == cocktail_shared::runtime::INSTANCE_EVENT {
+        return;
+    }
+    cocktail_shared::logging::emit(
+        cocktail_shared::logfmt::Badge::Info,
+        "cocktail-event",
+        "event.received",
+        vec![("method".to_string(), ev.method.clone())],
+    );
+    if let Some(ie) = map_init_event(ev) {
+        state.publish(ie);
+    }
 }
 
 /// 把 init 推送的 Event 映射到实例事件总线上的 `InstanceEvent`。
@@ -492,18 +529,39 @@ pub async fn run_plane() -> anyhow::Result<()> {
     let state = Arc::new(AppState::new());
     crate::util::migrate_audit_jsonl();
 
-    // 尝试 fork+exec cocktail-init 子进程并握手拉取 master key。
-    // 失败不致命：secrets::master_key() 会 fallback 到本地 load_or_create()，
-    // 兼容单进程老部署与 init 二进制缺失场景。
-    if let Err(e) = try_spawn_init().await {
-        tracing::warn!(error = %e, "cocktail-init subprocess unavailable; secrets will fallback to local file");
+    // P2.5：Unix 默认连接/拉起独立 runtime manager；embedded 模式保留
+    // fork+exec cocktail-init 子进程。启动失败不致命：secrets 会回退本地文件。
+    let mut detached = false;
+    if runtime_host::enabled() {
+        match runtime_host::start().await {
+            Ok(()) => {
+                detached = true;
+                tracing::info!(
+                    socket = %runtime_host::socket_path().display(),
+                    "detached runtime manager active"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "detached runtime unavailable; falling back to embedded cocktail-init"
+                );
+            }
+        }
+    }
+    if !detached {
+        if let Err(e) = try_spawn_init().await {
+            tracing::warn!(error = %e, "cocktail-init subprocess unavailable; secrets will fallback to local file");
+        }
     }
 
-    // Container detection and execution belong to cocktail-init.
-
     state.spawn_event_applier();
-    // 消费 init→control 的事件推送（log 打点 + 映射进实例事件总线）。
-    spawn_init_event_consumer(Arc::clone(&state));
+    // 消费 runtime→control 的事件推送（log 打点 + 映射进实例事件总线）。
+    if detached {
+        spawn_detached_event_consumer(Arc::clone(&state));
+    } else {
+        spawn_init_event_consumer(Arc::clone(&state));
+    }
     instance::reattach_running(&state).await;
     jobs::recover(&state).await;
     state.spawn_scheduler();

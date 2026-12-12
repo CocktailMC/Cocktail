@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, broadcast};
 
 use crate::proto::{Error, Event, Request, Response, RpcResult};
 
@@ -21,6 +21,14 @@ type Handler = Arc<
         + Send
         + Sync,
 >;
+
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 pub struct Server {
     handlers: HashMap<String, Handler>,
@@ -69,20 +77,27 @@ impl Server {
         let mut reader = BufReader::new(reader);
         let writer = Arc::new(Mutex::new(BufWriter::new(writer)));
 
-        // 安装事件出口：起一个写任务消费 Event 队列，落到同一 writer。
-        let (sink, mut event_rx) = crate::events::channel();
-        crate::events::install(sink);
-        {
+        // 订阅进程级事件广播：每个连接一个写任务，落到自己的 writer。
+        // 用 guard 保证 run 结束时 abort，避免任务持有写半连接导致对端读不到 EOF。
+        let mut event_rx = crate::events::subscribe();
+        let event_task = {
             let writer = Arc::clone(&writer);
             tokio::spawn(async move {
-                while let Some(event) = event_rx.recv().await {
-                    if let Err(e) = Server::write_event(&writer, event).await {
-                        tracing::warn!(error = %e, "failed to write init event frame");
-                        break;
+                loop {
+                    match event_rx.recv().await {
+                        Ok(event) => {
+                            if let Err(e) = Server::write_event(&writer, event).await {
+                                tracing::warn!(error = %e, "failed to write init event frame");
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
-            });
-        }
+            })
+        };
+        let _event_guard = AbortOnDrop(event_task);
 
         let mut requests = tokio::task::JoinSet::new();
         loop {

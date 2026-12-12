@@ -1,12 +1,13 @@
 [Unit]
 Description=Cocktail Manager control plane
 Documentation=https://github.com/cocktail-manager/cocktail
-After=network-online.target
-Wants=network-online.target
+After=network-online.target cocktail-runtime.service
+Wants=network-online.target cocktail-runtime.service
 
 [Service]
 Type=simple
 EnvironmentFile=-/etc/cocktail/cocktail.env
+Environment=COCKTAIL_RUNTIME_SOCKET=/run/cocktail/runtime.sock
 WorkingDirectory=/var/lib/cocktail
 ExecStart=/usr/bin/cocktail-control
 Restart=on-failure

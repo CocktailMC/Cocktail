@@ -40,8 +40,8 @@ jobs:
           set -eu
           cargo build --release \
             -p cocktail-control -p cocktail-init \
-            --bin cocktail-control --bin cocktail-init
-          ls -lh target/release/cocktail-control target/release/cocktail-init
+            --bin cocktail-control --bin cocktail-init --bin cocktail-runtime
+          ls -lh target/release/cocktail-control target/release/cocktail-init target/release/cocktail-runtime
       - name: Build web UI
         working-directory: admin
         run: |
@@ -54,7 +54,7 @@ jobs:
           set -eu
           deb=$(ls dist/cocktail_*.deb | head -1)
           echo "package: $deb"
-          for b in cocktail-control cocktail-init; do
+          for b in cocktail-control cocktail-init cocktail-runtime; do
             dpkg-deb -c "$deb" | grep -q "usr/bin/$b" || {
               echo "$b missing from package payload" >&2
               exit 1
@@ -86,13 +86,16 @@ jobs:
           sudo dpkg -i --force-depends "$deb" || sudo apt-get -f install -y
           test -x /usr/bin/cocktail-control
           test -x /usr/bin/cocktail-init
-          echo "both binaries present"
+          test -x /usr/bin/cocktail-runtime
+          echo "all binaries present"
       - name: Systemd unit present
         run: |
           set -eu
           test -f /lib/systemd/system/cocktail-control.service
+          test -f /lib/systemd/system/cocktail-runtime.service
           grep -q 'ExecStart=/usr/bin/cocktail-control' /lib/systemd/system/cocktail-control.service
-          echo "unit looks sane"
+          grep -q 'ExecStart=/usr/bin/cocktail-runtime' /lib/systemd/system/cocktail-runtime.service
+          echo "units look sane"
       - name: Start service and probe
         run: |
           set -eu

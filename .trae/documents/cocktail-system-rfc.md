@@ -2,7 +2,7 @@
 
 | 项 | 值 |
 |:---|:---|
-| 状态 | Draft v0.4（D1/D9 已决，P1/P2 已落地） |
+| 状态 | Draft v0.5（D1/D9 已决，P1/P2/P2.5 已落地） |
 | 日期 | 2026-12-06 |
 | 关联 | [cocktail-init-split.md](cocktail-init-split.md) |
 | 适用版本 | 26.4.11-DP 之后 |
@@ -101,7 +101,7 @@ Unit（管理什么） → Job（要做什么） → Scheduler（何时/按什�
 
 ### 3.1 D1：manager 独立于 control 生命周期（Accepted）
 
-**选择**：独立。control 退出、崩溃、升级都不再停止或暂停 runtime manager；manager 只在显式 `cocktail system shutdown` 时退出。
+**选择**：独立。control 退出、崩溃、升级都不再停止或暂停 runtime manager；manager 只在显式 `cocktail-control stop-runtime`（或 systemd 停止 runtime service）时退出。
 
 **理由**：
 
@@ -114,12 +114,12 @@ Unit（管理什么） → Job（要做什么） → Scheduler（何时/按什�
 
 | 项 | 约定 |
 |:---|:---|
-| 启动 | control 连接 socket；不存在则按需拉起 **detached** manager（Linux `setsid`，Windows `DETACHED_PROCESS`） |
+| 启动 | control 连接 socket；不存在则按需拉起 **detached** manager（Unix `process_group(0)`；Windows 仍 embedded） |
 | 退出 | control 退出**不**发送 shutdown；manager 常驻，直到显式关闭或系统退出 |
-| 单实例 | Unix socket bind 即锁；Windows 使用 `FILE_FLAG_FIRST_PIPE_INSTANCE` |
+| 单实例 | Unix socket bind 即锁 |
 | 崩溃 | manager 崩溃不杀 Java（维持 `kill_on_drop(false)`）；新 manager 通过 pid/start-time/workdir 接管 |
-| 升级 | 新 control 请求 `ManagerShutdown(graceful)`；旧 manager 排空、释放 socket，新 manager 接管孤儿进程 |
-| 机器重启 | manager 默认不随系统自启；control 启动时按需拉起并 reconcile。可选安装 `cocktail-runtime.service` 让 Unit 先于面板启动 |
+| 升级 | 新 control 连上旧 manager 继续用；需要换 manager 时显式 `stop-runtime`，新 control 拉起并接管孤儿进程 |
+| 机器重启 | 打包安装提供 `cocktail-runtime.service` 独立启动；否则 control 启动时按需拉起并 reconcile |
 | 开发/CI | `COCKTAIL_RUNTIME_EMBEDDED=1` 保留子进程模式，行为与现在一致 |
 
 **风险与缓解**：
@@ -745,36 +745,33 @@ control 启动:
 
 ### 8.1 生命周期决策（D1 = 独立）
 
-现状：control `fork+exec` init；control 退出 → stdin EOF → init 退出。Java 因 `kill_on_drop(false)` 继续运行，但监督、日志、计划任务全部停止。
-
-目标形态：
+P2.5 已实现 Unix detached manager；Windows 仍走 embedded，具名管道留到后续。
 
 ```text
-Linux:   $XDG_RUNTIME_DIR/cocktail/runtime.sock        (0600, SO_PEERCRED)
-         fallback: /tmp/cocktail-<uid>/runtime.sock     (目录 0700)
-Windows: \\.\pipe\cocktail-<user-sid-hash>           (每用户 ACL, 拒绝远程)
+Linux:   $XDG_RUNTIME_DIR/cocktail/runtime-<deployment>.sock
+         fallback: data/runtime.sock（XDG 不可写时）
+Windows: 暂未启用（embedded + stdio pipe）
 ```
 
 | 场景 | 行为 |
 |:---|:---|
-| control 启动 | 连接 socket；不存在则 detached 拉起 manager |
-| control 正常退出 | **不**通知 manager；Unit 继续运行 |
+| control 启动 | 连接 socket；不存在则拉起 `cocktail-runtime --serve` |
+| control 正常退出 | **不**停止 manager；Unit 继续运行 |
 | control 崩溃 | manager 不受影响；恢复后重连并对账 |
-| manager 崩溃 | Unit 子进程成为孤儿并继续运行；新 manager 用 pid/start-time/workdir 接管 |
-| 升级 manager | 新 control 先 `ManagerShutdown(graceful)`；旧 manager 排空后释放 socket |
-| 机器重启 | manager 默认不自启；control 启动时拉起并 reconcile。可选 `cocktail-runtime.service` 先启动 Unit |
-| 开发/CI | `COCKTAIL_RUNTIME_EMBEDDED=1` 走子进程 + pipe，行为与现状一致 |
+| manager 崩溃 | 子进程成为孤儿；control 在自行拉起模式下重拉 manager，随后 reattach |
+| 外部 manager（systemd） | control 只连接、不重拉；`systemctl restart cocktail-control` 不影响 Unit |
+| 显式停止 | `cocktail-control stop-runtime`；写 stop marker 防止运行中的 control 复活 |
+| 机器重启 | 打包安装由 `cocktail-runtime.service` 启动；否则 control 按需拉起 |
+| 开发/CI | `COCKTAIL_RUNTIME_EMBEDDED=1` 回到 fork+exec + stdio pipe |
 
-启动细节：
+启动/安全细节：
 
-- Linux：`fork` + `setsid`，stdin/out 重定向到 `data/logs/runtime.log`；父进程等待 socket 就绪（超时 5s）。
-- Windows：`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`，不继承控制台；pipe 就绪后返回。
-- 单实例：Unix 以 socket bind 失败判定；Windows 用 `FILE_FLAG_FIRST_PIPE_INSTANCE`。
-- 认证：socket 目录 0700 + 文件 0600；`/tmp` fallback 额外校验目录属主与权限；Unix `SO_PEERCRED` 校验同 UID；Windows pipe ACL 限定当前用户；握手带 token（`data/runtime.token`，0600）作为第二道防线。
-- master key：manager 持有 `master.key`；control 握手时拉取，失败仍回退本地文件（保留现有行为）。
-- `cocktail-init` 二进制保留一个版本作为兼容 shim，内部转发到 manager。
-
-**过渡**：P1 保留 stdin/stdout pipe，但代码只依赖 `Transport` trait；P2.5 切具名端点并默认 detached。
+- control 用 `--serve <socket>` 拉起 manager，stdin 为 null，stdout/stderr 追加到 `data/logs/runtime.log`，Unix `process_group(0)`，并以独立 task 回收子进程。
+- manager 启动时清理 stale socket（能连上则拒绝启动），socket 文件 0600，父目录尝试 0700。
+- P2.5 依赖文件权限（同用户）而不是 SO_PEERCRED/token；对端凭据校验与 per-user token 记入 P3 硬化。
+- manager 拥有 `master.key`；control 握手 `runtime.info` 后拉取，失败回退本地文件。
+- 事件改为进程级 broadcast，manager 可先后服务多个 control 连接。
+- `cocktail-init --serve` 保留为兼容入口，只有 init 二进制的部署也能 detached。
 
 ### 8.2 帧格式
 
@@ -1005,10 +1002,26 @@ RBAC 新增 `system.view` / `system.manage`，加入 `ALL_PERMISSIONS`；内置�
 
 - 杀 control 后 Unit 继续运行，control 恢复后状态对账一致；
 - 杀 manager 后 Java 继续运行，新 manager 能接管并恢复控制台；
-- Windows named pipe ACL 与 detached 拉起的 spike 通过；
+- Windows 保持 embedded（named pipe 推迟到后续）；Unix detached 路径通过 smoke。
 - embedded 模式下现有 e2e 全绿。
 
 **回滚**：`COCKTAIL_RUNTIME_EMBEDDED=1` 回到旧行为。
+
+**落地记录（2026-12-12）**：
+
+- transport 双实现：`InitClient::from_parts` 抽象读写半连接，embedded 用 stdio pipe，detached 用 Unix socket；帧协议不变。
+- 新二进制 `cocktail-runtime --serve <socket>`；`cocktail-init --serve` 作为兼容入口。manager 通过 `runtime.info` 握手版本，`runtime.shutdown` 显式退出。
+- `runtime_host` 默认（Unix）连接 `$XDG_RUNTIME_DIR/cocktail/runtime-<deployment>.sock`（按 cwd/data 隔离）；目录不可写时回退 `data/runtime.sock`。不存在则拉起 manager（`process_group(0)`，日志 `data/logs/runtime.log`）。
+- control 退出/崩溃不再停止 manager：`shutdown_init` 在 detached 模式下直接返回；显式停止用 `cocktail-control stop-runtime`。
+- manager 崩溃/连接断开：control 自动重连并按需重拉（仅当 manager 由本 control 拉起）；外部 systemd 服务管理的 manager 不会被 control 重复拉起。`stop-runtime` 写 `runtime.disabled` 标记，防止运行中的 control 立刻复活它。
+- 事件出口改为进程级 broadcast：一个 manager 可依次/并发服务多个连接，每个连接独立写事件。
+- 打包：新增 `cocktail-runtime` 与 `cocktail-runtime.service`；控制面 unit 设 `Wants/After` 并固定 `COCKTAIL_RUNTIME_SOCKET=/run/cocktail/runtime.sock`。
+- 验证：
+  - `cargo test -p cocktail-init --lib` 22 通过（新增 serve 多连接测试）；
+  - `cargo test -p cocktail-control --lib` 274 通过（新增 duplex transport 测试）；
+  - 手工 smoke：杀 control 后 manager + `/bin/sleep` 子进程存活；重启 control 复用同一 manager 并 reattach；杀 manager 后自动重拉；embedded 模式健康检查通过。
+- 边界：Windows 仍走 embedded（detached 返回 Unsupported）；systemd 打包用独立 runtime service，`systemctl stop cocktail-runtime` 只停 manager，不主动杀已有 Java 子进程；完整 stop-all 语义留给 P3。
+
 
 ### P3 资源类型通用化（3–4 周）
 
@@ -1125,3 +1138,4 @@ node.online / node.offline / node.capacity_changed
 | 2026-12-06 | v0.2 | D1 定为独立 manager（按需 detached + embedded 兼容）；D9 定为 capability broker；新增 P2.5 |
 | 2026-12-06 | v0.3 | P1 落地：cocktail-unit、Job 表、幂等包装、system jobs API、重启恢复 |
 | 2026-12-12 | v0.4 | P2 落地：units/unit_state/unit_instances、Instance→Group 适配、reconcile 读 Unit、system units API |
+| 2026-12-12 | v0.5 | P2.5 落地：socket transport、detached runtime manager、自动重连、runtime systemd unit、stop-runtime |

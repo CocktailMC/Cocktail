@@ -49,6 +49,9 @@ if (Test-Path "target\release\cocktail-init.exe") {
   Write-Error "cocktail-init.exe missing from release build"
   exit 1
 }
+if (Test-Path "target\release\cocktail-runtime.exe") {
+  Copy-Item "target\release\cocktail-runtime.exe" (Join-Path $Stage "cocktail-runtime.exe")
+}
 if (Test-Path "target\release\cocktail-agent.exe") {
   Copy-Item "target\release\cocktail-agent.exe" (Join-Path $Stage "cocktail-agent.exe")
 }

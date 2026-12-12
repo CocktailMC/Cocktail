@@ -131,7 +131,7 @@ def clean_stage_and_packages() -> None:
 
 
 
-BINARIES = ("cocktail-control", "cocktail-init")
+BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime")
 
 
 def stage_files(skip_web: bool) -> None:
@@ -184,6 +184,8 @@ def main() -> int:
                 "cocktail-control",
                 "--bin",
                 "cocktail-init",
+                "--bin",
+                "cocktail-runtime",
             ]
         )
     if not args.skip_web:

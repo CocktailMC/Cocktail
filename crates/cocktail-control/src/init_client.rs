@@ -18,8 +18,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, BufWriter};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, BufWriter};
+use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::{Mutex, broadcast, oneshot, watch};
 use tracing::{debug, warn};
 
@@ -58,9 +58,11 @@ pub struct InitClient {
     inner: Arc<Inner>,
 }
 
+type DynWriter = Box<dyn AsyncWrite + Unpin + Send>;
+
 struct Inner {
-    /// `None` 表示 stdin 已关闭（优雅停止或管道断开）。
-    stdin: Mutex<Option<BufWriter<ChildStdin>>>,
+    /// `None` 表示写端已关闭（优雅停止、pipe 断开或 socket 半关闭）。
+    stdin: Mutex<Option<BufWriter<DynWriter>>>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Response>>>,
     next_id: Mutex<u64>,
     /// init→control 主动推送事件（Event 帧）的广播出口；订阅者按需 subscribe。
@@ -122,20 +124,28 @@ impl InitClient {
             .take()
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "init stderr not piped"))?;
 
+        let client = Self::from_parts(stdout, stdin);
+        Ok((client, child, stderr))
+    }
+
+    /// 用任意读写半连接构造 client。pipe 与 socket 共用同一套组帧/路由。
+    pub fn from_parts<R, W>(reader: R, writer: W) -> Arc<Self>
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
         let (events, _) = broadcast::channel(1024);
         let inner = Arc::new(Inner {
-            stdin: Mutex::new(Some(BufWriter::new(stdin))),
+            stdin: Mutex::new(Some(BufWriter::new(Box::new(writer)))),
             pending: Mutex::new(HashMap::new()),
             next_id: Mutex::new(1),
             events,
             closed: watch::channel(false).0,
         });
 
-        // reader task：循环读帧，按 id 路由到 pending oneshot。EOF 时通知所有
-        // pending 失败；进程退出/重启由 supervisor 的 watcher 负责。
         let reader_inner = Arc::clone(&inner);
         tokio::spawn(async move {
-            if let Err(e) = reader_loop(Arc::clone(&reader_inner), stdout).await {
+            if let Err(e) = reader_loop(Arc::clone(&reader_inner), reader).await {
                 warn!(error = %e, "init reader task ended with error");
             }
             reader_inner.closed.send_replace(true);
@@ -143,7 +153,15 @@ impl InitClient {
             reader_inner.stdin.lock().await.take();
         });
 
-        Ok((Arc::new(Self { inner }), child, stderr))
+        Arc::new(Self { inner })
+    }
+
+    /// 连接 detached runtime manager 的 Unix socket。
+    #[cfg(unix)]
+    pub async fn connect_unix(path: &std::path::Path) -> io::Result<Arc<Self>> {
+        let stream = tokio::net::UnixStream::connect(path).await?;
+        let (reader, writer) = stream.into_split();
+        Ok(Self::from_parts(reader, writer))
     }
 
     /// 调一个 RPC method，返回 result 或 Err（IPC 失败 / RPC error）。
@@ -246,8 +264,10 @@ impl InitClient {
     /// 后自然退出，用于优雅停止。幂等。
     pub async fn close_stdin(&self) {
         let taken = self.inner.stdin.lock().await.take();
-        if taken.is_some() {
-            debug!("init stdin closed; subprocess will exit on EOF");
+        if let Some(mut writer) = taken {
+            // socket 模式要显式 half-close，manager 才能看到 EOF 并接受下一个连接。
+            let _ = writer.shutdown().await;
+            debug!("runtime write side closed; peer sees EOF");
         }
     }
 
@@ -299,8 +319,11 @@ pub(crate) fn resolve_init_binary() -> Option<PathBuf> {
 }
 
 /// reader task：循环读帧，按 id 路由到 pending oneshot。
-async fn reader_loop(inner: Arc<Inner>, stdout: ChildStdout) -> io::Result<()> {
-    let mut reader = BufReader::new(stdout);
+async fn reader_loop<R>(inner: Arc<Inner>, reader: R) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+{
+    let mut reader = BufReader::new(reader);
     loop {
         let frame = match read_frame(&mut reader).await {
             Ok(f) => f,
@@ -481,5 +504,25 @@ mod tests {
         assert_eq!(hex_decode("0011ff").unwrap(), vec![0x00, 0x11, 0xff]);
         assert!(hex_decode("xyz").is_err());
         assert!(hex_decode("0").is_err());
+    }
+
+    #[tokio::test]
+    async fn rpc_over_duplex_transport() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        tokio::spawn(async move {
+            let _ = cocktail_init::build_server()
+                .run(server_read, server_write)
+                .await;
+        });
+
+        let client = InitClient::from_parts(client_read, client_write);
+        let info = client
+            .call("runtime.info", serde_json::Value::Null)
+            .await
+            .expect("runtime.info over duplex");
+        assert_eq!(info["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
+        assert!(info["pid"].as_u64().unwrap_or_default() > 0);
     }
 }

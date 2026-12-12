@@ -19,6 +19,9 @@ impl std::fmt::Debug for Connection {
 
 impl Connection {
     pub async fn current() -> anyhow::Result<Self> {
+        if let Some(client) = crate::runtime_host::current_client().await {
+            return Ok(Self::Remote(client));
+        }
         if let Some(sup) = crate::SERVICE_SUPERVISOR.get() {
             return Ok(Self::Remote(sup.ipc_client(crate::INIT_SERVICE).await?));
         }

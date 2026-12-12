@@ -260,6 +260,21 @@ pub fn build_server() -> Server {
         Ok(serde_json::json!({ "source": secrets::key_source() }))
     });
 
+    // runtime.info：detached manager 的版本/身份握手。
+    server.register("runtime.info", |_params| async move {
+        Ok(serde_json::json!({
+            "version": env!("CARGO_PKG_VERSION"),
+            "pid": std::process::id(),
+            "protocol_version": 1,
+        }))
+    });
+
+    // runtime.shutdown：显式停止 manager，不杀子进程（下次启动重新 adopt）。
+    server.register("runtime.shutdown", |_params| async move {
+        crate::serve::request_shutdown();
+        Ok(serde_json::json!({ "ok": true }))
+    });
+
     // sevenz.ensure_bin：落地内置 7z 并返回路径。失败返 RPC error。
     server.register("sevenz.ensure_bin", |_params| async move {
         match sevenz::ensure_bin() {
