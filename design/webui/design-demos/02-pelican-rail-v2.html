@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101d33">
+<title>Cocktail Manager · 机群预览</title>
+<style>
+:root {
+  --ink:#152a43;
+  --dim:#53677d;
+  --line:#dbe4ed;
+  --sea:#194fb4;
+  --sky:#e8f1ff;
+  --night:#101d33;
+  --green:#0a7153;
+  --red:#b32940;
+  --mono:'IBM Plex Mono',Consolas,monospace;
+  font:15px/1.55 'IBM Plex Sans','Noto Sans SC',system-ui,sans-serif;
+  color:var(--ink);
+  background:#f3f6fa;
+  font-variant-numeric:tabular-nums;
+}
+* {box-sizing:border-box}
+body,h1,h2,h3,p,dl,dd {margin:0}
+button,select,input {font:inherit;color:inherit;min-width:0}
+button {cursor:pointer;border:0;background:transparent;padding:0;text-align:left}
+button:disabled {cursor:default;opacity:.65}
+button:focus-visible,select:focus-visible,input:focus-visible {outline:3px solid #729fe9;outline-offset:2px}
+button:hover:enabled {color:var(--sea)}
+h1 {font-size:29px;line-height:1.3;letter-spacing:-.035em}
+h2 {font-size:17px}
+h3 {font-size:15px}
+small,.sub {font-size:13px;color:var(--dim)}
+code,time,.num {font:14px/1.5 var(--mono)}
+.flex,.between,.actions,.brand,.online,.title,.tabs,.label {display:flex;align-items:center;gap:12px}
+.between,.title {justify-content:space-between}
+header {background:var(--night);color:white;height:64px;padding:0 28px 0 20px}
+.brand {font-size:19px;font-weight:700;letter-spacing:-.04em;color:#fff}
+.brand:hover:enabled {color:#fcf0d8}
+.brand img {width:39px;height:43px;object-fit:contain}
+.brand span {font-weight:400;color:#c7d7e9}
+header small {color:#c4d5e7}
+header .actions {gap:24px}
+.online {font-size:13px;color:#dff9f0;gap:9px}
+.online:before {content:'';width:7px;height:7px;background:#a3e878;box-shadow:0 0 0 4px #a3e87820;border-radius:50%}
+.wrap {display:grid;grid-template-columns:255px minmax(0,1fr);min-height:calc(100dvh - 64px)}
+aside {background:#fbfcfe;border-right:1px solid var(--line);padding:24px 14px;display:flex;flex-direction:column;gap:22px}
+.railhead {padding:0 12px;color:var(--dim);font-size:13px}
+.railbtn {display:flex;align-items:center;gap:12px;width:100%;padding:12px;border-radius:8px;font-weight:600}
+.railbtn svg {width:19px}
+.rail {width:100%;display:block;border:1px solid transparent;padding:14px 12px;border-radius:9px;margin-top:5px}
+.rail .sub {display:block;margin-top:4px;font:12px/1.6 var(--mono)}
+.rail:hover,.railbtn:hover {background:#eef3f9}
+.rail[aria-current],.railbtn[aria-current] {background:var(--sky);color:var(--sea);border-color:#bfd6f9}
+.track {display:block;height:5px;border-radius:5px;background:#dfe8f2;overflow:hidden}
+.track i {display:block;height:100%;background:#14946c;border-radius:inherit}
+.rail .track {height:3px;margin-top:12px}
+.railfoot {margin-top:auto;padding:18px 10px 0;border-top:1px solid var(--line)}
+.railfoot p {margin:5px 0}
+.badge {display:inline-flex;align-items:center;gap:7px;font-size:13px;font-weight:600;white-space:nowrap;color:#526780}
+.badge:before {content:'';width:7px;height:7px;border:1.5px solid #7187a0;border-radius:50%}
+.live {color:var(--green)}
+.live:before {background:#11966d;border-color:#11966d}
+.bad {color:var(--red)}
+.bad:before {border-radius:1px;transform:rotate(45deg);background:#d33652;border-color:#d33652}
+.mobile {display:none}
+main {width:100%;max-width:1440px;margin:0 auto;padding:30px clamp(22px,3.2vw,58px);min-width:0}
+.title {margin-bottom:22px;flex-wrap:wrap}
+.title p {color:var(--dim);margin-top:6px;font-size:14px}
+.title .flex {flex-wrap:wrap}
+.btn {display:inline-flex;align-items:center;justify-content:center;gap:8px;background:white;border:1px solid #bfccdc;border-radius:7px;font-size:14px;font-weight:600;min-height:40px;padding:7px 15px;white-space:nowrap}
+.btn:hover:enabled {background:#edf4ff;border-color:#9db8e8}
+.primary {background:var(--sea);border-color:var(--sea);color:white}
+.primary:hover:enabled {background:#153f92;color:white}
+.link {font-weight:600;color:var(--sea);font-size:14px;white-space:nowrap}
+.link:hover {text-decoration:underline;text-underline-offset:4px}
+.panel {border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 3px 9px #16335605;min-width:0;overflow:hidden}
+.pad,.panelhead {padding:19px 22px}
+.panelhead {border-bottom:1px solid var(--line)}
+.section {margin-top:20px}
+.alert {display:flex;align-items:center;gap:14px;background:#fff7f6;border:1px solid #efcbd0;padding:15px 20px;border-radius:10px;margin-bottom:20px}
+.alert strong {color:#9d273c}
+.alert .link {margin-left:auto;color:#9d273c}
+.alert p {font-size:14px;margin-top:3px;color:#6b4a53}
+.warn {flex:none;background:#ffe3e6;color:var(--red);font:bold 18px/34px var(--mono);width:34px;border-radius:50%;text-align:center}
+.server {display:grid;grid-template-columns:minmax(152px,1.35fr) .82fr .6fr .6fr minmax(105px,1fr) 80px;align-items:center;gap:16px;padding:15px 22px;width:100%;border-bottom:1px solid #e6edf3;font-size:14px}
+.server:last-child {border-bottom:0}
+.server:hover:enabled,.event:hover {background:#f6faff}
+.server strong {font-size:16px;display:block}
+.server small {display:block;font-size:12px;margin-top:3px}
+.server .track {margin-top:6px}
+.server .link {text-align:right}
+.colhead {padding-block:10px;color:var(--dim);background:#f9fbfd;font-size:13px}
+.tag {font-size:12px;border-radius:5px;padding:3px 7px;color:#234e92;background:var(--sky);white-space:nowrap;font-weight:500}
+.split {display:grid;grid-template-columns:1.25fr 1fr;gap:20px}
+.event {display:grid;grid-template-columns:70px 70px 1fr auto;align-items:center;gap:9px;width:100%;padding:12px 20px;font-size:14px;border-bottom:1px solid #edf1f6}
+.event:last-child {border:0}
+time {font-size:12px;color:var(--dim)}
+.terminal {background:#0c1729;color:#e1ecfc;border-color:#132643}
+.terminal .panelhead {border-color:#273954;background:#11223b}
+.terminal .link {color:#b8d6ff}
+.terminal small {color:#b6c8df}
+.logs {padding:16px 20px;overflow:auto;overflow-wrap:anywhere;font:14px/1.9 var(--mono)}
+.logs p {margin-bottom:4px}
+.logs time {color:#99b3d4;margin-right:13px}
+.logs b {font-weight:500;color:#96dfbc;margin-right:10px}
+.logs .err,.logs .err b {color:#ff9baf}
+.logs .hint {color:#b3cef0}
+.full .logs {min-height:clamp(230px,39vh,560px);max-height:56vh}
+.cmd {background:#11223b;padding:12px 18px;border-top:1px solid #2c405d;display:flex;gap:10px;align-items:center;color:#9ee6c4}
+.cmd input {flex:1;background:transparent;color:white;border:none;font:14px var(--mono);padding:9px 4px}
+.cmd input::placeholder {color:#bfd2eb;opacity:1}
+.cmd .btn {background:#233d5e;border-color:#527395;color:#fff}
+.cmd .btn:hover:enabled {background:#365784;color:white}
+.tabs {gap:28px;border-bottom:1px solid #cdd9e8;margin-bottom:22px}
+.tabs button {padding:9px 0 13px;color:var(--dim);border-bottom:3px solid transparent;font-weight:600}
+.tabs button[aria-current] {color:var(--sea);border-color:currentColor}
+.stats {display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line)}
+.stat {background:#fff;padding:20px}
+.stat b {display:block;font-size:26px;line-height:1.35;margin:5px 0}
+.stat .sub {font-size:14px}
+.stat small {font-weight:400}
+.fact {display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-bottom:1px solid #e9eff6;align-items:center;font-size:14px}
+.fact:last-child {border:0}
+.fact dt {color:var(--dim)}
+.fact dd {text-align:right;overflow-wrap:anywhere}
+.empty {padding:40px 25px;text-align:center;background:linear-gradient(#fff,#eff6ff)}
+.empty p {color:var(--dim);margin:10px 0 20px}
+.graph {width:100%;height:105px;margin:18px 0 4px;display:block}
+.filters {display:flex;gap:6px;flex-wrap:wrap}
+.filters button {padding:6px 11px;border-radius:6px;color:var(--dim);font-size:14px}
+.filters button[aria-pressed=true] {background:var(--sky);color:var(--sea);font-weight:bold}
+.danger {color:var(--red);border-color:#e3b3ba}
+footer {font-size:12px;color:var(--dim);text-align:center;padding:22px 0 2px}
+dialog {max-width:min(440px,92vw);width:100%;border:0;border-radius:14px;color:var(--ink);padding:24px;box-shadow:0 16px 80px #101d3355}
+dialog::backdrop {background:#091c37aa}
+dialog label {display:block;margin-top:15px;font-size:14px}
+dialog input,select {display:block;padding:10px 12px;border-radius:7px;border:1px solid #bdcbdf;background:white;width:100%;margin-top:6px}
+dialog p {margin:14px 0;color:var(--dim)}
+dialog .actions {justify-content:flex-end;margin-top:22px}
+@media(max-width:1120px){
+  .wrap {grid-template-columns:220px minmax(0,1fr)}
+  .server {grid-template-columns:minmax(130px,1.3fr) .9fr .65fr minmax(94px,1fr) 64px;gap:8px;padding-inline:16px}
+  .tps {display:none}
+  .split {grid-template-columns:1fr}
+  .stat {padding:16px}
+}
+@media(max-width:920px){
+  aside,header .actions small {display:none}
+  .wrap {display:block;min-height:0}
+  .mobile {display:flex;align-items:center;background:white;gap:14px;padding:9px 20px;border-bottom:1px solid var(--line)}
+  .mobile select {width:auto;flex:1;margin:0;font-size:14px}
+  header {padding:0 20px;height:56px}
+  main {padding-top:22px}
+}
+@media(max-width:670px){
+  header,main,.mobile {padding-inline:15px}
+  .brand span,.colhead,.server .link,.players,.warn {display:none}
+  .brand {font-size:18px;gap:6px}
+  .brand img {width:31px}
+  .title {gap:10px;margin-bottom:17px}
+  .title p {font-size:13px}
+  h1 {font-size:24px}
+  h2 {font-size:16px}
+  .alert {padding:13px;gap:8px;margin-bottom:15px;flex-wrap:wrap}
+  .alert p {font-size:13px}
+  .server {grid-template-columns:1fr auto;gap:8px;padding:14px 15px}
+  .server .badge {justify-self:end}
+  .server .ram {grid-column:1/-1;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--dim)}
+  .server .ram .track {margin:0;flex:1}
+  .server .ram:before {content:"内存 MiB"}
+  .pad,.panelhead {padding:15px}
+  .section {margin-top:15px}
+  .split {gap:15px}
+  .event {padding:13px;grid-template-columns:60px 54px 1fr auto;gap:6px;font-size:13px}
+  .tabs {gap:0;justify-content:space-between;margin-bottom:16px}
+  .tabs button {font-size:14px}
+  .stats {grid-template-columns:1fr 1fr}
+  .stat b {font-size:22px}
+  .stat {padding:13px}
+  .btn {padding-inline:11px}
+  .logs {font-size:13px;padding:14px;line-height:1.8}
+  .cmd {padding:10px}
+  .panelhead {flex-wrap:wrap;gap:10px}
+  .filters button {font-size:13px;padding:7px 8px}
+  .fact {gap:8px;font-size:13px;flex-wrap:wrap}
+  .fact code {font-size:13px}
+}
+header .demo {font-size:12px;color:#fcf0d8;background:#ffffff12;padding:3px 8px;border-radius:5px}
+@media(max-width:440px){header .actions {gap:10px}}
+@media(max-width:355px){header .demo {display:none}}
+</style>
+</head>
+<body>
+<header class="between">
+  <button class="brand" data-go="fleet"><img src="data:image/png;base64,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ACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABACRO0AEAJE7QAQAkTtABqbs8hJ/52hB+JsCuBB2QrIVrjdMRMT+kn/3GMH4uwE4EHZCydyNidog/G6AUKnmeD/sYAA5s4VrjzYj47pAP43sR8fb8pdk7Qz4O4JgTdEBSFq41Lkfr7NjrQz6Uwo2IeHf+0uyVYR8IcHwJOqC0Fq415qP10MPF9t/L/jDC1Yj4MCKuR8RCRHzo7B0wCIIOGLqFa42L0Yq2+XgYcK8O7YB6qxGtyFto//36/KXZD4d6RMDIEXTAQLUvmRbRNt/+52E92DBMH0TrTN6H0TqTtzDUowGSJuiAvmi/UuTytr9G5axbv9yIduDFw9C7PtQjApIg6IAja18yLaJtPlpn354b3hGNlOKSbWfkuWQLbCHogANJ8EGFUeUBDGCToAN21HHJdD5G70GFUXUjOgIvPIABx4agAzyoMPo+iIdn8zyAASNI0MExssODChfDJdPjqvMBjIVonc27PswDAg5P0MGI2vagQvGXBxXoxgMYkChBByOg/aDCxXgYbs660UsewICSE3SQEA8qUCLbH8DwzjwYIkEHJda+bPpmeFCBdBQPYLzv4QsYHEEHJbVwrfFeRPzusI8DjuCDiHjD5Vnov+qwDwB4lJhjRLwWrUuyQJ8JOiiZ9mVWMceoeHXhWuPdYR8EjDpBB+Xz9rAPAHrszWEfAIw6QQflc3nYBwA95v2H0GeCDgAgcYIOACBxgg7K5/1hHwD02PeHfQAw6gQdlM+VaG1qwqi4MuwDgFEn6KBk2i9h9aQro+J785dmnXWGPhN0UELzl2avRMSvhzN1pO335y/Nvjnsg4DjwPQXlNzCtcYb4VUmpOV6tLZcTX7BgAg6AIDEueQKAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcAkDhBBwCQOEEHAJA4QQcA/P/t1gEJAAAAgKD/r9sR6AqZEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAfLGuOAAAA7xJREFUgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYEzoAgDmhAwCYC9Xzm80JlBeGAAAAAElFTkSuQmCC" alt=""><b>Cocktail <span>Manager</span></b></button>
+  <div class="actions"><small>edge-26.10</small><span class="demo">预览</span><div class="online">控制面在线</div><small>本机 · Docker 就绪</small></div>
+</header>
+<div class="wrap">
+  <aside>
+    <button class="railbtn" data-go="fleet"><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="2" width="6" height="6" rx="1"/><rect x="12" y="2" width="6" height="6" rx="1"/><rect x="2" y="12" width="6" height="6" rx="1"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>机群总览</button>
+    <nav aria-label="实例列表"><div class="railhead between">全部实例 <code>04</code></div><div id="rail"></div></nav>
+    <div class="railfoot"><strong>本机节点</strong><p class="sub">鉴权已启用 · Docker 就绪</p><small>Modrinth · Hangar · Spiget</small></div>
+  </aside>
+  <nav class="mobile" aria-label="切换实例"><button class="link" data-go="fleet">机群总览</button><select id="switcher" aria-label="选择实例"></select></nav>
+  <main><div id="screen"></div><footer>设计预览 · 示意数据 · 非生产环境　<button class="link" data-action="login">登录页预览</button></footer></main>
+</div>
+<dialog id="modal" aria-labelledby="modalTitle"></dialog>
+<script>
+
+const servers = [
+  {name:'主生存',core:'Paper 1.21.4',port:25565,limit:4096,used:2816,state:'live',runtime:'process'},
+  {name:'空岛',core:'Paper 1.21.4',port:25566,limit:2048,state:'idle',runtime:'Docker'},
+  {name:'大厅',core:'Velocity 3.4',port:25577,limit:512,state:'live',runtime:'process'},
+  {name:'测试',core:'Vanilla 1.21.4',port:25570,limit:1024,state:'bad',runtime:'process'}
+]
+const labels = {live:'运行中',idle:'已停止',bad:'崩溃'}
+const pages = {dash:'仪表盘',console:'控制台',net:'网络',files:'文件'}
+const events = [
+  ['18:42:16',3,'进程退出，退出码 1'],
+  ['18:40:12',0,'热接管成功'],
+  ['18:36:28',2,'玩家 Steve 进入'],
+  ['18:30:00',1,'定时备份完成']
+]
+const lines = [
+  [
+    ['18:17:01','INFO','Starting Minecraft server version 1.21.4'],
+    ['18:17:03','INFO','Preparing level “world”'],
+    ['18:17:06','INFO','Done (4.801s)! For help, type “help”'],
+    ['18:35:10','INFO','Saving chunks for level world'],
+    ['18:40:12','PANEL','已接管进程 PID 18420，服务器持续运行'],
+    ['18:41:03','INFO','Alex joined the game'],
+    ['18:42:10','INFO','There are 12 of a max of 40 players online']
+  ],
+  [['18:25:48','INFO','Saving worlds'],['18:25:51','INFO','All dimensions are saved'],['18:25:52','PANEL','已正常停止 · 退出码 0']],
+  [['18:22:03','INFO','Booting up Velocity 3.4'],['18:22:04','INFO','Listening on /0.0.0.0:25577'],['18:36:28','INFO','Steve connected']],
+  [['18:42:12','INFO','Starting Minecraft server version 1.21.4'],['18:42:14','INFO','Preparing level “world”'],['18:42:15','ERROR','Failed to start the Minecraft server'],['18:42:15','ERROR','Failed to load world data'],['18:42:16','PANEL','进程已退出 · 退出码 1']]
+]
+const get = selector => document.querySelector(selector)
+const screenRoot = get('#screen')
+const modal = get('#modal')
+const switcher = get('#switcher')
+let current = 0
+let page = 'fleet'
+let filter = '全部'
+const badge = s => `<span class="badge ${s.state}">${labels[s.state]}</span>`
+const bar = s => s.used ? `<span class="track"><i style="width:${s.used/s.limit*100}%"></i></span>` : ''
+const jump = (id,target,label,style='link') => `<button class="${style}" data-id="${id}" data-go="${target}">${label}</button>`
+const stat = (label,value,detail) => `<div class="stat"><span class="sub">${label}</span><b>${value}</b><small>${detail}</small></div>`
+function facts(items) {
+  return `<dl>${items.map(([title,value]) => `<div class="fact"><dt>${title}</dt><dd>${value}</dd></div>`).join('')}</dl>`
+}
+function problem(showLink=true) {
+  return `<section class="alert"><span class="warn" aria-hidden="true">!</span>
+    <div><strong>「测试」已崩溃</strong><p>18:42:16 · 世界数据加载失败，进程已退出。退出码 1</p></div>
+    ${showLink ? jump(3,'console','查看日志 →') : ''}</section>`
+}
+function logRows(id,count) {
+  return lines[id].slice(-count).map(([time,level,text]) => `
+    <p class="${level==='ERROR'?'err':level==='PANEL'?'hint':''}"><time>${time}</time><b>${level}</b>${text}</p>`).join('')
+}
+function fleet() {
+  return `<div class="title"><div><h1>机群总览</h1><p>4 个实例　·　2 运行中　·　1 已停止　·　1 崩溃</p></div>
+    <button class="btn primary" data-action="create">＋ 创建实例</button></div>
+    ${problem()}
+    <section class="panel" aria-label="实例状态">
+      <div class="server colhead"><span>实例 / 端口</span><span>状态</span><span class="players">玩家</span><span class="tps">TPS</span><span>内存 · MiB</span><span></span></div>
+      ${servers.map((s,i) => jump(i,'dash',`
+        <span><strong>${s.name} ${i===0?'<span class="tag">已接管</span>':''}</strong><small>${s.core} · ${s.port}</small></span>
+        ${badge(s)}<span class="players">${i===0?'12 / 40':'—'}</span><span class="tps">${i===0?'19.84':'—'}</span>
+        <span class="ram num">${s.used||'—'} / ${s.limit}${bar(s)}</span><span class="link">进入 →</span>`,'server')).join('')}
+    </section>
+    <div class="split section">
+      <section class="panel"><div class="panelhead between"><h2>最近事件</h2><small>本机时间</small></div>
+        ${events.map(([time,id,text]) => jump(id,id===3?'console':'dash',`<time>${time}</time><b>${servers[id].name}</b><span class="${id===3?'bad':''}">${text}</span><span>›</span>`,'event')).join('')}
+      </section>
+      <section class="panel terminal"><div class="panelhead between"><h2>主生存 · 控制台</h2>${jump(0,'console','打开 →')}</div>
+        <div class="logs">${logRows(0,3)}</div>
+      </section>
+    </div>`
+}
+function dash(s) {
+  const config = `<section class="panel pad"><h2>实例配置</h2>${facts([
+    ['服务端',s.core],['运行方式',s.runtime],['内存上限',s.limit+' MiB'],['端口',s.port]
+  ])}</section>`
+  if (s.state!=='live') {
+    const crashed = s.state==='bad'
+    return `${crashed?problem():''}<div class="split">
+      <section class="panel empty"><h2>${crashed?'异常退出 · 健康评分 12%':'空岛已停止'}</h2>
+      <p>${crashed?'请先查看最后一次启动日志，确认世界数据是否完整。':'上次已正常保存世界。启动后即可查看实时指标。'}</p>
+      ${jump(current,'console','查看历史日志','btn')}</section>${config}</div>`
+  }
+  if (current===2) {
+    return `<div class="split"><section class="panel pad"><h2>代理服务</h2>
+      ${facts([['后端服务器','3 个'],['监听地址','0.0.0.0:25577'],['最近事件','Steve 进入大厅']])}
+      ${jump(2,'console','打开控制台 →')}</section>${config}</div>`
+  }
+  return `<div class="panel stats">
+    ${stat('TPS','19.84','MSPT 18.1 ms')}
+    ${stat('在线玩家','12 <small>/ 40</small>','剩余 28 个名额')}
+    ${stat('CPU','14.2%','本机进程')}
+    ${stat('内存','2.75 <small>/ 4 GiB</small>',bar(s))}
+    </div>
+    <div class="split section">
+      <section class="panel pad"><div class="between"><h2>运行情况</h2><span class="badge live">健康 92%</span></div>
+        ${facts([['热接管','已接管 · PID 18420'],['实体 / 区块','1,842 / 612'],['堆内存','1,400 / 1,800 MiB'],['GC 次数','12']])}</section>
+      <section class="panel pad"><div class="between"><h2>网络</h2>${jump(0,'net','查看连接 →')}</div>
+        ${facts([['监听地址','0.0.0.0:25565'],['下行 / 上行','1.2 Mbps / 340 Kbps'],['TCP 连接','27'],['延迟','18 ms']])}</section>
+    </div>
+    <section class="panel terminal section"><div class="panelhead between"><h2>最近日志</h2>${jump(0,'console','打开控制台 →')}</div><div class="logs">${logRows(0,3)}</div></section>`
+}
+function consoleView(s) {
+  const live = s.state==='live'
+  return `${s.state==='bad'?problem(false):''}<section class="panel terminal full">
+    <div class="panelhead between"><h2>${s.name} · ${live?'控制台':'历史日志'}</h2><small>${live?'示意数据':'已离线 · 仅查看'}</small></div>
+    <div class="logs" role="log">${logRows(current,100)}</div>
+    <form class="cmd" id="cmd"><span>❯</span><input aria-label="控制台命令" placeholder="${live?'输入命令试试，如 list':'进程未运行'}" maxlength="128" required ${live?'':'disabled'}>
+    <button class="btn" ${live?'':'disabled'}>模拟发送</button></form>
+    </section><p class="section sub">${live?'命令仅在本页回显，不会发往服务器。':'保留最后一次运行记录，启动后才能发送命令。'}</p>`
+}
+
+const connections = [
+  ['公网','203.0.113.26','18 ms'],
+  ['内网','192.168.1.35','2 ms'],
+  ['本机','127.0.0.1','< 1 ms']
+]
+function network(s) {
+  if (current!==0) {
+    const message = s.state==='live'?'暂无连接采样':'实例已离线'
+    return `<section class="panel empty"><h2>${message}</h2><p>配置端口 ${s.port} · 暂无可显示的流量或连接记录。</p>${jump(current,'dash','返回仪表盘','btn')}</section>`
+  }
+  const types = ['全部','公网','内网','本机']
+  const buttons = types.map(t=>`<button data-filter="${t}" aria-pressed="${filter===t}">${t}</button>`).join('')
+  const rows = connections.filter(([type])=>filter==='全部'||type===filter)
+  return `<section class="panel stats">
+    ${stat('TCP 连接','27','0.0.0.0:25565')}
+    ${stat('公网','4','互联网')}
+    ${stat('内网','8','局域网')}
+    ${stat('本机','15','回环连接')}
+    </section>
+    <section class="panel section pad">
+      <div class="between"><h2>流量趋势</h2><small>最近 60 秒</small></div>
+      <svg class="graph" viewBox="0 0 720 110" preserveAspectRatio="none" role="img" aria-label="下行 1.2 Mbps，上行 340 Kbps">
+        <path d="M0 12H720 M0 55H720 M0 99H720" fill="none" stroke="#dce6f0"/>
+        <path d="M0 73L32 53 64 60 96 49 128 52 160 24 192 16 224 39 256 52 288 51 320 41 352 38 384 53 416 33 448 19 480 25 512 41 544 47 576 24 608 32 640 18 672 33 720 23V105H0Z" fill="#eaf2ff"/>
+        <path d="M0 73L32 53 64 60 96 49 128 52 160 24 192 16 224 39 256 52 288 51 320 41 352 38 384 53 416 33 448 19 480 25 512 41 544 47 576 24 608 32 640 18 672 33 720 23" stroke="#2356be" stroke-width="2.5" fill="none"/>
+        <path d="M0 91L40 84 80 88 120 80 160 75 200 85 240 79 280 87 320 71 360 85 400 88 440 79 480 82 520 68 560 75 600 88 640 81 680 73 720 82" stroke="#087354" stroke-width="2.5" fill="none" stroke-dasharray="6 3"/>
+      </svg>
+      <div class="between"><span class="link">↓ 下行 1.2 Mbps</span><span class="live">↑ 上行 340 Kbps</span></div>
+    </section>
+    <section class="panel section">
+      <div class="panelhead between"><h2>连接示例</h2><div class="filters">${buttons}</div></div>
+      <div class="pad">${rows.map(([type,ip,ping])=>`<div class="fact"><span>${type}　<code>${ip}</code></span><small>${ping}</small>${type==='公网'?'<button class="btn danger" data-action="kick">踢连接</button>':'<small>已连接</small>'}</div>`).join('')}</div>
+    </section><p class="sub section">每类仅展示一条示例 · 防火墙分组 Cocktail</p>`
+}
+function files(s) {
+  const entries = [['logs/','日志目录'],['plugins/','插件目录']]
+  if (current!==2) entries.push(['world/','世界目录'],['server.properties','服务器配置'])
+  else entries.push(['velocity.toml','代理配置'])
+  return `<section class="panel"><div class="panelhead between"><h2>${s.name} /</h2><small>文件预览 · 只读</small></div>
+    <div class="pad">${facts(entries.filter(([name])=>current!==3||name!=='plugins/').map(([name,type])=>[`<code>${name}</code>`,type]))}</div></section>`
+}
+function instance() {
+  const s = servers[current]
+  const views = {dash,console:consoleView,net:network,files}
+  const tabs = Object.entries(pages).map(([key,title])=>`<button data-go="${key}" ${page===key?'aria-current="page"':''}>${title}</button>`).join('')
+  return `<div class="title"><div><div class="flex"><h1>${s.name}</h1>${badge(s)}${current===0?'<span class="tag">已接管</span>':''}</div>
+    <p>${s.core} · ${s.runtime} · 本机 <code>:${s.port}</code></p></div>
+    <div class="actions">${s.state==='live'?'<button class="btn" data-action="restart">重启</button><button class="btn danger" data-action="stop">停止</button>':'<button class="btn primary" data-action="start">启动</button>'}</div></div>
+    <nav class="tabs" aria-label="实例功能">${tabs}</nav>${views[page](s)}`
+}
+function render() {
+  document.body.dataset.screen = page
+  document.title = (page==='fleet'?'机群总览':servers[current].name+' · '+pages[page])+' | Cocktail'
+  get('.railbtn').toggleAttribute('aria-current',page==='fleet')
+  if (page==='fleet') get('.railbtn').setAttribute('aria-current','page')
+  get('#rail').innerHTML = servers.map((s,id)=>`
+    <button class="rail" data-go="${page==='fleet'?'dash':page}" data-id="${id}" ${page!=='fleet'&&id===current?'aria-current="page"':''}>
+      <span class="between"><b>${s.name}</b>${badge(s)}</span>
+      <span class="sub">${s.core} · ${s.port}</span>${bar(s)}
+    </button>`).join('')
+  switcher.value = page==='fleet'?'':String(current)
+  screenRoot.innerHTML = page==='fleet'?fleet():instance()
+}
+function navigate(target,id=current) {
+  current = Number(id)
+  page = target
+  filter = '全部'
+  render()
+  window.scrollTo(0,0)
+}
+function openDialog(action) {
+  const s = servers[current]
+  const names = {kick:'断开连接',create:'创建实例',start:'启动',stop:'停止',restart:'重启',login:'登录预览'}
+  const title = names[action]+(['start','stop','restart'].includes(action)?`「${s.name}」`:'')
+  let content = '<p>这是操作确认页预览，实例状态会保持不变。</p>'
+  if (action==='kick') content = '<p>将断开 203.0.113.26 的当前连接。预览不会执行此操作。</p>'
+  if (action==='create') content = `<label>实例名称<input placeholder="我的服务器" required maxlength="32"></label>
+    <label>服务端<select><option>Paper 1.21.4</option><option>Vanilla 1.21.4</option></select></label>
+    <label>运行方式<select><option>本机进程</option><option>Docker</option></select></label>
+    <label>内存上限 · MiB<input type="number" min="512" value="2048" required></label><p>仅预览表单，不会创建实例。</p>`
+  if (action==='login') content = '<p>本机控制面 · 登录界面示意</p><label>用户名<input value="Owner" readonly></label><label>密码<input value="••••••••" readonly></label>'
+  modal.innerHTML = `<form method="dialog"><h2 id="modalTitle">${title}</h2>${content}<div class="actions"><button type="button" class="btn" data-action="cancel">取消</button><button class="btn primary">结束预览</button></div></form>`
+  modal.showModal()
+}
+switcher.innerHTML = '<option value="" disabled>选择实例</option>'+servers.map((s,id)=>`<option value="${id}">${s.name} · ${labels[s.state]}</option>`).join('')
+switcher.onchange = () => navigate(page==='fleet'?'dash':page,switcher.value)
+document.addEventListener('click',event=>{
+  const button = event.target.closest('button')
+  if (!button) return
+  const {go,id,action,filter:choice} = button.dataset
+  if (go) navigate(go,id)
+  if (choice) {
+    filter = choice
+    render()
+    get('[aria-pressed=true]').focus({preventScroll:true})
+  }
+  if (action==='cancel') modal.close()
+  else if (action) openDialog(action)
+})
+document.addEventListener('submit',event=>{
+  if (event.target.id!=='cmd') return
+  event.preventDefault()
+  const input = get('#cmd input')
+  if (input.disabled||!input.value.trim()) return
+  const logs = get('.full .logs')
+  const entry = document.createElement('p')
+  entry.className = 'hint'
+  entry.textContent = '模拟 ❯ '+input.value.trim()
+  logs.append(entry)
+  input.value = ''
+  input.focus()
+  logs.scrollTop = logs.scrollHeight
+})
+render()
+
+</script>
+</body>
+</html>
