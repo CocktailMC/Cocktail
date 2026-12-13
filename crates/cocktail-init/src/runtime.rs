@@ -222,11 +222,13 @@ impl ContainerRuntime {
             exposed_ports: (spec.host_port > 0 && spec.container_port > 0)
                 .then_some(vec![port_key]),
             host_config: Some(host_config),
-            attach_stdin: Some(false),
+            attach_stdin: Some(true),
             attach_stdout: Some(false),
             attach_stderr: Some(false),
             tty: Some(false),
-            open_stdin: Some(false),
+            // 命令通道依赖 stdin attach：容器必须保持 stdin 打开，
+            // 否则 `POST /containers/{id}/attach?stdin=1` 无法写入。
+            open_stdin: Some(true),
             ..Default::default()
         };
 
@@ -473,6 +475,101 @@ impl ContainerRuntime {
             input: Arc::new(Mutex::new(res.input)),
         })
     }
+
+    fn attach_key(&self, name: &str) -> String {
+        format!("{}:{}", self.engine.as_str(), name)
+    }
+
+    /// 取得（或建立）容器 stdin 写端。按容器名缓存，失败时不缓存。
+    ///
+    /// 命令通道（控制台命令 / graceful `stop`）复用同一条 attach 连接，
+    /// 避免每条命令都 `docker exec` 一次。这里只缓存写端，
+    /// 不缓存 attach 的 output 流，保证缓存值满足 `Send + Sync`。
+    pub async fn attach_stdin(&self, name: &str) -> Result<Arc<ContainerStdin>> {
+        let key = self.attach_key(name);
+        let mut cache = stdin_attach_cache().lock().await;
+        if let Some(existing) = cache.get(&key) {
+            return Ok(Arc::clone(existing));
+        }
+        let stdin = Arc::new(self.open_stdin(name).await?);
+        cache.insert(key, Arc::clone(&stdin));
+        Ok(stdin)
+    }
+
+    /// 丢弃缓存的 stdin attach，下一次写入会重新建连。
+    pub async fn forget_stdin_attach(&self, name: &str) {
+        stdin_attach_cache()
+            .lock()
+            .await
+            .remove(&self.attach_key(name));
+    }
+
+    async fn open_stdin(&self, name: &str) -> Result<ContainerStdin> {
+        use bollard::query_parameters::AttachContainerOptions;
+        let options = AttachContainerOptions {
+            stdin: true,
+            stdout: false,
+            stderr: false,
+            stream: true,
+            logs: false,
+            ..Default::default()
+        };
+        let res = self
+            .docker
+            .attach_container(name, Some(options))
+            .await
+            .with_context(|| format!("attach stdin to container {}", name))?;
+        // output 流不参与命令通道；后台 drain 掉，避免读半边堆积/被提前丢弃。
+        let mut output = res.output;
+        tokio::spawn(async move { while output.next().await.is_some() {} });
+        Ok(ContainerStdin {
+            writer: Arc::new(Mutex::new(res.input)),
+        })
+    }
+
+    /// 向容器 stdin 写入命令。连接已失效时清除缓存并重连一次后重试。
+    pub async fn write_container_stdin(&self, name: &str, data: &[u8]) -> Result<()> {
+        match self.write_stdin_once(name, data).await {
+            Ok(()) => Ok(()),
+            Err(first) => {
+                self.forget_stdin_attach(name).await;
+                self.write_stdin_once(name, data).await.with_context(|| {
+                    format!("write stdin to container {name} (first attempt: {first:#})")
+                })
+            }
+        }
+    }
+
+    async fn write_stdin_once(&self, name: &str, data: &[u8]) -> Result<()> {
+        let stdin = self.attach_stdin(name).await?;
+        stdin.write_line(data).await
+    }
+}
+
+/// 容器 stdin 写端：只持有可写句柄，不持有 output 流（因此 `Send + Sync`）。
+pub struct ContainerStdin {
+    writer: Arc<Mutex<std::pin::Pin<Box<dyn tokio::io::AsyncWrite + Send>>>>,
+}
+
+impl ContainerStdin {
+    async fn write_line(&self, data: &[u8]) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut writer = self.writer.lock().await;
+        writer
+            .write_all(data)
+            .await
+            .context("write container stdin")?;
+        writer.flush().await.context("flush container stdin")?;
+        Ok(())
+    }
+}
+
+/// 全局容器 stdin attach 缓存（engine + 容器名 → stdin 写端）。
+static STDIN_ATTACH_CACHE: std::sync::OnceLock<Mutex<HashMap<String, Arc<ContainerStdin>>>> =
+    std::sync::OnceLock::new();
+
+fn stdin_attach_cache() -> &'static Mutex<HashMap<String, Arc<ContainerStdin>>> {
+    STDIN_ATTACH_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub struct ContainerAttach {

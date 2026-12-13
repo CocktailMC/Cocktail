@@ -15,3 +15,9 @@ dotnet/**/obj/
 dotnet/dist/
 crates/plugins/**/plugin.wasm
 
+# 本地构建/诊断产物
+.tmp-check-target/
+_acl-report/
+Build Everything.pptx
+Build Everything-images/
+

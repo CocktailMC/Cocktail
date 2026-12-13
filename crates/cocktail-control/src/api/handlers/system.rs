@@ -56,6 +56,28 @@ pub struct JobQuery {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UnitLogQuery {
+    #[serde(default)]
+    pub tail: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteUnitQuery {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// 审计里 params 只留摘要，避免把超长/敏感 payload 全量落盘。
+fn summarize(value: &Value) -> String {
+    let raw = value.to_string();
+    if raw.chars().count() > 256 {
+        format!("{}…", raw.chars().take(256).collect::<String>())
+    } else {
+        raw
+    }
+}
+
 pub async fn list_jobs(
     State(state): State<SharedState>,
     Query(query): Query<JobQuery>,
@@ -72,9 +94,23 @@ pub async fn list_jobs(
         state: state_filter,
         limit: query.limit.unwrap_or(50),
     };
-    jobs::list(&conn, &filter)
-        .map(Json)
-        .map_err(|err| bad_request(err.to_string()))
+    let rows = jobs::list(&conn, &filter).map_err(|err| bad_request(err.to_string()))?;
+    // `Job` 结构里没有 deadline 字段（cocktail-unit 不在本区写作用域），
+    // 这里补一个只读 deadline_at 供前端展示。
+    let mut out = Vec::with_capacity(rows.len());
+    for job in &rows {
+        let mut value = serde_json::to_value(job).map_err(|err| bad_request(err.to_string()))?;
+        if let Some(object) = value.as_object_mut() {
+            object.insert(
+                "deadline_at".into(),
+                jobs::deadline_of(&conn, &job.id)
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+        }
+        out.push(value);
+    }
+    Ok(Json(out))
 }
 
 pub async fn get_job(
@@ -86,9 +122,11 @@ pub async fn get_job(
         .map_err(|err| bad_request(err.to_string()))?
         .ok_or_else(|| not_found("job not found"))?;
     let events = jobs::events(&conn, &id).map_err(|err| bad_request(err.to_string()))?;
+    let deadline = jobs::deadline_of(&conn, &id);
     Ok(Json(serde_json::json!({
         "job": job,
         "events": events,
+        "deadline_at": deadline,
     })))
 }
 
@@ -202,6 +240,7 @@ pub async fn list_unit_templates() -> impl IntoResponse {
 
 pub async fn create_unit(
     State(state): State<SharedState>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<CreateUnitBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let name = body.name.trim();
@@ -236,33 +275,67 @@ pub async fn create_unit(
     if let Err(err) = unit_driver::validate_spec(&spec) {
         return Err(bad_request(err.to_string()));
     }
-    let conn = db_conn(&state)?;
-    let unit =
-        units::create_generic(&conn, name, &spec).map_err(|err| bad_request(err.to_string()))?;
+    let unit = {
+        let conn = db_conn(&state)?;
+        units::create_generic(&conn, name, &spec).map_err(|err| bad_request(err.to_string()))?
+    };
+    crate::util::audit(
+        "unit.create",
+        Some(&unit.id),
+        serde_json::json!({
+            "unit_id": unit.id,
+            "name": name,
+            "kind": kind.as_str(),
+            "driver": spec.driver,
+            "desired": desired.as_str(),
+            "driver_spec": spec.driver_spec,
+        }),
+        "api",
+    );
+    // B-15：create 时 desired=active 要真正触发 activate，而不是只落库。
+    if desired == DesiredState::Active {
+        if let Err(err) =
+            jobs::activate_generic_unit(&state, &unit.id, "api", jobs::client_key(&headers)).await
+        {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorBody {
+                    error: format!("unit {} created but activation failed: {err}", unit.id),
+                }),
+            ));
+        }
+        return Ok((StatusCode::CREATED, unit_after(&state, &unit.id)?));
+    }
     Ok((StatusCode::CREATED, Json(unit)))
 }
 
 pub async fn update_unit(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
     Json(body): Json<UpdateUnitBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     if !units::is_generic(&id) {
         return Err(bad_request("unit is managed by an adapter"));
     }
-    let conn = db_conn(&state)?;
-    let current = units::get(&conn, &id)
-        .map_err(|err| bad_request(err.to_string()))?
-        .ok_or_else(|| not_found("unit not found"))?;
-    drop(conn);
+    let current = {
+        let conn = db_conn(&state)?;
+        units::get(&conn, &id)
+            .map_err(|err| bad_request(err.to_string()))?
+            .ok_or_else(|| not_found("unit not found"))?
+    };
     let active = current.desired == "active"
         || current
             .state
             .as_ref()
             .is_some_and(|s| matches!(s.active_state.as_str(), "active" | "activating"));
-    if active && (body.spec.is_some() || body.node.is_some() || body.desired.is_some()) {
+    let spec_changed = body.spec.is_some();
+    let node_changed = body.node.is_some();
+    // 运行中的 Unit 不允许热改 spec/node；desired 变更允许（B-15）。
+    if active && (spec_changed || node_changed) {
         return Err(bad_request("deactivate the unit before changing its spec"));
     }
+    let previous_desired = current.desired.clone();
     let mut next = units::generic_spec(&current).map_err(|err| bad_request(err.to_string()))?;
     if let Some(spec) = body.spec {
         next.driver_spec = spec;
@@ -285,15 +358,50 @@ pub async fn update_unit(
         .as_deref()
         .map(str::trim)
         .filter(|n| !n.is_empty());
-    let conn = db_conn(&state)?;
-    units::update_generic(&conn, &id, name, Some(&next), None)
-        .map(Json)
-        .map_err(|err| bad_request(err.to_string()))
+    let updated = {
+        let conn = db_conn(&state)?;
+        units::update_generic(&conn, &id, name, Some(&next), None)
+            .map_err(|err| bad_request(err.to_string()))?
+    };
+    crate::util::audit(
+        "unit.update",
+        Some(&id),
+        serde_json::json!({
+            "unit_id": id,
+            "desired": next.desired.as_str(),
+            "spec_changed": spec_changed,
+            "node_changed": node_changed,
+        }),
+        "api",
+    );
+    // B-15：desired 变化要真的触发 activate/deactivate（走 Job 记录）。
+    if updated.desired != previous_desired {
+        let result = if updated.desired == "active" {
+            jobs::activate_generic_unit(&state, &id, "api", jobs::client_key(&headers)).await
+        } else {
+            jobs::deactivate_generic_unit(&state, &id, "api", jobs::client_key(&headers)).await
+        };
+        if let Err(err) = result {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorBody {
+                    error: format!(
+                        "unit {id} desired={} persisted but reconcile failed: {err}",
+                        updated.desired
+                    ),
+                }),
+            ));
+        }
+        unit_driver::refresh(&state, &id).await;
+        return Ok(unit_after(&state, &id)?);
+    }
+    Ok(Json(updated))
 }
 
 pub async fn delete_unit(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    Query(query): Query<DeleteUnitQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
     if !units::is_generic(&id) {
         return Err(bad_request("unit is managed by an adapter"));
@@ -304,12 +412,49 @@ pub async fn delete_unit(
             .map_err(|err| bad_request(err.to_string()))?
             .ok_or_else(|| not_found("unit not found"))?;
     }
-    // 删除前总是尝试停一次，避免 failed 状态下留下孤儿进程。
-    unit_driver::deactivate(&state, &id)
-        .await
-        .map_err(|err| bad_request(err.to_string()))?;
-    let conn = db_conn(&state)?;
-    units::delete_generic(&conn, &id).map_err(|err| bad_request(err.to_string()))?;
+    // B-03：删除前总是尝试停一次；stop 失败不再吞掉——容器可能仍在占端口。
+    // 只有显式 ?force=true 才允许删记录（强制删除需审计）。
+    let stop_error = unit_driver::deactivate(&state, &id).await.err();
+    if let Some(err) = &stop_error {
+        crate::util::audit(
+            "unit.delete.blocked",
+            Some(&id),
+            serde_json::json!({
+                "unit_id": id,
+                "error": err.to_string(),
+                "force": query.force,
+            }),
+            "api",
+        );
+        if !query.force {
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                Json(ErrorBody {
+                    error: format!(
+                        "stop failed before delete: {err}; retry with ?force=true to delete the record anyway"
+                    ),
+                }),
+            ));
+        }
+    }
+    {
+        let conn = db_conn(&state)?;
+        units::delete_generic(&conn, &id).map_err(|err| bad_request(err.to_string()))?;
+    }
+    crate::util::audit(
+        if query.force {
+            "unit.delete.force"
+        } else {
+            "unit.delete"
+        },
+        Some(&id),
+        serde_json::json!({
+            "unit_id": id,
+            "forced": query.force,
+            "stop_error": stop_error.as_ref().map(|err| err.to_string()),
+        }),
+        "api",
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -329,10 +474,52 @@ pub async fn invoke_unit_action(
     Path((id, action)): Path<(String, String)>,
     Json(params): Json<Value>,
 ) -> Result<impl IntoResponse, ApiError> {
-    unit_driver::invoke(&state, &id, &action, params)
-        .await
-        .map(Json)
-        .map_err(|err| bad_request(err.to_string()))
+    let summary = summarize(&params);
+    match unit_driver::invoke(&state, &id, &action, params).await {
+        Ok(value) => {
+            crate::util::audit(
+                "unit.action",
+                Some(&id),
+                serde_json::json!({
+                    "unit_id": id,
+                    "action": action,
+                    "params": summary,
+                }),
+                "api",
+            );
+            Ok(Json(value))
+        }
+        Err(err) => {
+            crate::util::audit(
+                "unit.action.failed",
+                Some(&id),
+                serde_json::json!({
+                    "unit_id": id,
+                    "action": action,
+                    "params": summary,
+                    "error": err.to_string(),
+                }),
+                "api",
+            );
+            Err(bad_request(err.to_string()))
+        }
+    }
+}
+
+/// GET /api/v1/system/units/{id}/logs?tail=200 —— 读取 console 日志尾部（B-08）。
+pub async fn unit_logs(
+    State(state): State<SharedState>,
+    Path(id): Path<String>,
+    Query(query): Query<UnitLogQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    {
+        let conn = db_conn(&state)?;
+        units::get(&conn, &id)
+            .map_err(|err| bad_request(err.to_string()))?
+            .ok_or_else(|| not_found("unit not found"))?;
+    }
+    let tail = query.tail.unwrap_or(200).clamp(1, 2000);
+    Ok(Json(unit_driver::tail_console_log(&id, tail)))
 }
 
 pub async fn activate_unit(
@@ -351,6 +538,12 @@ pub async fn activate_unit(
             .await
             .map_err(|err| bad_request(err.to_string()))?;
         unit_driver::refresh(&state, &id).await;
+        crate::util::audit(
+            "unit.activate",
+            Some(&id),
+            serde_json::json!({"unit_id": id, "kind": unit.kind}),
+            "api",
+        );
         return unit_after(&state, &id);
     }
     if !matches!(unit.kind.as_str(), "group" | "service") {
@@ -364,6 +557,12 @@ pub async fn activate_unit(
     jobs::start_instance(&state, &instance_id, "api", jobs::client_key(&headers))
         .await
         .map_err(|err| bad_request(err.to_string()))?;
+    crate::util::audit(
+        "unit.activate",
+        Some(&id),
+        serde_json::json!({"unit_id": id, "kind": unit.kind, "instance_id": instance_id}),
+        "api",
+    );
     unit_after(&state, &id)
 }
 
@@ -383,6 +582,12 @@ pub async fn deactivate_unit(
             .await
             .map_err(|err| bad_request(err.to_string()))?;
         unit_driver::refresh(&state, &id).await;
+        crate::util::audit(
+            "unit.deactivate",
+            Some(&id),
+            serde_json::json!({"unit_id": id, "kind": unit.kind}),
+            "api",
+        );
         return unit_after(&state, &id);
     }
     if !matches!(unit.kind.as_str(), "group" | "service") {
@@ -396,6 +601,12 @@ pub async fn deactivate_unit(
     jobs::stop_instance(&state, &instance_id, "api", jobs::client_key(&headers))
         .await
         .map_err(|err| bad_request(err.to_string()))?;
+    crate::util::audit(
+        "unit.deactivate",
+        Some(&id),
+        serde_json::json!({"unit_id": id, "kind": unit.kind, "instance_id": instance_id}),
+        "api",
+    );
     unit_after(&state, &id)
 }
 
@@ -540,6 +751,9 @@ mod tests {
                 "driver": "process",
                 "spec": {
                     "command": "/bin/cat",
+                    // 测试用 force 避免 graceful 的 30s 等待；默认 stop_mode 的
+                    // 校验与语义由 unit_driver 单测覆盖。
+                    "stop_mode": "force",
                     "workdir": workdir.to_str().unwrap()
                 }
             })),
@@ -639,7 +853,9 @@ mod tests {
         assert_eq!(body["driver"], "container");
         assert_eq!(body["spec"]["driver_spec"]["engine"], "podman");
 
-        // 引擎不存在时，删除仍应成功（deactivate 容忍 stop 失败）。
+        // 引擎不可用时 stop 失败必须传播（B-03）：非 force 删除返回 502；
+        // 显式 ?force=true 才允许删记录。若本机恰好有可用的 podman，
+        // stop 可能直接成功，此时首次 DELETE 返回 204。
         let (status, _) = request(
             &state,
             "DELETE",
@@ -648,7 +864,63 @@ mod tests {
             None,
         )
         .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
+        if status != StatusCode::NO_CONTENT {
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            let (status, _) = request(
+                &state,
+                "DELETE",
+                &format!("/api/v1/system/units/{id}?force=true"),
+                None,
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+    }
+
+    #[tokio::test]
+    async fn unit_logs_endpoint_returns_empty_for_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let (status, body) = request(
+            &state,
+            "POST",
+            "/api/v1/system/units",
+            None,
+            Some(serde_json::json!({
+                "name": "logs-unit",
+                "driver": "process",
+                "spec": {"command": "/bin/true"},
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let id = body["id"].as_str().unwrap().to_string();
+
+        let (status, body) = request(
+            &state,
+            "GET",
+            &format!("/api/v1/system/units/{id}/logs?tail=10"),
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body.as_array()
+                .map(|lines| lines.is_empty())
+                .unwrap_or(false)
+        );
+
+        let (status, _) = request(
+            &state,
+            "GET",
+            "/api/v1/system/units/missing-unit/logs",
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

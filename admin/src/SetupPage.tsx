@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, setSession, type AuthSession } from './api'
+import Wordmark from './Wordmark'
 
 type Props = {
   busy: boolean
@@ -55,13 +56,7 @@ export default function SetupPage({ busy, onBusy, onDone }: Props) {
     <div className="auth-gate">
       <header className="topbar">
         <div className="topbar-brand">
-          <div className="brand-mark" aria-hidden>
-            <img src="/logo.png" alt="" className="brand-logo-img" />
-          </div>
-          <div>
-            <h1>Cocktail</h1>
-            <span className="brand-sub">首次初始化</span>
-          </div>
+          <Wordmark />
         </div>
       </header>
       <main className="auth-gate-main">

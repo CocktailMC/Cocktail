@@ -31,8 +31,11 @@ pub fn verify_code(secret: &str, code: u32) -> bool {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // 将用户输入也编码为 4 字节，统一走恒定时间比较，避免时序侧信道。
-    let code_bytes = (code & 0x00ff_ffff).to_be_bytes();
+    // 用户输入是 6 位十进制（`% 1_000_000`），这里必须用同一取模规则比较；
+    // 之前对 expected 做 24 bit 掩码、对 code 也做掩码，二者在绝大多数密钥下
+    // 不相等（掩码值最大 16,777,215，而 code < 1,000,000），会导致 2FA 永远
+    // 校验失败。保持恒定时间比较，但比较对象改为 6 位十进制结果。
+    let code_bytes = code.to_be_bytes();
     for drift in -1i64..=1 {
         let counter = ((now as i64 / 30) + drift).max(0) as u64;
         let msg = counter.to_be_bytes();
@@ -42,7 +45,7 @@ pub fn verify_code(secret: &str, code: u32) -> bool {
             | ((mac[offset + 1] as u32) << 16)
             | ((mac[offset + 2] as u32) << 8)
             | (mac[offset + 3] as u32);
-        let expected_bytes = (expected & 0x00ff_ffff).to_be_bytes();
+        let expected_bytes = (expected % 1_000_000).to_be_bytes();
         if crate::crypto::ct_eq(&expected_bytes, &code_bytes) {
             return true;
         }
@@ -232,5 +235,17 @@ mod tests {
     #[test]
     fn verify_rejects_wrong_code() {
         assert!(!verify_code("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1));
+    }
+
+    /// 回归测试：verify_code 与 totp_code 必须使用同一取模规则，
+    /// 否则正确的 6 位验证码也会被拒绝（D-02 相关 bug）。
+    #[test]
+    fn verify_accepts_current_code() {
+        let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+        let code = totp_code(secret, 30).expect("code");
+        assert!(
+            verify_code(secret, code),
+            "current TOTP code {code} must verify"
+        );
     }
 }

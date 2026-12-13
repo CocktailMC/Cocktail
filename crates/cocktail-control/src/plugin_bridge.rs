@@ -1090,4 +1090,33 @@ mod tests {
         deny_url("https://api.github.com/repos/FORGE24/ESPlus/releases").unwrap();
         assert!(deny_url("https://evil.example/").is_err());
     }
+
+    /// 插件即使持有 controlplane.* 权限，也不能通过桥调用管理面。
+    /// 与 lib.rs 的 plugin Token 路径白名单保持一致（D-03）。
+    #[test]
+    fn admin_paths_never_allowed_for_plugins() {
+        let perms = vec![
+            "controlplane.instances.read".to_string(),
+            "controlplane.instances.write".to_string(),
+            "controlplane.files.read".to_string(),
+            "controlplane.files.write".to_string(),
+            "controlplane.nodes.read".to_string(),
+        ];
+        for (method, path) in [
+            ("GET", "/api/v1/system/units"),
+            ("GET", "/api/v1/system/jobs"),
+            ("GET", "/api/v1/settings"),
+            ("PUT", "/api/v1/settings"),
+            ("GET", "/api/v1/users"),
+            ("GET", "/api/v1/audit"),
+            ("POST", "/api/v1/auth/2fa/disable"),
+            ("POST", "/api/v1/setup"),
+            ("POST", "/api/v1/nodes"),
+        ] {
+            assert!(
+                deny_control(&perms, method, path).is_err(),
+                "{method} {path} must be denied for plugins"
+            );
+        }
+    }
 }

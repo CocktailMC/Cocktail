@@ -195,8 +195,42 @@ pub async fn player_rcon_action(
     if view.status != InstanceStatus::Running {
         return Err(bad_request("instance not running"));
     }
+    // 玩家名来自 URL path：先做白名单校验，避免 `%0A` 等注入把一行命令拆成多行。
+    instance::validate_player_name(&name).map_err(|e| bad_request(e.to_string()))?;
+    let verb = body
+        .command
+        .trim()
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    const ALLOWED: &[&str] = &[
+        "kick",
+        "ban",
+        "ban-ip",
+        "pardon",
+        "op",
+        "deop",
+        "whitelist",
+        "gamemode",
+        "tp",
+        "teleport",
+        "give",
+        "effect",
+        "kill",
+        "clear",
+        "say",
+        "tell",
+        "msg",
+    ];
+    if !ALLOWED.contains(&verb.as_str()) {
+        return Err(bad_request("unsupported player command"));
+    }
+    if body.command.chars().any(|c| c.is_control()) {
+        return Err(bad_request("command contains control characters"));
+    }
     let workdir = view.spec.workdir.clone();
-    let cmd = format!("{} {}", body.command, name);
+    let cmd = format!("{} {}", body.command.trim(), name);
     let result = tokio::task::spawn_blocking(move || crate::rcon::try_rcon(&workdir, &cmd))
         .await
         .map_err(|e| bad_request(e.to_string()))?;

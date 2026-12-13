@@ -423,45 +423,174 @@ export type RestorePreview = {
   warnings: string[]
 }
 
-const TOKEN_KEY = 'cocktail_api_token'
+// ---------------------------------------------------------------------------
+// 通用 Unit / Job 平台（控制面 P3a）：后端已落地，管理端只读控制台
+// ---------------------------------------------------------------------------
+
+export type UnitStateView = {
+  active_state: string
+  sub_state: string
+  healthy: boolean | null
+  observed_at: string | null
+  last_error: string | null
+}
+
+export type UnitInstanceView = {
+  replica: number
+  node_id: string | null
+  active_state: string
+  sub_state: string
+  healthy: boolean | null
+  invocation_id: string | null
+  pid: number | null
+  observed_at: string | null
+}
+
+export type UnitView = {
+  id: string
+  kind: string
+  driver: string
+  name: string
+  desired: string
+  generation: number
+  node_id: string | null
+  labels: Record<string, string>
+  spec: unknown
+  created_at: string
+  updated_at: string
+  state: UnitStateView | null
+  instances: UnitInstanceView[]
+}
+
+export type UnitActionDef = {
+  name: string
+  description?: string
+  schema?: unknown
+}
+
+export type UnitDriverDef = {
+  id: string
+  kinds: string[]
+  schema?: unknown
+}
+
+export type UnitTemplateDef = {
+  id: string
+  name: string
+  kind: string
+  driver: string
+  description?: string
+  spec: unknown
+}
+
+/** 后端可能返回字符串行数组或 `{ lines: [...] }`，由页面统一归一化。 */
+export type UnitLogsResponse = string[] | { lines?: string[] }
+
+export type JobState =
+  | 'queued'
+  | 'blocked'
+  | 'ready'
+  | 'leased'
+  | 'dispatched'
+  | 'running'
+  | 'cancelling'
+  | 'succeeded'
+  | 'failed'
+  | 'timed_out'
+  | 'cancelled'
+  | 'unknown'
+  | 'superseded'
+
+export type JobView = {
+  id: string
+  unit: string
+  action: string
+  generation: number
+  parent?: string | null
+  replica?: number | null
+  state: JobState
+  blocked_reason?: string | null
+  priority: number
+  node?: string | null
+  allocation?: string | null
+  idempotency_key: string
+  attempts: number
+  max_attempts: number
+  created_at: string
+  started_at?: string | null
+  finished_at?: string | null
+  /** 后端后续补充的截止时间；旧版本没有该字段。 */
+  deadline_at?: string | null
+  error?: string | null
+  result?: string | null
+  actor?: string | null
+  actor_role?: string | null
+}
+
+export type JobEventView = {
+  seq: number
+  at: string
+  kind: string
+  data: string | null
+}
+
+export type JobDetail = {
+  job: JobView
+  events: JobEventView[]
+}
+
+// 旧版本把 token 存在 localStorage 并通过 Authorization 认证；现在认证改由
+// 后端下发的 HttpOnly `cocktail_token` Cookie 承担（fetch / WebSocket 同源自动
+// 携带）。localStorage 只保留 CSRF token、权限快照、过期时间与登录标记。
+const LEGACY_TOKEN_KEY = 'cocktail_api_token'
+const SESSION_KEY = 'cocktail_session'
 const CSRF_KEY = 'cocktail_csrf_token'
 const PERM_KEY = 'cocktail_permissions'
 const EXPIRES_KEY = 'cocktail_session_expires'
 
+// 仅存在于当前页面内存中：登录/初始化响应里的 token 字段仍会返回（兼容脚本与
+// 机器调用），如果后端尚未下发 Set-Cookie，可在本页生命周期内用它兜底发
+// Authorization。刷新页面后内存清空，认证完全依赖 Cookie。
+let memoryToken = ''
+
 export function getToken(): string {
-  return localStorage.getItem(TOKEN_KEY) ?? ''
+  return memoryToken
 }
 
 export function getCsrf(): string {
   return localStorage.getItem(CSRF_KEY) ?? ''
 }
 
-// HTTPS 下加 Secure 标志，防止 token 经明文 HTTP 被中间人截获。
-// 注意 localStorage 中的 token 仍可被 XSS 读取，需配合严格 CSP 与依赖审计。
-const cookieSecure = typeof window !== 'undefined' && window.location.protocol === 'https:' ? '; Secure' : ''
+export function hasSession(): boolean {
+  return localStorage.getItem(SESSION_KEY) === '1'
+}
 
 export function setSession(session: AuthSession) {
-  localStorage.setItem(TOKEN_KEY, session.token)
+  localStorage.removeItem(LEGACY_TOKEN_KEY)
+  memoryToken = session.token || ''
   if (session.csrf_token) localStorage.setItem(CSRF_KEY, session.csrf_token)
   if (session.permissions) {
     localStorage.setItem(PERM_KEY, JSON.stringify(session.permissions))
   }
   if (session.expires_at) localStorage.setItem(EXPIRES_KEY, session.expires_at)
-  const maxAge = 12 * 24 * 3600
-  document.cookie = `cocktail_token=${encodeURIComponent(session.token)}; Path=/; Max-Age=${maxAge}; SameSite=Lax${cookieSecure}`
+  localStorage.setItem(SESSION_KEY, '1')
+  // 认证 Cookie 由后端以 HttpOnly 下发，前端不再写同名非 HttpOnly Cookie。
 }
 
 export function setToken(token: string) {
-  if (token) localStorage.setItem(TOKEN_KEY, token)
+  if (token) memoryToken = token
   else clearSession()
 }
 
 export function clearSession() {
-  localStorage.removeItem(TOKEN_KEY)
+  memoryToken = ''
+  localStorage.removeItem(LEGACY_TOKEN_KEY)
+  localStorage.removeItem(SESSION_KEY)
   localStorage.removeItem(CSRF_KEY)
   localStorage.removeItem(PERM_KEY)
   localStorage.removeItem(EXPIRES_KEY)
-  document.cookie = `cocktail_token=; Path=/; Max-Age=0; SameSite=Lax${cookieSecure}`
+  // 清理旧版本留下的非 HttpOnly Cookie；HttpOnly Cookie 由服务端 logout 清除。
+  document.cookie = 'cocktail_token=; Path=/; Max-Age=0; SameSite=Lax'
 }
 
 export function getPermissions(): string[] {
@@ -498,11 +627,12 @@ export function setUnauthorizedHandler(fn: (() => void) | null) {
 }
 
 function authHeaders(method: string | undefined, extra?: HeadersInit): HeadersInit {
-  const token = getToken()
   const headers: Record<string, string> = {
     ...(extra as Record<string, string>),
   }
-  if (token) headers.Authorization = `Bearer ${token}`
+  // 优先 Cookie（同源 fetch 自动携带）；仅在本次登录响应拿到 token 且后端
+  // 尚未下发 Cookie 的过渡期用内存 token 兼容 Authorization。
+  if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`
   const m = (method ?? 'GET').toUpperCase()
   if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {
     const csrf = getCsrf()
@@ -1169,6 +1299,8 @@ export const api = {
     return requestText(`/api/v1/ext/${pluginId}${p}`)
   },
   listInstances: () => request<Instance[]>('/api/v1/instances'),
+  recentLogs: (id: string) =>
+    request<LogLine[]>(`/api/v1/instances/${id}/logs`),
   createInstance: (body: CreateInstanceBody) =>
     request<Instance>('/api/v1/instances', {
       method: 'POST',
@@ -1629,6 +1761,56 @@ export const api = {
       body: JSON.stringify(body),
     }),
   listEvents: () => request<PanelEvent[]>('/api/v1/events'),
+
+  // ---- 通用 Unit / Job 控制台（只读为主，操作复用后端既有权限）----
+  listUnits: (kind?: string) =>
+    request<UnitView[]>(
+      `/api/v1/system/units${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`,
+    ),
+  getUnit: (id: string) =>
+    request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}`),
+  activateUnit: (id: string) =>
+    request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}/activate`, {
+      method: 'POST',
+    }),
+  deactivateUnit: (id: string) =>
+    request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}/deactivate`, {
+      method: 'POST',
+    }),
+  listUnitActions: (id: string) =>
+    request<UnitActionDef[]>(
+      `/api/v1/system/units/${encodeURIComponent(id)}/actions`,
+    ),
+  invokeUnitAction: (id: string, action: string, params: Record<string, unknown>) =>
+    request<unknown>(
+      `/api/v1/system/units/${encodeURIComponent(id)}/actions/${encodeURIComponent(action)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+    ),
+  listUnitLogs: (id: string, tail = 200) =>
+    request<UnitLogsResponse>(
+      `/api/v1/system/units/${encodeURIComponent(id)}/logs?tail=${tail}`,
+    ),
+  listUnitTemplates: () => request<UnitTemplateDef[]>('/api/v1/system/unit-templates'),
+  listUnitDrivers: () => request<UnitDriverDef[]>('/api/v1/system/unit-drivers'),
+
+  listJobs: (opts?: { unit?: string; state?: string; limit?: number }) => {
+    const params = new URLSearchParams()
+    if (opts?.unit) params.set('unit', opts.unit)
+    if (opts?.state) params.set('state', opts.state)
+    if (opts?.limit != null) params.set('limit', String(opts.limit))
+    const q = params.toString()
+    return request<JobView[]>(`/api/v1/system/jobs${q ? `?${q}` : ''}`)
+  },
+  getJob: (id: string) =>
+    request<JobDetail>(`/api/v1/system/jobs/${encodeURIComponent(id)}`),
+  cancelJob: (id: string) =>
+    request<JobView>(`/api/v1/system/jobs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+    }),
   listAutomations: (instanceId?: string) => {
     const q = instanceId
       ? `?instance_id=${encodeURIComponent(instanceId)}`
@@ -1691,8 +1873,12 @@ export const api = {
     }),
   totpStatus: () =>
     request<{ enabled: boolean }>('/api/v1/auth/2fa/status'),
-  totpDisable: () =>
-    request<{ ok: boolean }>('/api/v1/auth/2fa/disable', { method: 'POST' }),
+  totpDisable: (password: string, code: number) =>
+    request<{ ok: boolean }>('/api/v1/auth/2fa/disable', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password, code }),
+    }),
 
   listUsers: () => request<PanelUser[]>('/api/v1/users'),
   createUser: (body: { username: string; password: string; role: string }) =>
@@ -1713,14 +1899,14 @@ export const api = {
 
 export function eventsWsUrl(): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const token = getToken()
-  const q = token ? `?token=${encodeURIComponent(token)}` : ''
+  // 认证优先用同源 Cookie；仅当本次页面会话刚登录、后端还未下发 Cookie 时，
+  // 用内存中的 token 作为 WS 握手的兼容参数（不落 localStorage）。
+  const q = memoryToken ? `?token=${encodeURIComponent(memoryToken)}` : ''
   return `${proto}://${location.host}/api/v1/events/ws${q}`
 }
 
 export function logsWsUrl(id: string): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const token = getToken()
-  const q = token ? `?token=${encodeURIComponent(token)}` : ''
+  const q = memoryToken ? `?token=${encodeURIComponent(memoryToken)}` : ''
   return `${proto}://${location.host}/api/v1/instances/${id}/logs/ws${q}`
 }

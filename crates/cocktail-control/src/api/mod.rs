@@ -32,6 +32,7 @@ pub fn router() -> Router<SharedState> {
             "/api/v1/system/units/{id}/actions",
             get(handlers::list_unit_actions),
         )
+        .route("/api/v1/system/units/{id}/logs", get(handlers::unit_logs))
         .route(
             "/api/v1/system/units/{id}/actions/{action}",
             post(handlers::invoke_unit_action),

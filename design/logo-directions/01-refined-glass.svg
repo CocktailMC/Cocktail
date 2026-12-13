@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction A 精修杯形 · 亮底版</title>
+  <desc>1024 网格。杯体为 45° 等腰三角，描边 52（16px 下约 0.8px）；杯梗 40 宽、杯脚 240×40 圆角胶囊。青柠为标准柑橘轮片：绿皮厚环（R116→R90）+ 浅色内瓤（R90→R80）+ 3 条奶油色径向分隔线，半圆片切面坐在杯沿上沿（y=262）。亮底 token：结构 #0F4C81 / 酒液 #F0E4C0 / 青柠 #6CC054 / 绿皮与瓤间白圈 #FCF0D8。</desc>
+  <rect x="492" y="676" width="40" height="152" rx="20" fill="#0F4C81"/>
+  <rect x="392" y="816" width="240" height="40" rx="20" fill="#0F4C81"/>
+  <path d="M96 288H928L512 704Z" fill="none" stroke="#0F4C81" stroke-width="52" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M160.8 316H863.2L512 664Z" fill="#F0E4C0"/>
+  <!-- 青柠轮片：绿皮 + 白瓤圈 + 内瓤 + 径向分隔线 -->
+  <path d="M684 262A116 116 0 0 1 916 262Z" fill="#6CC054"/>
+  <path d="M710 262A90 90 0 0 1 890 262Z" fill="#FCF0D8"/>
+  <path d="M720 262A80 80 0 0 1 880 262Z" fill="#F0E4C0"/>
+  <path d="M817.3 252L869.3 222M800 242L800 182M782.7 252L730.7 222" stroke="#FCF0D8" stroke-width="11" stroke-linecap="round"/>
+</svg>

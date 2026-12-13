@@ -1,5 +1,4 @@
 use axum::Json;
-use axum::body::Body;
 use axum::extract::multipart::Multipart;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -67,9 +66,16 @@ pub async fn world_download(
     let (filename, path) = instance::world_download(&state, &id, &world)
         .await
         .map_err(|e| bad_request(e.to_string()))?;
-    let bytes = tokio::fs::read(&path)
-        .await
-        .map_err(|e| bad_request(e.to_string()))?;
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            // 读取失败也尽量清理导出临时文件，避免残留在 data/exports。
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err(bad_request(e.to_string()));
+        }
+    };
+    // A-02：下载响应构造完成后删除临时导出文件（best-effort）。
+    let _ = tokio::fs::remove_file(&path).await;
     super::binary_attachment(&filename, bytes)
 }
 

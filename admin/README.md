@@ -1,32 +1,121 @@
-# React + TypeScript + Vite
+# Cocktail 管理端（admin/）
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+`admin/` 是 Cocktail Manager 的 Web 管理端：一个 React 单页应用，由控制面 `cocktail-control` 作为静态站点托管。它不直接访问数据库或系统，所有操作都通过 `/api/v1/*` 与 WebSocket 完成，认证凭据由控制面下发。
 
-Currently, two official plugins are available:
+- 技术栈：React 19 + TypeScript 6 + Vite 8；样式为手写 CSS（无 UI 框架）；图标来自 Font Awesome 4.7（`index.html` 中从 jsdelivr CDN 引入）。
+- 无路由库、无状态管理库：路由是手写 hash 路由（`src/hashRoute.ts`），页面状态集中在 `App.tsx`。
+- 构建产物为纯静态文件，输出到 `admin/dist/`。
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+## 脚本
 
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+cd admin
+npm ci            # 或 npm install；CI 使用 npm ci
+npm run dev       # Vite dev server，默认 http://127.0.0.1:5173
+npm run build     # tsc -b && vite build → dist/
+npm run preview   # vite preview，预览构建产物
+npm run lint      # oxlint（无 eslint 配置）
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+| 脚本 | 实际命令 | 说明 |
+|:---|:---|:---|
+| `dev` | `vite` | 开发服务器，不做类型检查 |
+| `build` | `tsc -b && vite build` | 先类型检查再打包，任一失败即中断 |
+| `preview` | `vite preview` | 本地静态预览 |
+| `lint` | `oxlint` | 规则见 `.oxlintrc.json`（react / typescript / oxc 插件） |
+
+Node.js 版本按 CI 与 `README` 使用 22。
+
+## 开发代理与构建注入（vite.config.ts）
+
+- `server.port = 5173`。
+- 代理 `/api` → `http://127.0.0.1:11011`，`changeOrigin: true`，并开启 `ws: true` 以支持 WebSocket；`timeout` 与 `proxyTimeout` 均为 600000 ms。
+- 构建期注入两个全局常量（声明在 `src/globals.d.ts`）：
+  - `__APP_VERSION__`：来自 `package.json` 的 `version`（当前与 workspace 一致的 `26.4.11-DP`）。
+  - `__BUILD_TAG__`：`git describe --tags --always` 的结果；在非 git 环境（源码包、浅克隆）下为空字符串。
+
+因此开发时只需要启动控制面（`cargo run -p cocktail-control`）和 `npm run dev`；同源限制由代理规避。
+
+## 目录结构
+
+```
+admin/
+  index.html            # 入口 HTML：manifest、图标、Font Awesome CDN
+  vite.config.ts        # 端口、/api 代理、版本注入
+  package.json          # 脚本与依赖（版本与 workspace 同步）
+  .oxlintrc.json        # oxlint 配置
+  public/               # 原样拷贝的静态资源：logo/favicon/图标/manifest/sw.js/licenses/tutorials
+  src/
+    main.tsx            # createRoot + StrictMode + ErrorBoundary；生产环境注册 service worker
+    App.tsx             # 主组件（3000+ 行）：状态、数据加载、页面切换与大部分页面内联渲染
+    api.ts              # API 客户端：fetch 封装、CSRF、认证状态、类型定义
+    hashRoute.ts        # hash 路由解析与写入（parseHash / writeHash）
+    useLiveSocket.ts    # 带指数退避重连与 onReconnect 回填的只读 WebSocket Hook
+    confirm.ts          # confirmDanger：危险操作二次确认
+    cores.ts            # 可安装核心/Java 版本与 loader 元数据
+    eulaText.ts         # EULA 文本
+    globals.d.ts        # __APP_VERSION__ / __BUILD_TAG__ 声明
+    *.css               # index/App/shell/pages/polish/motion/about 等分文件样式
+    各 Page/Panel 组件   # 见下方页面清单
+```
+
+## 页面清单
+
+入口分三类：登录/初始化、实例详情、平台级页面（hash 路由 `#/<home-tab>`、`#/instances/<id>/<tab>`、`#/create`、`#/eula/<id>`、`#/plugins/<id>`）。
+
+### 实例详情（`#/instances/<id>/<tab>`）
+
+| 页签 | 组件/来源 | 权限词 |
+|:---|:---|:---|
+| 仪表盘 | `DashPane.tsx` | 无需额外权限 |
+| 控制台 | `App.tsx` 内联 | 无需额外权限 |
+| 玩家 | `App.tsx` 内联 + `PlayerDetailPanel.tsx` | 玩家列表 view；操作按 `players.*` |
+| 网络 | `NetworkPage.tsx` | view |
+| 控制 | `App.tsx` 内联（启停、克隆、预检、版本比对） | start / stop / settings |
+| 自动化 | `AutomationsPage.tsx` | `automations` |
+| 服务端配置 | `PropertiesPanel.tsx` | `settings` |
+| 插件/模组 | `PluginStore.tsx` | `plugins` |
+| 文件 | `App.tsx` 内联 | `files` |
+| 世界 | `App.tsx` 内联（含世界重置、导入导出） | `backups` |
+| 备份 | `App.tsx` 内联 | `backups` |
+| 计划任务 | `App.tsx` 内联 | `automations` |
+| 版本 / 导入 | `App.tsx` 内联 + `SpecYamlPanel.tsx` | `plugins` |
+| 系统设置 | `App.tsx` 内联（JVM、RCON、Java 运行时等） | `settings` |
+
+### 平台级页面（`#/<home-tab>`）
+
+| 页面 | 组件 | 权限词 |
+|:---|:---|:---|
+| 机群总览 | `HomePage.tsx`（含 `InstanceRail.tsx` 侧栏） | 无 |
+| 全局网络 | `GlobalNetworkPage.tsx` + `NetOpsPanel.tsx` | `netops.view` |
+| 事件中心 | `EventFeed.tsx` | 无 |
+| 用户权限 | `UsersPage.tsx` | `users` |
+| 服务器设置 | `HomeSettings.tsx` | `settings` |
+| 节点 / Agent | `NodesPage.tsx` | `nodes` |
+| Units / Job | `UnitsPage.tsx` | 无（后端按 view/settings 鉴权） |
+| 扩展中心 | `ExtensionsPage.tsx` | `settings` |
+| 审计日志 | `AuditPage.tsx` | `settings` |
+| 视频教程 | `TutorialsPage.tsx` | 无 |
+| 封禁与工单 | `CommunityPage.tsx` | `players` |
+| 排行榜 | `LeaderboardPage.tsx` | `players` |
+| 关于 Cocktail | `AboutPage.tsx` + `VersionBadge.tsx` / `Wordmark.tsx` | 无 |
+| 更新 / Java 运行时 | `UpdatePanel.tsx`、`JavaRuntimePanel.tsx`、`EnvBrandBar.tsx` | 嵌入“服务器设置”页，非独立路由 |
+
+其他入口与组件：`LoginPage.tsx`（登录）、`SetupPage.tsx`（首次初始化）、`CreateInstancePage.tsx`（创建实例）、`EulaPage.tsx`（EULA）、`TwoFactorPanel.tsx`（2FA）、`JavaRuntimePanel.tsx`（JRE）、`RconPanel.tsx`（RCON）、`BusyOverlay.tsx`（长任务遮罩）、`EnvBrandBar.tsx`（环境标识条）。
+
+## 构建产物与 `COCKTAIL_WEB_ROOT`
+
+- `npm run build` 输出 `admin/dist/`，其中 `index.html` 引用 `/logo.png`、`/manifest.webmanifest`、`/sw.js` 等 `public/` 资源。
+- 控制面按以下顺序解析静态目录：`COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → 可执行文件同目录。开发时通常不用设置；生产或自定义部署时指向 `admin/dist` 或安装包内的 `web/`。
+- `main.tsx` 只在生产构建、安全上下文（HTTPS/localhost）下注册 service worker。
+
+## 注意事项
+
+- **权限快照在登录时加载**：登录响应里的 `permissions` 存入 localStorage（`cocktail_permissions`）；管理员改了某用户的角色后，该用户需要**重新登录**才会刷新权限快照。
+- **凭据分布**：会话 token 由后端 HttpOnly Cookie `cocktail_token` 承担，前端只在内存保留一份兼容 token；CSRF token、权限快照、过期时间与登录标记仍在 localStorage。CSRF token 不出现在 HttpOnly Cookie 中，这是现有实现。
+- **CSRF 与 WebSocket**：写请求自动附加 `X-Cocktail-CSRF`；WS 使用内存 token 作为握手参数。
+- **外部依赖**：Font Awesome 从 jsdelivr CDN 加载，离线部署时图标会退化（未复核降级表现）。
+- **代码集中**：`App.tsx` 是 3000+ 行巨型组件，新增页面优先拆独立文件；`main.tsx` 已有 ErrorBoundary，但页面级错误仍靠 `onError` 回调。
+- 不要手工编辑 `dist/`；该目录由构建生成，且构建脚本会整体覆盖。
+
+相关文档：[根 README](../README.md) · [开发指南](../docs/development.md) · [架构](../docs/architecture.md) · [API](../docs/api.md)。

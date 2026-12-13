@@ -67,9 +67,7 @@ pub fn login_failed(key: &str) {
         Ok(t) => t,
         Err(_) => return,
     };
-    if table.len() >= LOGIN_MAX_KEYS {
-        table.clear();
-    }
+    evict_for_capacity(&mut table, now);
     let entry = table.entry(key.to_string()).or_insert(FailState {
         count: 0,
         first: now,
@@ -89,6 +87,36 @@ pub fn login_failed(key: &str) {
 pub fn login_succeeded(key: &str) {
     if let Ok(mut table) = fail_table().lock() {
         table.remove(key);
+    }
+}
+
+/// 失败表达到容量上限时的淘汰策略。
+///
+/// 绝不再 `clear()` 整表：一次随机用户名的失败洪水会把所有已锁定账号
+/// 一并解封（评审 D-09）。这里只淘汰过期项与最旧的未锁定项，仍处于
+/// 锁定窗口内的条目始终保留；若全部条目都在锁定中则允许表暂时超出上限
+/// （上限本身有界，且锁定数量受失败率限制）。
+fn evict_for_capacity(table: &mut HashMap<String, FailState>, now: Instant) {
+    if table.len() < LOGIN_MAX_KEYS {
+        return;
+    }
+    table.retain(|_, s| {
+        s.locked_until.is_some_and(|until| until > now)
+            || now.saturating_duration_since(s.first) < LOGIN_WINDOW
+    });
+    if table.len() < LOGIN_MAX_KEYS {
+        return;
+    }
+    let mut oldest: Vec<(String, Instant)> = table
+        .iter()
+        .filter(|(_, s)| !s.locked_until.is_some_and(|until| until > now))
+        .map(|(k, s)| (k.clone(), s.first))
+        .collect();
+    oldest.sort_by_key(|(_, first)| *first);
+    // 预留一个槽位给即将插入的新 key。
+    let excess = table.len() - LOGIN_MAX_KEYS + 1;
+    for (key, _) in oldest.into_iter().take(excess) {
+        table.remove(&key);
     }
 }
 
@@ -208,10 +236,41 @@ pub fn permissions(role: &str) -> Vec<&'static str> {
             "backups",
             "backups.read",
             "settings",
+            "instances.manage",
             "automations",
             "netops.view",
             "netops.write",
             "nodes",
+        ],
+        // 插件受限角色（评审 D-03）：`COCKTAIL_PLUGIN_TOKEN` / data/.plugin-token
+        // 不再等价于超管，只授予实例/文件/插件/玩家等受控能力。
+        // 注意：路径白名单在 lib.rs 的 auth_middleware 中额外收紧
+        // （仅 /instances 前缀、/nodes 只读、/events、/tutorials、/health）。
+        // nodes（只读）保留是为了不打断插件通过 SDK 读取节点列表。
+        "plugin" => vec![
+            "view",
+            "start",
+            "stop",
+            "console",
+            "logs",
+            "files",
+            "files.read",
+            "files.write",
+            "plugins",
+            "plugins.read",
+            "plugins.install",
+            "players",
+            "players.detail",
+            "players.kick",
+            "players.ban",
+            "players.whitelist",
+            "rcon",
+            "backups.read",
+            "netops.view",
+            "nodes",
+            // 内置 GameOps 插件需要创建实例（仅 create / update / apply-spec），
+            // 删除实例等仍要求 settings，插件继续被拒。
+            "instances.manage",
         ],
         // 超管显式分支：包含全部权限，含 users 与 2fa.manage。
         // 注意 can() 已对 "superadmin" 直接放行，这里只是 permissions() 的返回值。
@@ -244,6 +303,7 @@ pub fn permissions(role: &str) -> Vec<&'static str> {
             "rcon.setup",
             "backups",
             "settings",
+            "instances.manage",
             "automations",
             "netops.view",
             "netops.write",
@@ -279,4 +339,87 @@ pub fn create_session(conn: &Connection, admin: &AdminRow) -> anyhow::Result<(St
     let expires = (chrono::Utc::now() + chrono::Duration::hours(SESSION_TTL_HOURS)).to_rfc3339();
     db::insert_session(conn, &token, admin.id, &now, &expires, &csrf)?;
     Ok((token, csrf))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unlocked(now: Instant) -> FailState {
+        FailState {
+            count: 1,
+            first: now,
+            locked_until: None,
+        }
+    }
+
+    #[test]
+    fn plugin_role_is_restricted() {
+        // 受控能力保留
+        assert!(can("plugin", "view"));
+        assert!(can("plugin", "start"));
+        assert!(can("plugin", "stop"));
+        assert!(can("plugin", "console"));
+        assert!(can("plugin", "files.write"));
+        assert!(can("plugin", "rcon"));
+        assert!(can("plugin", "nodes")); // 只读节点保留
+        assert!(can("plugin", "instances.manage")); // GameOps 创建实例
+        // 超管/设置类能力必须拒绝
+        assert!(!can("plugin", "settings"));
+        assert!(!can("plugin", "users"));
+        assert!(!can("plugin", "2fa.manage"));
+        assert!(!can("plugin", "nodes.manage"));
+        assert!(!can("plugin", "automations"));
+        assert!(!can("plugin", "backups"));
+        assert!(!can("plugin", "players.op"));
+        assert!(!can("plugin", "players.pardon"));
+    }
+
+    #[test]
+    fn capacity_eviction_never_unlocks_existing_lock() {
+        let now = Instant::now();
+        let mut table = HashMap::new();
+        // 已锁定账号：淘汰时绝不能被清掉，否则失败洪水可绕过锁定。
+        table.insert(
+            "victim".to_string(),
+            FailState {
+                count: LOGIN_MAX_FAILS,
+                first: now - Duration::from_secs(1),
+                locked_until: Some(now + LOGIN_LOCK),
+            },
+        );
+        for i in 0..LOGIN_MAX_KEYS {
+            table.insert(format!("flood-{i}"), unlocked(now));
+        }
+        assert_eq!(table.len(), LOGIN_MAX_KEYS + 1);
+
+        evict_for_capacity(&mut table, now);
+
+        assert!(table.len() <= LOGIN_MAX_KEYS);
+        let victim = table
+            .get("victim")
+            .expect("locked entry must survive eviction");
+        assert!(victim.locked_until.is_some_and(|until| until > now));
+    }
+
+    #[test]
+    fn eviction_drops_expired_entries_first() {
+        let now = Instant::now();
+        let mut table = HashMap::new();
+        // 过期且未锁定的条目最该被淘汰。
+        table.insert(
+            "expired".to_string(),
+            FailState {
+                count: 1,
+                first: now - LOGIN_WINDOW - Duration::from_secs(1),
+                locked_until: None,
+            },
+        );
+        for i in 0..LOGIN_MAX_KEYS {
+            table.insert(format!("active-{i}"), unlocked(now));
+        }
+        evict_for_capacity(&mut table, now);
+        assert!(!table.contains_key("expired"));
+        assert!(table.len() <= LOGIN_MAX_KEYS);
+    }
 }

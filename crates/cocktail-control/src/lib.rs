@@ -2,32 +2,24 @@ pub mod agent_runtime;
 mod api;
 mod auth;
 mod automations;
-pub mod backup;
 mod cluster;
 mod community;
 pub mod crypto;
 mod db;
-mod diagnostics;
 mod hardening;
 mod hostnet;
 mod http;
-mod i18n;
-mod identity;
 mod init_client;
 mod instance;
 mod java;
 mod jobs;
-mod metrics;
 mod netops;
-mod openapi;
 mod ops;
-mod ops_extra;
 mod platform;
 mod plugin_bridge;
 mod plugins;
 mod proto;
 mod qqbot;
-mod rbac;
 mod rcon;
 mod release_check;
 mod runtime_host;
@@ -35,7 +27,6 @@ pub mod secrets;
 mod sevenz;
 mod state;
 mod stdin_bridge;
-mod storage;
 mod supervisor;
 mod totp;
 mod tutorials;
@@ -44,7 +35,6 @@ mod units;
 mod util;
 mod wincompat;
 mod winnet;
-mod workflow;
 
 pub use stdin_bridge::run_stdin_bridge;
 
@@ -569,13 +559,7 @@ pub async fn run_plane() -> anyhow::Result<()> {
     state.spawn_reconciler();
     crate::ops::spawn(&state);
 
-    let api = api::router()
-        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
-        .layer(middleware::from_fn_with_state(
-            Arc::clone(&state),
-            auth_middleware,
-        ))
-        .with_state(Arc::clone(&state));
+    let api = api_router(Arc::clone(&state));
     let _ = state.plane.set(api.clone());
 
     crate::plugin_bridge::spawn_event_forwarder(&state);
@@ -666,6 +650,18 @@ fn resolve_web_root() -> Option<PathBuf> {
     None
 }
 
+/// 构建带认证中间件的 API Router。抽成函数以便测试用真实的
+/// auth_middleware（含插件 Token 降权/路径白名单）发起请求。
+fn api_router(state: SharedState) -> Router {
+    api::router()
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&state),
+            auth_middleware,
+        ))
+        .with_state(state)
+}
+
 fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
     let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
     if path.starts_with("/api/v1/system/units") {
@@ -737,6 +733,21 @@ fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
         return if read { "view" } else { "plugins.install" };
     }
     if path.starts_with("/api/v1/instances") {
+        // 实例创建/更新/apply-spec 使用独立权限词 instances.manage：
+        // 内置 GameOps 插件需要创建实例，但不应因此获得 settings
+        // （删除实例、改设置等仍要求 settings，插件继续被拒）。
+        if *method == axum::http::Method::POST && path == "/api/v1/instances" {
+            return "instances.manage";
+        }
+        if *method == axum::http::Method::PUT {
+            let rest = path.strip_prefix("/api/v1/instances/").unwrap_or_default();
+            if !rest.is_empty() && !rest.contains('/') {
+                return "instances.manage"; // PUT /instances/{id}
+            }
+            if path.ends_with("/spec") {
+                return "instances.manage"; // PUT /instances/{id}/spec
+            }
+        }
         if path.ends_with("/start") {
             return "start";
         }
@@ -814,7 +825,7 @@ fn is_mutation(method: &axum::http::Method) -> bool {
 
 async fn auth_middleware(
     State(state): State<SharedState>,
-    req: Request<Body>,
+    mut req: Request<Body>,
     next: Next,
 ) -> Response {
     let path = req.uri().path().to_string();
@@ -893,9 +904,18 @@ async fn auth_middleware(
     };
 
     let method = req.method().clone();
-    let is_machine = state.env_api_token.as_ref().is_some_and(|t| t == &token)
-        || (!state.plugin_token.is_empty() && state.plugin_token == token);
-    let (role, csrf, actor) = if is_machine {
+    // 两类机器 Token 语义必须区分（评审 D-03）：
+    // - COCKTAIL_API_TOKEN：owner 级，保持原有超管语义；
+    // - COCKTAIL_PLUGIN_TOKEN / data/.plugin-token：只为受限的 `plugin` 角色，
+    //   并且额外受 plugin_path_allowed 的路径白名单约束。
+    let api_machine = state
+        .env_api_token
+        .as_ref()
+        .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()));
+    let plugin_machine = !state.plugin_token.is_empty()
+        && crate::crypto::ct_eq(state.plugin_token.as_bytes(), token.as_bytes());
+    let is_machine = api_machine || plugin_machine;
+    let (role, csrf, actor) = if api_machine {
         let owner = match state.db.try_conn() {
             Ok(conn) => crate::db::superadmin(&conn).ok().flatten(),
             Err(e) => {
@@ -913,6 +933,8 @@ async fn auth_middleware(
                     .into_response();
             }
         }
+    } else if plugin_machine {
+        ("plugin".to_string(), String::new(), "plugin".to_string())
     } else {
         let session = match state.db.try_conn() {
             Ok(conn) => crate::db::session_lookup(&conn, &token).ok().flatten(),
@@ -932,6 +954,20 @@ async fn auth_middleware(
             }
         }
     };
+
+    // 插件 Token 路径白名单（评审 D-03）：即使权限词表被放宽，
+    // 也不能触达 /system、/users、/settings、/extensions、/audit、
+    // /auth/2fa、/setup 等管理面。
+    if plugin_machine && !plugin_path_allowed(&method, &path) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "插件 Token 无权访问该路径",
+                "code": "plugin_path_forbidden",
+            })),
+        )
+            .into_response();
+    }
 
     if is_mutation(&method) && !is_machine {
         let provided = req
@@ -961,7 +997,46 @@ async fn auth_middleware(
             .into_response();
     }
 
+    // Cookie / query-token 会话已在中间件完成认证；向后续 handler 注入
+    // 等价的 Authorization 头，保证仍按 Bearer 取 token 的 handler
+    // （current_admin / bearer_from_headers）对 Cookie 会话同样可用。
+    if !req
+        .headers()
+        .contains_key(axum::http::header::AUTHORIZATION)
+    {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&format!("Bearer {token}")) {
+            req.headers_mut()
+                .insert(axum::http::header::AUTHORIZATION, value);
+        }
+    }
+
     crate::util::with_actor(actor, next.run(req)).await
+}
+
+/// 插件 Token 允许的路径集合。保持与 `plugin_bridge::deny_control` 一致：
+/// - `/api/v1/instances` 前缀：读实例/文件/日志、启动停止、控制台、玩家等；
+/// - `/api/v1/nodes`：只读（插件 SDK `ListNodesAsync` 依赖）；
+/// - `/api/v1/events`：只读；
+/// - `/api/v1/tutorials`、`/api/v1/health`。
+/// 其余一律 403，写权限仍由 plugin 角色的权限词表二次约束。
+fn plugin_path_allowed(method: &axum::http::Method, path: &str) -> bool {
+    let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    if path == "/api/v1/health" {
+        return true;
+    }
+    if path == "/api/v1/instances" || path.starts_with("/api/v1/instances/") {
+        return true;
+    }
+    if path == "/api/v1/nodes" || path.starts_with("/api/v1/nodes/") {
+        return read;
+    }
+    if path == "/api/v1/events" || path.starts_with("/api/v1/events/") {
+        return read;
+    }
+    if path == "/api/v1/tutorials" || path.starts_with("/api/v1/tutorials/") {
+        return true;
+    }
+    false
 }
 
 async fn apply_security_headers(
@@ -1104,5 +1179,161 @@ mod progress_event_tests {
             matches!(map_init_event(&failed), Some(InstanceEvent::DownloadProgress { phase, received:128, pct:None, .. }) if phase == "failed")
         );
         assert!(map_init_event(&Event::new("extract.progress", json!({}))).is_none());
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    const PLUGIN_TOKEN: &str = "pt_test_token";
+
+    async fn state_with_plugin_token(tmp: &tempfile::TempDir) -> SharedState {
+        let state =
+            crate::state::test_state_with_tokens(&tmp.path().join("t.db"), None, PLUGIN_TOKEN)
+                .await;
+        let (status, _) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/setup",
+            None,
+            Some(serde_json::json!({
+                "username": "rootadmin",
+                "password": "S3cretPass!123",
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "setup should succeed");
+        state
+    }
+
+    async fn call_json(
+        state: &SharedState,
+        method: &str,
+        uri: &str,
+        bearer: Option<&str>,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(token) = bearer {
+            builder = builder.header("Authorization", format!("Bearer {token}"));
+        }
+        let req = match body {
+            Some(v) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&v).unwrap()))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let res = api_router(state.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    async fn call(
+        state: &SharedState,
+        method: &str,
+        uri: &str,
+        bearer: Option<&str>,
+    ) -> (StatusCode, serde_json::Value) {
+        call_json(state, method, uri, bearer, None).await
+    }
+
+    /// 插件 Token 不得访问管理面，但保留实例只读/节点只读等 SDK 能力。
+    #[tokio::test]
+    async fn plugin_token_is_scoped_by_path_whitelist() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with_plugin_token(&tmp).await;
+
+        for uri in [
+            "/api/v1/system/units",
+            "/api/v1/system/jobs",
+            "/api/v1/settings",
+            "/api/v1/users",
+            "/api/v1/audit",
+            "/api/v1/auth/2fa/status",
+            "/api/v1/extensions",
+        ] {
+            let (status, body) = call(&state, "GET", uri, Some(PLUGIN_TOKEN)).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{uri} must be denied: {body}"
+            );
+        }
+
+        let (status, _) = call(&state, "GET", "/api/v1/instances", Some(PLUGIN_TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = call(&state, "GET", "/api/v1/nodes", Some(PLUGIN_TOKEN)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// 插件 Token 即使路径被白名单放行，也受 plugin 角色权限词表约束。
+    #[tokio::test]
+    async fn plugin_token_has_no_admin_permissions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with_plugin_token(&tmp).await;
+        // 创建实例走 instances.manage：插件可以到达 handler（空 body 由 handler 拒绝，
+        // 但绝不能再是 403 权限拒绝），内置 GameOps 插件据此创建托管实例。
+        let (status, _) = call_json(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            Some(PLUGIN_TOKEN),
+            Some(serde_json::json!({})),
+        )
+        .await;
+        assert_ne!(
+            status,
+            StatusCode::FORBIDDEN,
+            "instances.manage must let plugin reach create-instance handler"
+        );
+        assert!(
+            status.is_client_error(),
+            "empty create body should be rejected by handler, got {status}"
+        );
+        // 更新实例 / apply spec 同样只要求 instances.manage，不再 403。
+        for (method, uri) in [
+            ("PUT", "/api/v1/instances/nope"),
+            ("PUT", "/api/v1/instances/nope/spec"),
+        ] {
+            let (status, _) = call_json(
+                &state,
+                method,
+                uri,
+                Some(PLUGIN_TOKEN),
+                Some(serde_json::json!({ "name": "x" })),
+            )
+            .await;
+            assert_ne!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{method} {uri} must not be 403"
+            );
+        }
+        // 删除实例需要 settings 权限，plugin 角色没有。
+        let (status, _) = call(
+            &state,
+            "DELETE",
+            "/api/v1/instances/nope",
+            Some(PLUGIN_TOKEN),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // 创建备份需要 backups 写权限，plugin 角色只有 backups.read。
+        let (status, _) = call(
+            &state,
+            "POST",
+            "/api/v1/instances/nope/backups",
+            Some(PLUGIN_TOKEN),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
     }
 }

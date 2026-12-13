@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction C 抽象液态符号 · 暗底版</title>
+  <desc>暗底：杯沿环 #B4D8F0，液面 #FCF0D8，青柠 #6CC054。同几何，只换 token。</desc>
+  <circle cx="512" cy="512" r="372" fill="none" stroke="#B4D8F0" stroke-width="48"/>
+  <circle cx="512" cy="512" r="304" fill="#FCF0D8"/>
+  <path d="M869 358.7A112 112 0 0 0 725 187.1Z" fill="#6CC054"/>
+  <path d="M840.7 325A68 68 0 0 0 753.3 220.8Z" fill="#FCF0D8"/>
+  <path d="M797 272.9L814.1 209.2M797 272.9L862.7 267.2" stroke="#6CC054" stroke-width="10" stroke-linecap="round"/>
+</svg>

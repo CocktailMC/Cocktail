@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cocktail Manager · Logo Direction 03 · 抽象液态符号</title>
+<!--
+  展示稿（源文件）。本会话沙箱禁用 Chrome/Edge headless（命名管道被禁），
+  整页 PNG 由 Pillow 3× 超采样按同一构图重绘：renders/03-liquid-symbol.png
+  HTML 自带 inline SVG（与 03-liquid-symbol.svg 同一几何），浏览器直接可看。
+-->
+<style>
+  *{box-sizing:border-box}
+  :root{
+    --cream:#FCF0D8; --cream-deep:#F0E4C0; --ice:#B4D8F0; --lime:#6CC054; --lime-ink:#24780C;
+    --void:#0A0A0A; --navy:#0F4C81; --mint:#3DCF8E; --paper:#F6EFE0; --ink:#1A222C;
+    --ink-soft:#3A434E; --muted:#6B6252; --line:#E2D3B0; --chrome:#1A222C;
+    --mono:"IBM Plex Mono",Consolas,"Courier New",monospace;
+    --sans:"IBM Plex Sans","Segoe UI","Noto Sans SC",sans-serif;
+    --cn:"Noto Sans SC","Microsoft YaHei",sans-serif;
+  }
+  html,body{margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font-family:var(--sans);-webkit-font-smoothing:antialiased;text-wrap:pretty}
+  .page{width:1200px;margin:0 auto}
+  .mono{font-family:var(--mono)}
+  .k{font-family:var(--mono);font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--ice)}
+  .k.navy{color:var(--navy)}
+  .k.muted{color:#8A7B5E}
+  a{color:inherit}
+
+  header{background:var(--void);padding:34px 56px 30px;display:flex;justify-content:space-between;align-items:flex-start;gap:24px}
+  header .left{display:flex;gap:16px}
+  header .bar{width:4px;background:var(--lime);margin-top:6px}
+  h1{margin:6px 0 0;font-family:var(--cn);font-size:38px;line-height:1.1;font-weight:700;color:var(--cream);letter-spacing:.01em}
+  .en{font-family:var(--mono);font-size:13px;letter-spacing:.22em;color:var(--cream-deep);margin-top:14px}
+  header .right{text-align:right;font-family:var(--mono);font-size:11px;line-height:1.9;color:#7F8B99;letter-spacing:.08em}
+  .tagline{background:var(--void);color:#9AA3AC;font-family:var(--cn);font-size:14px;padding:0 56px 26px;margin:0}
+
+  .hero{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid #1E1E1E}
+  .panel{position:relative;height:440px;display:flex;align-items:center;justify-content:center}
+  .panel.dark{background:var(--void)}
+  .panel.light{background:var(--cream);border-left:1px solid #2A2A2A}
+  .panel .tag{position:absolute;left:28px;top:24px;font-family:var(--mono);font-size:10px;letter-spacing:.12em}
+  .panel.dark .tag{color:var(--ice)}
+  .panel.light .tag{color:var(--navy)}
+  .panel .scale{position:absolute;right:28px;top:24px;font-family:var(--cn);font-size:10px;color:#6A7480}
+  .panel.light .scale{color:#8A7B5E}
+  .panel .cap{position:absolute;bottom:22px;left:0;right:0;text-align:center;font-family:var(--cn);font-size:12px}
+  .panel.dark .cap{color:#8A93A0}
+  .panel.light .cap{color:#8A7B5E}
+  .mark{display:block}
+
+  .ladder{background:var(--void);padding:34px 56px 26px;display:flex;align-items:flex-end;gap:38px;border-top:1px solid #1E1E1E}
+  .ladder .lead{width:150px;flex:none;padding-bottom:34px}
+  .ladder .lead h2{margin:0 0 6px;font-family:var(--cn);font-size:18px;color:var(--cream);font-weight:700}
+  .ladder .lead p{margin:0;font-family:var(--cn);font-size:12px;line-height:1.6;color:var(--ice)}
+  .ladder .item{display:flex;flex-direction:column;align-items:center;gap:8px}
+  .ladder .item span{font-family:var(--mono);font-size:10px;color:#8A93A0}
+  .ladder .note{margin-left:auto;text-align:right;font-family:var(--cn);font-size:11px;line-height:1.8;color:#7F8B99;padding-bottom:34px}
+
+  .lockup{background:var(--cream);padding:30px 56px 34px}
+  .lockup .head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:22px}
+  .lockup .head h2{margin:0;font-family:var(--cn);font-size:14px;font-weight:700;color:var(--navy)}
+  .lockup .row{display:flex;align-items:center;gap:16px}
+  .lockup .row .word{font-family:var(--sans);font-weight:600;color:var(--navy);letter-spacing:-.02em;line-height:1}
+  .lockup .row .sub{font-family:var(--mono);font-size:10px;letter-spacing:.2em;color:#6B7C8C}
+  .lockup .sizes{display:flex;align-items:center;gap:48px;flex-wrap:wrap}
+  .lockup .s1 .word{font-size:42px}
+  .lockup .s2 .word{font-size:26px}
+  .lockup .s3 .word{font-size:17px}
+  .lockup .rule{font-family:var(--cn);font-size:11px;color:#8A7B5E;margin-left:auto}
+
+  .mocks{background:var(--paper);padding:34px 56px 38px;border-top:1px solid var(--line)}
+  .mocks .head{display:flex;justify-content:space-between;align-items:baseline;margin-bottom:18px}
+  .mocks .head h2{margin:0;font-family:var(--cn);font-size:14px;font-weight:700;color:var(--navy)}
+  .mock-grid{display:grid;grid-template-columns:1.05fr 1fr;gap:26px}
+  .topbar{background:var(--chrome);height:56px;display:flex;align-items:center;gap:12px;padding:0 18px;border-bottom:2px solid var(--navy)}
+  .topbar .wordmark{font-family:var(--sans);font-weight:600;font-size:20px;color:var(--cream);letter-spacing:-.01em}
+  .topbar .chip{font-family:var(--mono);font-size:9px;letter-spacing:.06em;color:var(--ice);border:1px solid var(--navy);padding:4px 9px;background:#0F2636}
+  .topbar .right{margin-left:auto;font-family:var(--cn);font-size:11px;color:#C4CCD6}
+  .mock-note{font-family:var(--cn);font-size:11px;line-height:1.7;color:var(--ink-soft);margin-top:12px}
+  .mock-note b{font-family:var(--mono);font-size:9px;letter-spacing:.08em;color:#8A7B5E;font-weight:400;display:block;margin-bottom:2px}
+  .card-about{background:var(--cream);border:1px solid var(--line);padding:24px 26px;display:flex;gap:18px;align-items:center}
+  .card-about h3{margin:0 0 6px;font-family:var(--sans);font-size:24px;font-weight:600;color:var(--navy);letter-spacing:-.02em}
+  .card-about p{margin:0;font-family:var(--cn);font-size:12px;color:var(--muted);line-height:1.7}
+  .card-about .meta{font-family:var(--mono);font-size:9px;color:#8A7B5E;letter-spacing:.06em;margin-top:8px;border-top:1px solid #D9C9A4;padding-top:8px}
+  .lime-chip{margin-left:auto;text-align:center;font-family:var(--cn);font-size:9px;color:#6B7C8C}
+  .lime-chip i{display:block;width:30px;height:30px;background:var(--lime);margin:0 auto 6px}
+
+  .notes{background:var(--paper);padding:0 56px 34px;display:grid;grid-template-columns:1.15fr .95fr .9fr;gap:40px}
+  .notes h2{margin:0 0 14px;font-family:var(--cn);font-size:14px;font-weight:700;color:var(--navy);border-top:1px solid var(--line);padding-top:16px}
+  .notes dl{margin:0;display:grid;gap:9px}
+  .notes dt{font-family:var(--cn);font-size:11px;font-weight:700;color:var(--navy)}
+  .notes dd{margin:0;font-family:var(--cn);font-size:12px;line-height:1.65;color:var(--ink-soft)}
+  .notes ul{margin:0;padding:0;list-style:none;display:grid;gap:10px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--ink-soft)}
+  .swatches{display:grid;grid-template-columns:1fr 1fr;gap:10px 14px}
+  .sw{display:flex;flex-direction:column;gap:5px}
+  .sw i{height:54px;display:block;border:1px solid #D9C9A4}
+  .sw b{font-family:var(--mono);font-size:9px;letter-spacing:.02em;color:var(--ink-soft);font-weight:400}
+  .sw span{font-family:var(--cn);font-size:9px;color:var(--muted)}
+
+  .board{padding:0 56px 40px;background:var(--paper)}
+  .board h2{margin:0 0 12px;font-family:var(--cn);font-size:12px;font-weight:700;color:var(--navy);border-top:1px solid var(--line);padding-top:16px}
+  .board img{display:block;width:100%;border:1px solid var(--line)}
+  .board p{font-family:var(--cn);font-size:10px;color:#8A7B5E;margin:8px 0 0}
+
+  footer{background:var(--void);color:#8A93A0;font-family:var(--mono);font-size:10px;letter-spacing:.1em;padding:18px 56px;display:flex;justify-content:space-between;align-items:center}
+  footer .pending{font-family:var(--cn);font-size:11px;color:var(--cream-deep);letter-spacing:0}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header>
+    <div class="left">
+      <div class="bar"></div>
+      <div>
+        <div class="k">DIRECTION 03 / 03</div>
+        <h1>抽象液态符号</h1>
+        <div class="en">LIQUID SYMBOL</div>
+      </div>
+    </div>
+    <div class="right">
+      COCKTAIL MANAGER · LOGO DIRECTION<br>
+      2026-12 · 1024 GRID · SVG MASTER<br>
+      HERO / 周边优先
+    </div>
+  </header>
+  <p class="tagline">去掉杯梗与杯脚，只留杯沿、液面与青柠：俯视一杯酒。杯沿环 r372、液面圆盘 r304、青柠楔 r112 切面与杯沿相切。</p>
+
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="m-dark" viewBox="0 0 1024 1024">
+        <circle cx="512" cy="512" r="372" fill="none" stroke="#B4D8F0" stroke-width="48"/>
+        <circle cx="512" cy="512" r="304" fill="#FCF0D8"/>
+        <path d="M869 358.7A112 112 0 0 0 725 187.1Z" fill="#6CC054"/>
+        <path d="M840.7 325A68 68 0 0 0 753.3 220.8Z" fill="#FCF0D8"/>
+        <path d="M797 272.9L814.1 209.2M797 272.9L862.7 267.2" stroke="#6CC054" stroke-width="10" stroke-linecap="round"/>
+      </symbol>
+      <symbol id="m-light" viewBox="0 0 1024 1024">
+        <circle cx="512" cy="512" r="372" fill="none" stroke="#0F4C81" stroke-width="48"/>
+        <circle cx="512" cy="512" r="304" fill="#F0E4C0"/>
+        <path d="M869 358.7A112 112 0 0 0 725 187.1Z" fill="#6CC054"/>
+        <path d="M840.7 325A68 68 0 0 0 753.3 220.8Z" fill="#FCF0D8"/>
+        <path d="M797 272.9L814.1 209.2M797 272.9L862.7 267.2" stroke="#6CC054" stroke-width="10" stroke-linecap="round"/>
+      </symbol>
+    </defs>
+  </svg>
+
+  <section class="hero">
+    <div class="panel dark">
+      <div class="tag">暗底 · ON VOID #0A0A0A</div>
+      <div class="scale">1024 母版 · 缩至 300</div>
+      <svg class="mark" width="300" height="300" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg>
+      <div class="cap">冰蓝杯沿 / 奶油液面 / 青柠楔</div>
+    </div>
+    <div class="panel light">
+      <div class="tag">亮底 · ON CREAM #FCF0D8</div>
+      <div class="scale">1024 母版 · 缩至 300</div>
+      <svg class="mark" width="300" height="300" viewBox="0 0 1024 1024"><use href="#m-light"/></svg>
+      <div class="cap">海军杯沿 / 奶油深液面 / 青柠楔</div>
+    </div>
+  </section>
+
+  <section class="ladder">
+    <div class="lead">
+      <h2>尺寸阶梯</h2>
+      <p>16px 只余液面圆盘<br>识别成本最高</p>
+    </div>
+    <div class="item"><svg class="mark" width="170" height="170" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>1024 · 缩略</span></div>
+    <div class="item"><svg class="mark" width="130" height="130" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>512 · 缩略</span></div>
+    <div class="item"><svg class="mark" width="192" height="192" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>192</span></div>
+    <div class="item"><svg class="mark" width="64" height="64" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>64</span></div>
+    <div class="item"><svg class="mark" width="32" height="32" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>32</span></div>
+    <div class="item"><svg class="mark" width="16" height="16" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg><span>16</span></div>
+    <div class="note">暗底 favicon：16 / 32<br>环变细、青柠点消失<br>建议仅在 ≥32px 使用</div>
+  </section>
+
+  <section class="lockup">
+    <div class="head"><h2>横向锁定 · HORIZONTAL LOCKUP</h2><span class="k muted">MIN WIDTH 120px</span></div>
+    <div class="sizes">
+      <div class="row s1">
+        <svg class="mark" width="54" height="54" viewBox="0 0 1024 1024"><use href="#m-light"/></svg>
+        <span class="word">Cocktail</span><span class="sub">MANAGER</span>
+      </div>
+      <div class="row s2">
+        <svg class="mark" width="34" height="34" viewBox="0 0 1024 1024"><use href="#m-light"/></svg>
+        <span class="word">Cocktail</span>
+      </div>
+      <div class="row s3">
+        <svg class="mark" width="22" height="22" viewBox="0 0 1024 1024"><use href="#m-light"/></svg>
+        <span class="word">Cocktail</span>
+      </div>
+      <div class="rule">icon 高 = 字标 cap 高 × 1.35；间距 = icon 宽 × 0.28</div>
+    </div>
+  </section>
+
+  <section class="mocks">
+    <div class="head"><h2>落地模拟 · ADMIN 顶栏 / ABOUT HERO</h2><span class="k muted">CHROME #1A222C</span></div>
+    <div class="mock-grid">
+      <div>
+        <div class="topbar">
+          <svg class="mark" width="34" height="34" viewBox="0 0 1024 1024"><use href="#m-dark"/></svg>
+          <span class="wordmark">Cocktail</span>
+          <span class="chip">edge-26.10</span>
+          <span class="right">设置</span>
+        </div>
+        <p class="mock-note"><b>ADMIN TOPBAR · 56px · icon 34</b>顶栏是深 chrome，用暗底版 mark；字标继承奶油色，与 Pelican 实例轨同一套 token。</p>
+      </div>
+      <div class="card-about">
+        <svg class="mark" width="64" height="64" viewBox="0 0 1024 1024"><use href="#m-light"/></svg>
+        <div>
+          <h3>Cocktail</h3>
+          <p>实例管理 · 热接管 · 可追溯</p>
+          <div class="meta">edge 26.10 / scroll 26.11</div>
+        </div>
+        <div class="lime-chip"><i></i>青柠点睛 ≤10%</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="notes">
+    <div>
+      <h2>方向说明</h2>
+      <dl>
+        <dt>逻辑</dt><dd>杯沿环 r372 / 描边 48（完整圆环）；液面圆盘 r304；青柠楔 r112 切面与杯沿相切。</dd>
+        <dt>优势</dt><dd>最现代、最独特；缩放后是强图形记忆点，不撞「通用酒杯 icon」。</dd>
+        <dt>风险</dt><dd>识别成本最高，16px 可能先读成圆环 / 圆点；需要品牌教育。</dd>
+        <dt>适用</dt><dd>官网 / 发行页 hero、周边、动效；不建议单独承担 16px favicon。</dd>
+      </dl>
+    </div>
+    <div>
+      <h2>色板</h2>
+      <div class="swatches">
+        <div class="sw"><i style="background:#B4D8F0"></i><b>#B4D8F0</b><span>杯沿冰蓝</span></div>
+        <div class="sw"><i style="background:#FCF0D8"></i><b>#FCF0D8</b><span>液面奶油</span></div>
+        <div class="sw"><i style="background:#6CC054"></i><b>#6CC054</b><span>青柠楔</span></div>
+        <div class="sw"><i style="background:#0A0A0A"></i><b>#0A0A0A</b><span>虚空底</span></div>
+        <div class="sw"><i style="background:#0F4C81"></i><b>#0F4C81</b><span>亮底环海军</span></div>
+        <div class="sw"><i style="background:#F0E4C0"></i><b>#F0E4C0</b><span>亮底液面</span></div>
+      </div>
+    </div>
+    <div>
+      <h2>规范</h2>
+      <ul>
+        <li>GRID 1024 × 1024</li>
+        <li>RIM r372 · STROKE 48</li>
+        <li>LIQUID r304</li>
+        <li>WEDGE r112 · 切线落位</li>
+        <li>CLEAR SPACE ≥ 25%</li>
+        <li>MIN MARK 32px 建议</li>
+        <li>禁用：紫渐变 / 霓虹 / emoji / SaaS 蓝紫</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="board">
+    <h2>整页渲染图（Pillow 3× 超采样 · 沙箱无 Chrome）</h2>
+    <img src="renders/03-liquid-symbol.png" alt="Direction 03 展示板渲染图">
+    <p>PNG: renders\03-liquid-symbol.png · icon: 03-liquid-symbol-icon-1024.png / -512.png</p>
+  </section>
+
+  <footer>
+    <span>COCKTAIL MANAGER · LOGO DIRECTION 03 / 03</span>
+    <span class="pending">等待用户选择 · PENDING USER CHOICE</span>
+  </footer>
+</div>
+</body>
+</html>

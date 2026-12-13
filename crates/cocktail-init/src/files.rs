@@ -481,11 +481,78 @@ pub fn restore_backup(instance_id: &str, backup_id: &str, workdir: &str) -> anyh
         vec![("instance".to_string(), instance_id.to_string())],
     );
     let result = (|| -> anyhow::Result<()> {
-        clear_dir_contents(workdir)?;
-        if src.is_dir() {
-            copy_dir_recursive(&src, Path::new(workdir))?;
-        } else {
-            unzip_to(&src, Path::new(workdir))?;
+        let work = Path::new(workdir);
+        let parent = work
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        fs::create_dir_all(&parent)?;
+        let safe_instance: String = instance_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+        let staging = parent.join(format!(".cocktail-restore-{safe_instance}-{stamp}"));
+
+        // 1) 先完整解压/复制到 workdir 同级临时目录；此阶段失败不影响原 workdir。
+        if staging.exists() {
+            fs::remove_dir_all(&staging)?;
+        }
+        fs::create_dir_all(&staging)?;
+        let staged = (|| -> anyhow::Result<()> {
+            if src.is_dir() {
+                copy_dir_recursive(&src, &staging)?;
+            } else {
+                unzip_to(&src, &staging)?;
+            }
+            Ok(())
+        })();
+        if let Err(e) = staged {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(anyhow::anyhow!("备份解压失败，原目录未改动：{e:#}"));
+        }
+
+        // 2) 旧 workdir 改名为 pre-restore 快照，然后原子地把临时目录改名为 workdir。
+        //    任一步失败都回滚，保证原目录仍在。
+        let file_name = work
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or_else(|| anyhow::anyhow!("非法工作目录：{workdir}"))?;
+        let old = parent.join(format!(".{file_name}-pre-restore-{stamp}"));
+        let had_old = work.exists();
+        if had_old {
+            if let Err(e) = fs::rename(work, &old) {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(anyhow::anyhow!("无法移走旧目录，恢复已取消：{e}"));
+            }
+        }
+        if let Err(e) = fs::rename(&staging, work) {
+            if had_old {
+                let _ = fs::rename(&old, work);
+            }
+            let _ = fs::remove_dir_all(&staging);
+            return Err(anyhow::anyhow!("恢复失败，旧目录已保留：{e}"));
+        }
+        if had_old {
+            if let Err(e) = fs::remove_dir_all(&old) {
+                logging::emit(
+                    Badge::Warn,
+                    "cocktail-files",
+                    "backup.restore_cleanup_failed",
+                    vec![
+                        ("instance".to_string(), instance_id.to_string()),
+                        ("error".to_string(), format!("{e:#}")),
+                        ("path".to_string(), old.to_string_lossy().to_string()),
+                    ],
+                );
+            }
         }
         Ok(())
     })();
@@ -524,23 +591,6 @@ pub fn restore_backup(instance_id: &str, backup_id: &str, workdir: &str) -> anyh
 
 pub fn unzip_archive(zip_path: &Path, dest: &Path) -> anyhow::Result<()> {
     unzip_to(zip_path, dest)
-}
-
-fn clear_dir_contents(workdir: &str) -> anyhow::Result<()> {
-    if Path::new(workdir).exists() {
-        for ent in fs::read_dir(workdir)? {
-            let ent = ent?;
-            let p = ent.path();
-            if p.is_dir() {
-                fs::remove_dir_all(p)?;
-            } else {
-                fs::remove_file(p)?;
-            }
-        }
-    } else {
-        fs::create_dir_all(workdir)?;
-    }
-    Ok(())
 }
 
 fn zip_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {

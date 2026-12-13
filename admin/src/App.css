@@ -26,6 +26,26 @@
   gap: 0.7rem;
 }
 
+/* 横向字标：COCKTAIL 线稿 + 马天尼杯 T，字母颜色跟随 currentColor（顶栏为奶油色）。 */
+.brand-wordmark {
+  display: block;
+  width: auto;
+  height: 30px;
+  flex-shrink: 0;
+  color: var(--cream);
+}
+
+.auth-gate .brand-wordmark {
+  height: 32px;
+}
+
+@media (max-width: 860px) {
+  .brand-wordmark,
+  .auth-gate .brand-wordmark {
+    height: 26px;
+  }
+}
+
 .brand-mark {
   width: 34px;
   height: 34px;
@@ -1310,6 +1330,71 @@
 
 .error-banner button:hover {
   opacity: 1;
+}
+
+/* 成功 / 信息提示：与红色错误横幅区分开（成功、检查结果、导入完成等）。 */
+.notice-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-left: 3px solid #16a34a;
+  border-radius: 8px;
+  color: #166534;
+  font-size: 0.875rem;
+  white-space: pre-line;
+}
+
+.notice-banner button {
+  border: none;
+  background: transparent;
+  color: #166534;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0.1rem;
+  opacity: 0.7;
+}
+
+.notice-banner button:hover {
+  opacity: 1;
+}
+
+/* 实时通道断线横幅：控制面重启 / 网络抖动时提示正在自动重连。 */
+.live-down-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.45rem 1.25rem;
+  background: #fffbeb;
+  border-bottom: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 0.8125rem;
+  z-index: 15;
+}
+
+.plane-live.replaying .dot {
+  background: #f59e0b;
+  animation: plane-live-blink 1.2s ease-in-out infinite;
+}
+
+@keyframes plane-live-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plane-live.replaying .dot {
+    animation: none;
+  }
 }
 
 .select-all {

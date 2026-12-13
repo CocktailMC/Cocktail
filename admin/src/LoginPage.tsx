@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, setSession, type AuthSession } from './api'
+import Wordmark from './Wordmark'
 
 type Props = {
   hintUsername?: string | null
@@ -55,20 +56,16 @@ export default function LoginPage({
     <div className="auth-gate">
       <header className="topbar">
         <div className="topbar-brand">
-          <div className="brand-mark" aria-hidden>
-            <img src="/logo.png" alt="" className="brand-logo-img" />
-          </div>
-          <div>
-            <h1>Cocktail</h1>
-            <span className="brand-sub">{panelName || 'Manager'}</span>
-          </div>
+          <Wordmark />
         </div>
       </header>
       <main className="auth-gate-main">
         <form className="auth-card" onSubmit={submit}>
           <p className="page-eyebrow">控制面登录</p>
           <h2>最高管理员</h2>
-          <p className="meta">使用初始化时创建的超级管理员账号进入服务器设置与实例管理。</p>
+          <p className="meta">
+            {panelName ? `${panelName} · ` : ''}使用初始化时创建的超级管理员账号进入服务器设置与实例管理。
+          </p>
 
           {offline && (
             <div className="error-banner" role="alert">

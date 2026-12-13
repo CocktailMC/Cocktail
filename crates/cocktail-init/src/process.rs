@@ -488,6 +488,14 @@ async fn supervise(
                         Ok(_) => {}
                         Err(_) => {
                             warn!(%instance_id, "graceful stop timed out; force killing");
+                            let _ = events.send(InstanceEvent::Log {
+                                instance_id: instance_id.clone(),
+                                line: LogLine {
+                                    ts: Utc::now(),
+                                    stream: "system".into(),
+                                    line: "优雅停止超时（30s），已强制停止进程".into(),
+                                },
+                            });
                             force_kill(child_id, container_name.as_deref()).await;
                             let _ = child.start_kill();
                             let _ = child.wait().await;
@@ -501,6 +509,9 @@ async fn supervise(
                     }
                     let _ = child.wait().await;
                 }
+            }
+            if let Some(name) = container_name.as_deref() {
+                docker_forget_stdin_attach(name).await;
             }
             let _ = stop_metrics_tx.send(()).await;
             let _ = stop_logs_tx.send(()).await;
@@ -545,6 +556,19 @@ pub async fn adopt_running(
 ) -> anyhow::Result<ProcessHandle> {
     if container_name.is_none() && (pid == 0 || !pid_is_alive(pid)) {
         anyhow::bail!("process {pid} is not running");
+    }
+
+    // 容器实例 spawn / adopt 两条路径都会经过这里：预建立 stdin attach，
+    // 让控制台命令与优雅停止直接复用命令通道（失败不致命，写入时会重试）。
+    if let Some(name) = container_name.as_deref() {
+        if let Some(rt) = super::runtime::runtime() {
+            let name = name.to_string();
+            tokio::spawn(async move {
+                if let Err(e) = rt.attach_stdin(&name).await {
+                    warn!(error = %e, name, "container stdin attach prewarm failed");
+                }
+            });
+        }
     }
 
     let (stop_tx, mut stop_rx) = mpsc::channel::<StopMode>(1);
@@ -648,6 +672,14 @@ pub async fn adopt_running(
                             request_graceful_stop(None, fifo_file.as_ref(), container_sup.as_deref()).await;
                             if !wait_pid_exit(pid, Duration::from_secs(30)).await {
                                 warn!(%id_sup, pid, "graceful stop timed out; force killing");
+                                let _ = events_sup.send(InstanceEvent::Log {
+                                    instance_id: id_sup.clone(),
+                                    line: LogLine {
+                                        ts: Utc::now(),
+                                        stream: "system".into(),
+                                        line: "优雅停止超时（30s），已强制停止进程".into(),
+                                    },
+                                });
                                 force_kill(pid, container_sup.as_deref()).await;
                                 let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
                             }
@@ -656,6 +688,9 @@ pub async fn adopt_running(
                             force_kill(pid, container_sup.as_deref()).await;
                             let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
                         }
+                    }
+                    if let Some(name) = container_sup.as_deref() {
+                        docker_forget_stdin_attach(name).await;
                     }
                     let _ = stop_metrics_tx.send(()).await;
                     let _ = stop_logs_tx.send(()).await;
@@ -836,7 +871,11 @@ async fn request_graceful_stop(
 ) {
     if let Some(name) = container_name {
         if let Some(rt) = super::runtime::runtime() {
-            let _ = rt.write_stdin_exec(name, "stop").await;
+            // 优先通过 stdin attach 通道写入 `stop`，与普通控制台命令保持一致；
+            // 老容器（open_stdin=false）attach 不可用时回退到 exec。
+            if rt.write_container_stdin(name, b"stop\n").await.is_err() {
+                let _ = rt.write_stdin_exec(name, "stop").await;
+            }
         }
         return;
     }
@@ -857,6 +896,7 @@ async fn force_kill(pid: u32, container_name: Option<&str>) {
     if let Some(name) = container_name {
         if let Some(rt) = super::runtime::runtime() {
             let _ = rt.stop(name, 2).await;
+            rt.forget_stdin_attach(name).await;
         }
         return;
     }
@@ -885,6 +925,12 @@ pub(crate) async fn docker_container_running(name: &str) -> bool {
     }
 }
 
+async fn docker_forget_stdin_attach(name: &str) {
+    if let Some(rt) = super::runtime::runtime() {
+        rt.forget_stdin_attach(name).await;
+    }
+}
+
 pub async fn docker_container_pid(name: &str) -> Option<u32> {
     let rt = super::runtime::runtime()?;
     rt.pid_of(name).await
@@ -892,6 +938,15 @@ pub async fn docker_container_pid(name: &str) -> Option<u32> {
 
 async fn docker_write_stdin(name: &str, command: &str) -> anyhow::Result<()> {
     let rt = super::runtime::require_runtime().await?;
+    let line = format!("{command}\n");
+    if rt
+        .write_container_stdin(name, line.as_bytes())
+        .await
+        .is_ok()
+    {
+        return Ok(());
+    }
+    // stdin attach 不可用（例如容器以 open_stdin=false 创建）时回退到 exec 写 stdin。
     rt.write_stdin_exec(name, command).await
 }
 

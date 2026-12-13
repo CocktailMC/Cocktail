@@ -28,9 +28,8 @@ function fillWidth(inst: Instance): number {
   if (inst.status === 'stopped' || inst.status === 'created') return 0
   const used = inst.last_metrics?.memory_mib
   const total = inst.spec.memory_mib
-  if (used == null || !total) {
-    return inst.status === 'running' ? 40 : 12
-  }
+  // 没有真实采样时返回 0：不再用 40% / 12% 的装饰性填充冒充负载。
+  if (used == null || !total) return 0
   return Math.max(4, Math.min(100, (used / total) * 100))
 }
 
@@ -72,6 +71,8 @@ export default function InstanceRail({
             const tps = inst.last_metrics?.tps
             const live = inst.status === 'running'
             const crash = inst.status === 'crashed'
+            const memPct = fillWidth(inst)
+            const hasSample = inst.last_metrics != null
             return (
               <button
                 key={inst.id}
@@ -89,18 +90,11 @@ export default function InstanceRail({
                 <span className="inst-name">{inst.spec.name}</span>
                 <span className="inst-spark">
                   {live && tps != null ? (
-                    <>
-                      <span className="spark-bars" aria-hidden>
-                        <i style={{ height: 10 }} />
-                        <i style={{ height: 12 }} />
-                        <i style={{ height: 14 }} />
-                        <i style={{ height: 16 }} />
-                        <i style={{ height: 13 }} />
-                      </span>
-                      {tps.toFixed(2)}
-                    </>
+                    tps.toFixed(2)
                   ) : crash ? (
                     '!'
+                  ) : live && hasSample ? (
+                    'TPS —'
                   ) : (
                     '—'
                   )}
@@ -109,9 +103,14 @@ export default function InstanceRail({
                   :{inst.spec.port} · {inst.spec.core}
                   {crash ? ` · ${STATUS_LABEL.crashed}` : ''}
                   {inst.reattached && live ? ' · 已接管' : ''}
+                  {!hasSample && live ? ' · 无采样' : ''}
                 </span>
-                <span className="inst-fill" aria-hidden>
-                  <span style={{ width: `${fillWidth(inst)}%` }} />
+                <span
+                  className="inst-fill"
+                  aria-hidden
+                  title={hasSample ? `内存 ${Math.round(memPct)}%` : '无采样'}
+                >
+                  <span style={{ width: `${memPct}%` }} />
                 </span>
               </button>
             )

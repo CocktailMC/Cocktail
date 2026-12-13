@@ -1,0 +1,325 @@
+/* ——— About · Cocktail ——— */
+
+.about-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  max-width: 1680px;
+  padding-bottom: 0.5rem;
+}
+
+/* 头图：整屏宽的启动画面（新字标 + 玻璃面板），页面内矢量渲染。 */
+.about-hero-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  width: 100%;
+  min-height: clamp(340px, 46vh, 540px);
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--line);
+  background:
+    radial-gradient(
+      120% 130% at 76% 18%,
+      #ffffff 0%,
+      #f3faff 42%,
+      #fcf0d8 100%
+    );
+}
+
+/* 玻璃面板：呼应启动画面的七片渐变玻璃，纯 CSS 渲染。 */
+.about-panes {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
+.about-pane {
+  position: absolute;
+  width: clamp(72px, 7.4vw, 118px);
+  height: clamp(180px, 18vw, 290px);
+  border-radius: clamp(14px, 1.2vw, 20px);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow:
+    0 24px 48px rgba(15, 76, 129, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.75);
+  transform: rotate(-30deg);
+  backdrop-filter: blur(2px);
+}
+
+.about-pane:nth-child(1) {
+  left: 19%;
+  bottom: 1%;
+  background: linear-gradient(160deg, rgba(255, 249, 215, 0.96), rgba(255, 249, 215, 0.3));
+}
+
+.about-pane:nth-child(2) {
+  left: 27%;
+  bottom: 5.5%;
+  background: linear-gradient(160deg, rgba(255, 249, 215, 0.92), rgba(180, 216, 240, 0.42));
+}
+
+.about-pane:nth-child(3) {
+  left: 35%;
+  bottom: 10%;
+  background: linear-gradient(160deg, rgba(180, 216, 240, 0.9), rgba(150, 205, 240, 0.4));
+}
+
+.about-pane:nth-child(4) {
+  left: 43%;
+  bottom: 14.5%;
+  background: linear-gradient(160deg, rgba(130, 198, 240, 0.88), rgba(96, 182, 236, 0.42));
+}
+
+.about-pane:nth-child(5) {
+  left: 51%;
+  bottom: 19%;
+  background: linear-gradient(160deg, rgba(105, 205, 215, 0.86), rgba(108, 214, 186, 0.38));
+}
+
+.about-pane:nth-child(6) {
+  left: 59%;
+  bottom: 23.5%;
+  background: linear-gradient(160deg, rgba(140, 224, 168, 0.86), rgba(190, 243, 200, 0.36));
+}
+
+.about-pane:nth-child(7) {
+  left: 67%;
+  bottom: 28%;
+  background: linear-gradient(160deg, rgba(176, 236, 152, 0.82), rgba(255, 249, 215, 0.5));
+}
+
+.about-hero-lockup {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 2.2vw, 34px);
+  width: 100%;
+  padding: 0 4%;
+  transform: translateX(-2%);
+}
+
+.about-hero-wordmark {
+  width: min(54%, 860px);
+  height: auto;
+  flex: 0 1 auto;
+  color: #1e3a4c;
+  filter: drop-shadow(0 14px 30px rgba(255, 249, 215, 0.7));
+}
+
+.about-version-badge {
+  width: auto;
+  height: clamp(60px, 6.4vw, 104px);
+  flex: none;
+  /* 徽章往字标一侧收：抵消 SVG 两侧的留白，视觉上紧贴字标 */
+  margin-left: clamp(-64px, -4vw, -20px);
+  filter: drop-shadow(0 12px 26px rgba(15, 76, 129, 0.18));
+}
+
+.about-hero-art figcaption {
+  position: absolute;
+  z-index: 1;
+  right: 1rem;
+  bottom: 0.8rem;
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+/* 卡片网格 */
+.about-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.1rem;
+  align-items: start;
+}
+
+.about-card {
+  margin: 0;
+}
+
+.about-card.about-full {
+  grid-column: 1 / -1;
+}
+
+.about-mono {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+}
+
+.about-card code,
+.about-foot code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+}
+
+/* 协议文件全文 */
+.about-docs {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+
+.about-doc {
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.about-doc summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0.7rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--primary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.about-doc summary::-webkit-details-marker {
+  display: none;
+}
+
+.about-doc[open] summary {
+  border-bottom: 1px solid var(--line);
+  background: var(--cream-deep);
+}
+
+.about-doc-hint {
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+
+.about-doc pre {
+  margin: 0;
+  padding: 0.8rem 1rem;
+  max-height: 320px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--cream);
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.1rem;
+  margin: 0.8rem 0 0;
+  font-size: 0.8rem;
+}
+
+.about-links a,
+.about-card .info-table a {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* 技术栈 */
+.about-stack {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+}
+
+.about-stack span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.5rem;
+  font-size: 0.76rem;
+  color: var(--text);
+  background: var(--paper);
+  border: 1px solid var(--line);
+}
+
+.about-facts {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.84rem;
+  line-height: 1.7;
+  color: var(--muted);
+}
+
+.about-facts li + li {
+  margin-top: 0.3rem;
+}
+
+.about-facts code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
+/* 数据目录 */
+.about-tree {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  line-height: 1.6;
+  color: var(--text);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.about-meta {
+  margin: 0.6rem 0 0;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.about-grid-inner {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 1.6rem;
+}
+
+/* 页脚 */
+.about-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.74rem;
+  color: var(--muted);
+}
+
+@media (max-width: 1000px) {
+  .about-hero-art {
+    min-height: clamp(280px, 38vh, 420px);
+  }
+
+  .about-hero-wordmark {
+    width: min(62%, 520px);
+  }
+
+  .about-version-badge {
+    height: clamp(48px, 7vw, 72px);
+  }
+
+  .about-grid,
+  .about-grid-inner {
+    grid-template-columns: 1fr;
+  }
+
+  .about-card.about-full {
+    grid-column: auto;
+  }
+}

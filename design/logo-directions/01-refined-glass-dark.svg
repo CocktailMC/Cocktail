@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction A 精修杯形 · 暗底版</title>
+  <desc>暗底（#0A0A0A）版本：结构冰蓝 #B4D8F0，酒液奶油 #FCF0D8，青柠轮片 #6CC054 / 白瓤 #FCF0D8 / 内瓤 #F0E4C0。几何与亮底版完全一致，只换 token。</desc>
+  <rect x="492" y="676" width="40" height="152" rx="20" fill="#B4D8F0"/>
+  <rect x="392" y="816" width="240" height="40" rx="20" fill="#B4D8F0"/>
+  <path d="M96 288H928L512 704Z" fill="none" stroke="#B4D8F0" stroke-width="52" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M160.8 316H863.2L512 664Z" fill="#FCF0D8"/>
+  <path d="M684 262A116 116 0 0 1 916 262Z" fill="#6CC054"/>
+  <path d="M710 262A90 90 0 0 1 890 262Z" fill="#FCF0D8"/>
+  <path d="M720 262A80 80 0 0 1 880 262Z" fill="#F0E4C0"/>
+  <path d="M817.3 252L869.3 222M800 242L800 182M782.7 252L730.7 222" stroke="#FCF0D8" stroke-width="11" stroke-linecap="round"/>
+</svg>

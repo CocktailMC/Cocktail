@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction B 字母标 C·点 · 暗底版</title>
+  <desc>暗色 app icon：tile #0A0A0A，C #FCF0D8，青柠点 #6CC054。同几何，只换 token。</desc>
+  <rect width="1024" height="1024" rx="232" fill="#0A0A0A"/>
+  <path d="M691.6 691.6A254 254 0 1 1 691.6 332.4" fill="none" stroke="#FCF0D8" stroke-width="132" stroke-linecap="butt"/>
+  <circle cx="766" cy="512" r="78" fill="#6CC054"/>
+</svg>

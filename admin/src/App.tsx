@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import {
   api,
   eventsWsUrl,
-  getToken,
+  hasSession,
   logsWsUrl,
   clearSession,
   can,
@@ -50,7 +50,12 @@ import SetupPage from './SetupPage'
 import TutorialsPage from './TutorialsPage'
 import CommunityPage from './CommunityPage'
 import LeaderboardPage from './LeaderboardPage'
+import AboutPage from './AboutPage'
+import UnitsPage from './UnitsPage'
+import Wordmark from './Wordmark'
 import LoginPage from './LoginPage'
+import { confirmDanger } from './confirm'
+import { useLiveSocket } from './useLiveSocket'
 import {
   INSTALLABLE_CORE_GROUPS,
   JAVA_MAJORS,
@@ -114,16 +119,18 @@ const MORE_TABS: { id: Tab; label: string; perm?: string }[] = [
 
 const PLANE_LINKS: { tab: HomeTab; label: string; perm?: string }[] = [
   { tab: 'overview', label: '机群总览' },
-  { tab: 'network', label: '全局网络', perm: 'network' },
+  { tab: 'network', label: '全局网络', perm: 'netops.view' },
   { tab: 'events', label: '事件中心' },
   { tab: 'users', label: '用户权限', perm: 'users' },
   { tab: 'settings', label: '服务器设置', perm: 'settings' },
   { tab: 'nodes', label: '节点 / Agent', perm: 'nodes' },
+  { tab: 'units', label: 'Units / Job' },
   { tab: 'extensions', label: '扩展中心', perm: 'settings' },
   { tab: 'audit', label: '审计日志', perm: 'settings' },
   { tab: 'tutorials', label: '视频教程' },
   { tab: 'community', label: '封禁与工单', perm: 'players' },
   { tab: 'leaderboard', label: '排行榜', perm: 'players' },
+  { tab: 'about', label: '关于 Cocktail' },
 ]
 
 function closeDetails(el: HTMLElement) {
@@ -259,7 +266,7 @@ export default function App() {
         setGate('setup')
         return
       }
-      if (!getToken() || sessionExpired()) {
+      if (!hasSession() || sessionExpired()) {
         clearSession()
         setGate('login')
         return
@@ -305,120 +312,140 @@ export default function App() {
     return () => clearInterval(timer)
   }, [gate])
 
+  // 切换页面或实例标签时清空成功/信息提示，避免旧提示串到新页面。
   useEffect(() => {
-    if (gate !== 'app') return
-    const ws = new WebSocket(eventsWsUrl())
-    let statusTimer: ReturnType<typeof setTimeout> | null = null
-    ws.onmessage = (ev) => {
-      try {
-        const msg = JSON.parse(String(ev.data)) as {
-          type?: string
-          instance_id?: string
-          status?: InstanceStatus
-          id?: string
-          label?: string
-          phase?: string
-          received?: number
-          total?: number | null
-          pct?: number | null
-          sample?: {
-            ts: string
-            cpu_pct: number
-            memory_mib: number
-            tps?: number | null
-            players: number
-            net_rx_bps?: number
-            net_tx_bps?: number
-            net_connections?: number
-            net_unique_ips?: number
-            net_listen?: string | null
-            net_peers?: { ip: string; connections: number }[]
-          }
-          line?: LogLine
+    setNotice(null)
+  }, [tab, homeTab])
+
+  // 事件 WS 的刷新合并定时器（跨渲染保存；卸载时清掉）。
+  const statusRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (statusRefreshTimer.current) clearTimeout(statusRefreshTimer.current)
+    },
+    [],
+  )
+
+  const handleEventsMessage = (raw: string) => {
+    try {
+      const msg = JSON.parse(raw) as {
+        type?: string
+        instance_id?: string
+        status?: InstanceStatus
+        id?: string
+        label?: string
+        phase?: string
+        received?: number
+        total?: number | null
+        pct?: number | null
+        sample?: {
+          ts: string
+          cpu_pct: number
+          memory_mib: number
+          tps?: number | null
+          players: number
+          net_rx_bps?: number
+          net_tx_bps?: number
+          net_connections?: number
+          net_unique_ips?: number
+          net_listen?: string | null
+          net_peers?: { ip: string; connections: number }[]
         }
-        
-        if (msg.type === 'log') return
-        if (msg.type === 'download_progress') {
-          const next: DownloadProgress = {
-            id: String(msg.id ?? ''),
-            label: String(msg.label ?? ''),
-            phase: String(msg.phase ?? 'download'),
-            received: Number(msg.received ?? 0),
-            total: msg.total ?? null,
-            pct: msg.pct ?? null,
-          }
-          setDlProgress(next)
-          return
-        }
-        if (msg.type === 'metric' && msg.instance_id && msg.sample) {
-          const sample = msg.sample
-          setInstances((prev) =>
-            prev.map((inst) =>
-              inst.id === msg.instance_id
-                ? {
-                    ...inst,
-                    last_metrics: {
-                      ...(inst.last_metrics ?? {
-                        ts: sample.ts,
-                        cpu_pct: sample.cpu_pct,
-                        memory_mib: sample.memory_mib,
-                        tps: null,
-                        players: 0,
-                      }),
-                      ...sample,
-                      tps: sample.tps ?? null,
-                    },
-                  }
-                : inst,
-            ),
-          )
-          if (msg.instance_id === selectedIdRef.current) {
-            setMetricHistory((prev) => [...prev, sample as MetricSample].slice(-120))
-          }
-          return
-        }
-        if (msg.type === 'status_changed') {
-          if (msg.instance_id && msg.status) {
-            setInstances((prev) =>
-              prev.map((inst) => {
-                if (inst.id !== msg.instance_id) return inst
-                const next = msg.status as InstanceStatus
-                const cur = inst.status
-                if (
-                  (cur === 'stopped' ||
-                    cur === 'crashed' ||
-                    cur === 'created') &&
-                  next === 'stopping'
-                ) {
-                  return inst
-                }
-                if (cur === 'running' && next === 'starting') return inst
-                if (
-                  cur === 'stopping' &&
-                  (next === 'running' || next === 'starting')
-                ) {
-                  return inst
-                }
-                return { ...inst, status: next }
-              }),
-            )
-          }
-          
-          if (statusTimer) clearTimeout(statusTimer)
-          statusTimer = setTimeout(() => {
-            refresh().catch(() => undefined)
-          }, 400)
-          return
-        }
-      } catch {
-        
+        line?: LogLine
       }
+
+      if (msg.type === 'log') return
+      if (msg.type === 'download_progress') {
+        const next: DownloadProgress = {
+          id: String(msg.id ?? ''),
+          label: String(msg.label ?? ''),
+          phase: String(msg.phase ?? 'download'),
+          received: Number(msg.received ?? 0),
+          total: msg.total ?? null,
+          pct: msg.pct ?? null,
+        }
+        setDlProgress(next)
+        return
+      }
+      if (msg.type === 'metric' && msg.instance_id && msg.sample) {
+        const sample = msg.sample
+        setInstances((prev) =>
+          prev.map((inst) =>
+            inst.id === msg.instance_id
+              ? {
+                  ...inst,
+                  last_metrics: {
+                    ...(inst.last_metrics ?? {
+                      ts: sample.ts,
+                      cpu_pct: sample.cpu_pct,
+                      memory_mib: sample.memory_mib,
+                      tps: null,
+                      players: 0,
+                    }),
+                    ...sample,
+                    tps: sample.tps ?? null,
+                  },
+                }
+              : inst,
+          ),
+        )
+        if (msg.instance_id === selectedIdRef.current) {
+          setMetricHistory((prev) => [...prev, sample as MetricSample].slice(-120))
+        }
+        return
+      }
+      if (msg.type === 'status_changed') {
+        if (msg.instance_id && msg.status) {
+          setInstances((prev) =>
+            prev.map((inst) => {
+              if (inst.id !== msg.instance_id) return inst
+              const next = msg.status as InstanceStatus
+              const cur = inst.status
+              if (
+                (cur === 'stopped' || cur === 'crashed' || cur === 'created') &&
+                next === 'stopping'
+              ) {
+                return inst
+              }
+              if (cur === 'running' && next === 'starting') return inst
+              if (
+                cur === 'stopping' &&
+                (next === 'running' || next === 'starting')
+              ) {
+                return inst
+              }
+              return { ...inst, status: next }
+            }),
+          )
+        }
+
+        if (statusRefreshTimer.current) clearTimeout(statusRefreshTimer.current)
+        statusRefreshTimer.current = setTimeout(() => {
+          statusRefreshTimer.current = null
+          refresh().catch(() => undefined)
+        }, 400)
+      }
+    } catch {
+      // 无法解析的消息（例如心跳/未知类型）直接忽略，不打断实时通道。
     }
-    return () => {
-      if (statusTimer) clearTimeout(statusTimer)
-      ws.close()
-    }
-  }, [gate])
+  }
+
+  const eventsLiveDown = useLiveSocket({
+    url: gate === 'app' ? eventsWsUrl() : null,
+    enabled: gate === 'app',
+    onMessage: handleEventsMessage,
+    onReconnect: () => {
+      // 断线期间错过状态/指标，重连后整体刷新一次。
+      refresh().catch(() => undefined)
+      const current = selectedIdRef.current
+      if (current) {
+        api
+          .listPlayers(current)
+          .then(setPlayers)
+          .catch(() => undefined)
+      }
+    },
+  })
 
   useEffect(() => {
     if (gate !== 'app') return
@@ -469,23 +496,35 @@ export default function App() {
       .catch(() => setWasmPlugins([]))
   }, [gate, homeTab])
 
+  // 切换实例时清空旧实例日志，避免串台。
   useEffect(() => {
-    if (!selectedId) {
-      setLogs([])
-      return
-    }
     setLogs([])
-    const ws = new WebSocket(logsWsUrl(selectedId))
-    ws.onmessage = (ev) => {
+  }, [selectedId])
+
+  const logsLiveDown = useLiveSocket({
+    url: gate === 'app' && selectedId ? logsWsUrl(selectedId) : null,
+    enabled: gate === 'app' && selectedId != null,
+    onMessage: (raw) => {
       try {
-        const line = JSON.parse(String(ev.data)) as LogLine
+        const line = JSON.parse(raw) as LogLine
         setLogs((prev) => [...prev.slice(-400), line])
       } catch {
-        
+        // 单条日志解析失败不影响后续日志。
       }
-    }
-    return () => ws.close()
-  }, [selectedId])
+    },
+    onReconnect: () => {
+      const id = selectedId
+      if (!id) return
+      // 断线期间漏掉的日志用 REST 历史回填（后端 /instances/{id}/logs）。
+      api
+        .recentLogs(id)
+        .then((lines) => {
+          if (selectedIdRef.current === id) setLogs(lines.slice(-400))
+        })
+        .catch(() => undefined)
+    },
+  })
+  const liveDown = eventsLiveDown || logsLiveDown
 
   useEffect(() => {
     if (!selected) return
@@ -825,13 +864,8 @@ export default function App() {
           <div className="auth-gate">
             <header className="topbar">
               <div className="topbar-brand">
-                <div className="brand-mark splash" aria-hidden>
-                  <img src="/logo.png" alt="" className="brand-logo-img" />
-                </div>
-                <div>
-                  <h1>Cocktail</h1>
-                  <span className="brand-sub">正在连接控制面…</span>
-                </div>
+                <Wordmark />
+                <span className="brand-sub">正在连接控制面…</span>
               </div>
             </header>
           </div>
@@ -865,23 +899,23 @@ export default function App() {
           }}
           title="返回主界面"
         >
-          <div className="brand-mark" aria-hidden>
-            <img src="/logo.png" alt="" className="brand-logo-img" />
-          </div>
-          <div>
-            <h1>{panelName === 'Cocktail Manager' ? 'Cocktail' : panelName}</h1>
-            <span className="brand-sub">Manager · 26Q3</span>
-          </div>
+          <Wordmark
+            title={panelName === 'Cocktail Manager' ? 'Cocktail' : panelName}
+          />
         </div>
         <span className="channel-chip">
           {envInfo?.release || envInfo?.version || 'v0.1'}
         </span>
         <span
-          className={`plane-live${health === 'offline' ? ' offline' : ''}`}
-          title={health}
+          className={`plane-live${health === 'offline' ? ' offline' : liveDown ? ' replaying' : ''}`}
+          title={liveDown ? '实时通道已断开，正在自动重连' : health}
         >
           <span className="dot" aria-hidden />
-          {health === 'offline' ? '控制面离线' : '控制面在线'}
+          {health === 'offline'
+            ? '控制面离线'
+            : liveDown
+              ? '实时重连中'
+              : '控制面在线'}
         </span>
         <span className="plane-meta">
           {envInfo?.version ? `v${envInfo.version.replace(/^v/, '')}` : 'v0.1'}
@@ -945,6 +979,17 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {liveDown && (
+        <div className="live-down-banner" role="status" aria-live="polite">
+          <span>
+            <i className="fa fa-plug" />{' '}
+            {eventsLiveDown
+              ? '实时连接已断开，正在重连…（状态与指标可能暂时停止更新）'
+              : '日志实时连接已断开，正在重连…'}
+          </span>
+        </div>
+      )}
 
       <div className="app-body">
         <InstanceRail
@@ -1264,12 +1309,27 @@ export default function App() {
                       `重启 ${inst?.spec.name ?? id}…`,
                     )
                   }}
-                  onBulk={(action) =>
+                  onBulk={(action) => {
+                    const names = instances
+                      .filter((i) => selectedIds.includes(i.id))
+                      .map((i) => i.spec.name)
+                    if (action === 'delete') {
+                      if (names.length === 0) return
+                      const preview = names.slice(0, 5).join('、')
+                      if (
+                        !confirmDanger({
+                          title: `批量删除 ${names.length} 个实例？`,
+                          detail: `${preview}${names.length > 5 ? ` 等 ${names.length} 个` : ''}\n将同时删除它们的工作目录、备份与定时任务，且无法恢复。`,
+                        })
+                      ) {
+                        return
+                      }
+                    }
                     run(async () => {
                       await api.fleetBulk(action, selectedIds)
                       if (action === 'delete') setSelectedIds([])
                     }, `批量${action}…`)
-                  }
+                  }}
                   onOpenSettings={() => goHome('settings')}
                 />
               ) : homeTab === 'events' ? (
@@ -1330,10 +1390,14 @@ export default function App() {
                 />
               ) : homeTab === 'leaderboard' ? (
                 <LeaderboardPage onBack={() => goHome('overview')} onError={setError} />
+              ) : homeTab === 'about' ? (
+                <AboutPage />
               ) : homeTab === 'community' ? (
                 <CommunityPage onBack={() => goHome('overview')} onError={setError} />
               ) : homeTab === 'tutorials' ? (
                 <TutorialsPage onBack={() => goHome('overview')} onError={setError} />
+              ) : homeTab === 'units' ? (
+                <UnitsPage onBack={() => goHome('overview')} onError={setError} />
               ) : homeTab === 'settings' ? (
                 <HomeSettings
                   health={health}
@@ -1366,7 +1430,7 @@ export default function App() {
                 </div>
               )}
               {notice && (
-                <div className="error-banner" role="status">
+                <div className="notice-banner" role="status">
                   <span>
                     <i className="fa fa-info-circle" /> {notice}
                   </span>
@@ -1477,12 +1541,23 @@ export default function App() {
                       type="button"
                       className="link-btn"
                       disabled={busy}
-                      onClick={() =>
+                      onClick={() => {
+                        const name = selected.spec.name
+                        if (
+                          !confirmDanger({
+                            title: `删除实例「${name}」？`,
+                            detail:
+                              '将同时移除工作目录、备份、计划任务与自动化规则，且无法恢复。',
+                            requireText: name,
+                          })
+                        ) {
+                          return
+                        }
                         run(async () => {
                           await api.deleteInstance(selected.id)
                           setSelectedId(null)
                         })
-                      }
+                      }}
                     >
                       删除实例
                     </button>
@@ -1848,12 +1923,12 @@ export default function App() {
                                   </button>
                                   {(
                                     [
-                                      ['kick', '踢出'],
-                                      ['op', 'op'],
-                                      ['deop', '撤 op'],
-                                      ['ban', '封禁'],
+                                      ['kick', '踢出', '会把该玩家踢出当前会话，可重新加入。'],
+                                      ['op', 'op', '该玩家将获得服务器管理员权限。'],
+                                      ['deop', '撤 op', '将撤销该玩家的管理员权限。'],
+                                      ['ban', '封禁', '会按服务端配置封禁该玩家，需手动解封。'],
                                     ] as const
-                                  ).map(([a, label]) => (
+                                  ).map(([a, label, hint]) => (
                                     <button
                                       key={a}
                                       type="button"
@@ -1861,15 +1936,30 @@ export default function App() {
                                       disabled={
                                         busy || selected.status !== 'running'
                                       }
-                                      onClick={() =>
-                                        run(() =>
-                                          api.playerAction(
+                                      onClick={() => {
+                                        const playerName = p.name
+                                        if (
+                                          !confirmDanger({
+                                            title: `对玩家「${playerName}」执行「${label}」？`,
+                                            detail: hint,
+                                          })
+                                        ) {
+                                          return
+                                        }
+                                        run(async () => {
+                                          await api.playerAction(
                                             selected.id,
-                                            p.name,
+                                            playerName,
                                             a,
-                                          ),
-                                        )
-                                      }
+                                          )
+                                          setPlayers(
+                                            await api.listPlayers(selected.id),
+                                          )
+                                          setNotice(
+                                            `已对 ${playerName} 执行：${label}`,
+                                          )
+                                        }, `${label} ${playerName}…`)
+                                      }}
                                     >
                                       {label}
                                     </button>
@@ -2058,12 +2148,22 @@ export default function App() {
                               type="button"
                               className="btn btn-danger"
                               disabled={busy || selected.status === 'running'}
-                              onClick={() =>
+                              onClick={() => {
+                                if (
+                                  !confirmDanger({
+                                    title: `重置世界「${w.name}」？`,
+                                    detail:
+                                      '将删除该世界目录下的全部存档（地图、玩家数据、区域文件），且不会自动备份。若需要保留，请先创建备份。',
+                                    requireText: w.name,
+                                  })
+                                ) {
+                                  return
+                                }
                                 run(async () => {
                                   await api.resetWorld(selected.id, w.name)
                                   setWorlds(await api.listWorlds(selected.id))
                                 })
-                              }
+                              }}
                             >
                               重置
                             </button>
@@ -2291,12 +2391,20 @@ export default function App() {
                               type="button"
                               className="btn btn-danger"
                               disabled={busy}
-                              onClick={() =>
+                              onClick={() => {
+                                if (
+                                  !confirmDanger({
+                                    title: `删除计划任务 ${s.kind} / ${s.every_secs}s？`,
+                                    detail: '删除后不会再按该周期执行，可重新创建。',
+                                  })
+                                ) {
+                                  return
+                                }
                                 run(async () => {
                                   await api.deleteSchedule(s.id)
                                   setSchedules(await api.listSchedules())
                                 })
-                              }
+                              }}
                             >
                               删除
                             </button>
@@ -2592,14 +2700,22 @@ export default function App() {
                               type="button"
                               className="btn btn-danger"
                               disabled={busy}
-                              onClick={() =>
+                              onClick={() => {
+                                if (
+                                  !confirmDanger({
+                                    title: `删除备份 ${b.id}？`,
+                                    detail: '备份文件会被永久删除，无法恢复。',
+                                  })
+                                ) {
+                                  return
+                                }
                                 run(async () => {
                                   await api.deleteBackup(selected.id, b.id)
                                   setBackups(
                                     await api.listBackups(selected.id),
                                   )
                                 })
-                              }
+                              }}
                             >
                               删除
                             </button>

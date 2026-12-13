@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, type Automation, type Instance } from './api'
+import { confirmDanger } from './confirm'
 
 type Props = {
   instance: Instance
@@ -181,6 +182,14 @@ export default function AutomationsPage({
                       className="link-btn danger"
                       disabled={busy}
                       onClick={() => {
+                        if (
+                          !confirmDanger({
+                            title: `删除自动化规则「${r.name}」？`,
+                            detail: '删除后该条件将不再触发任何动作，可重新创建。',
+                          })
+                        ) {
+                          return
+                        }
                         onBusy(true)
                         api
                           .deleteAutomation(r.id)

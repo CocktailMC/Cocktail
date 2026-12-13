@@ -161,6 +161,7 @@ export default function HomePage(props: Props) {
               type="button"
               className="btn btn-danger"
               disabled={!selectedIds.length || busy}
+              title="删除选中实例（会要求二次确认，不可恢复）"
               onClick={() => onBulk('delete')}
             >
               批量删除

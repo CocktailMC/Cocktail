@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction C 抽象液态符号 · 亮底版</title>
+  <desc>俯视杯口：杯沿环 r372 / 描边 48（完整圆环）＋ 奶油液面圆盘 r304 ＋ 青柠楔 r112（切面与杯沿相切，压在环上）。亮底 token：环 #0F4C81 / 液面 #F0E4C0 / 青柠 #6CC054。</desc>
+  <circle cx="512" cy="512" r="372" fill="none" stroke="#0F4C81" stroke-width="48"/>
+  <circle cx="512" cy="512" r="304" fill="#F0E4C0"/>
+  <path d="M869 358.7A112 112 0 0 0 725 187.1Z" fill="#6CC054"/>
+  <path d="M840.7 325A68 68 0 0 0 753.3 220.8Z" fill="#FCF0D8"/>
+  <path d="M797 272.9L814.1 209.2M797 272.9L862.7 267.2" stroke="#6CC054" stroke-width="10" stroke-linecap="round"/>
+</svg>

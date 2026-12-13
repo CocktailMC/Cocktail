@@ -109,6 +109,15 @@ mod tests {
     use super::*;
     use std::fs;
 
+    /// `get_master_key` 用进程级 cwd 解析 `data/master.key`；测试并行执行时
+    /// 两个用例会互相切换 cwd 造成 flake（CI 曾出现）。这里串行化所有改 cwd
+    /// 的用例。
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn cwd_guard() -> std::sync::MutexGuard<'static, ()> {
+        CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn hex_roundtrip() {
         let bytes = b"\x00\x01\x02\x03\xff\xfe\xfd\xfc";
@@ -119,6 +128,7 @@ mod tests {
 
     #[test]
     fn get_master_key_creates_and_reads() {
+        let _guard = cwd_guard();
         let tmp = tempfile::tempdir().unwrap();
         // 临时切换 cwd（get_master_key 用相对路径 data/master.key）
         let prev = std::env::current_dir().unwrap();
@@ -139,6 +149,7 @@ mod tests {
 
     #[test]
     fn malformed_key_returns_error_not_overwrite() {
+        let _guard = cwd_guard();
         let tmp = tempfile::tempdir().unwrap();
         let prev = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();

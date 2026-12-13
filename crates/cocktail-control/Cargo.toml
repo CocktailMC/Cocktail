@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Cocktail Manager control plane — Minecraft server orchestration"
+# 本包有两个 bin（cocktail-control / cocktail-agent），裸 `cargo run -p cocktail-control` 时默认跑控制面。
+default-run = "cocktail-control"
 
 [[bin]]
 name = "cocktail-control"

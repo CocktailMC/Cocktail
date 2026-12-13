@@ -47,11 +47,15 @@ pub struct AppState {
     /// P3a：通用 Unit 的活句柄（driver 管理）。
     pub unit_runtime: RwLock<HashMap<String, Arc<crate::instance::ProcessHandle>>>,
     pub plugin_host: String,
+    /// 插件机器 Token（来自 `COCKTAIL_PLUGIN_TOKEN` 或 `data/.plugin-token`）。
+    /// 它只对应受限的 `plugin` 角色（见 auth::permissions / lib.rs 路径白名单），
+    /// 不再等价于超管。`COCKTAIL_API_TOKEN` 才是 owner 级机器 Token。
     pub plugin_token: String,
 
     pub plugins: std::sync::Mutex<crate::plugin_bridge::PluginRegistry>,
 
     pub plane: OnceLock<Router>,
+    /// owner 级机器 Token（`COCKTAIL_API_TOKEN`），语义仍为超管。
     pub env_api_token: Option<String>,
     pub env_webhook_url: Option<String>,
     pub bind: String,
@@ -173,7 +177,7 @@ impl AppState {
             .is_some_and(|expected| crate::crypto::ct_eq(expected.as_bytes(), token.as_bytes()));
         let plugin_match = !self.plugin_token.is_empty()
             && crate::crypto::ct_eq(self.plugin_token.as_bytes(), token.as_bytes());
-        if env_match || plugin_match {
+        if env_match {
             let Ok(conn) = self.db.try_conn() else {
                 return None;
             };
@@ -181,6 +185,10 @@ impl AppState {
                 .ok()
                 .flatten()
                 .map(|a| (a.role, String::new()));
+        }
+        // 插件 Token 是受限角色，不是 owner。
+        if plugin_match {
+            return Some(("plugin".to_string(), String::new()));
         }
         let Ok(conn) = self.db.try_conn() else {
             return None;
@@ -302,6 +310,17 @@ impl AppState {
 /// pool, no env lookups, no plugin host, no persisted `state.json`.
 #[cfg(test)]
 pub(crate) async fn test_state(db_path: &std::path::Path) -> SharedState {
+    test_state_with_tokens(db_path, None, "").await
+}
+
+/// Same as [`test_state`], but lets tests install machine tokens so the real
+/// auth middleware (owner vs restricted plugin token) can be exercised.
+#[cfg(test)]
+pub(crate) async fn test_state_with_tokens(
+    db_path: &std::path::Path,
+    env_api_token: Option<&str>,
+    plugin_token: &str,
+) -> SharedState {
     let (events, _) = broadcast::channel(2048);
     let db = crate::db::pool_at(db_path).expect("test db pool");
     {
@@ -322,10 +341,10 @@ pub(crate) async fn test_state(db_path: &std::path::Path) -> SharedState {
         node_live: RwLock::new(HashMap::new()),
         unit_runtime: RwLock::new(HashMap::new()),
         plugin_host: String::new(),
-        plugin_token: String::new(),
+        plugin_token: plugin_token.to_string(),
         plugins: std::sync::Mutex::new(crate::plugin_bridge::PluginRegistry::default()),
         plane: OnceLock::new(),
-        env_api_token: None,
+        env_api_token: env_api_token.map(str::to_string),
         env_webhook_url: None,
         bind: "127.0.0.1:0".into(),
         login_limiter: std::sync::Arc::new(crate::hardening::RateLimiter::new(

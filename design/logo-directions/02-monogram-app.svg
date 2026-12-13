@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <title>Cocktail Manager · Direction B 字母标 C·点 · 亮底版</title>
+  <desc>app-icon 字标：232 圆角方形 tile；字母 C 为 132 笔画、外径 320 的开口环，开口 90°（与马天尼杯 90° 夹角一致）；青柠点落在环中线上补足开口。tile #FCF0D8 / C #0F4C81 / 点 #6CC054。</desc>
+  <rect width="1024" height="1024" rx="232" fill="#FCF0D8"/>
+  <path d="M691.6 691.6A254 254 0 1 1 691.6 332.4" fill="none" stroke="#0F4C81" stroke-width="132" stroke-linecap="butt"/>
+  <circle cx="766" cy="512" r="78" fill="#6CC054"/>
+</svg>

@@ -75,6 +75,57 @@ fn panel_name_of(conn: &rusqlite::Connection) -> String {
         .unwrap_or_else(|_| "Cocktail Manager".into())
 }
 
+/// 会话 Cookie 的有效期（秒），与 `SESSION_TTL_HOURS` 保持一致。
+fn session_cookie_max_age() -> i64 {
+    crate::auth::SESSION_TTL_HOURS * 3600
+}
+
+/// 仅当部署在 HTTPS（或显式设置了 `COCKTAIL_COOKIE_SECURE=1`）时追加
+/// `Secure`，避免本机 HTTP 面板因 Secure Cookie 无法回传而登录失效。
+fn cookie_secure() -> bool {
+    std::env::var("COCKTAIL_COOKIE_SECURE")
+        .ok()
+        .is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+}
+
+/// `Set-Cookie` 值：HttpOnly + SameSite=Strict，JS 无法读取，SSRF/XSS 无法
+/// 直接窃取会话（评审 D-01）。
+fn session_cookie(token: &str) -> String {
+    let mut cookie = format!(
+        "cocktail_token={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}",
+        session_cookie_max_age()
+    );
+    if cookie_secure() {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+fn clear_session_cookie() -> String {
+    let mut cookie = "cocktail_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0".to_string();
+    if cookie_secure() {
+        cookie.push_str("; Secure");
+    }
+    cookie
+}
+
+fn append_set_cookie(mut res: Response, cookie: &str) -> Response {
+    if let Ok(value) = axum::http::HeaderValue::from_str(cookie) {
+        res.headers_mut()
+            .append(axum::http::header::SET_COOKIE, value);
+    }
+    res
+}
+
+fn with_session_cookie(res: Response, token: &str) -> Response {
+    append_set_cookie(res, &session_cookie(token))
+}
+
 pub async fn setup(
     State(state): State<SharedState>,
     Json(body): Json<SetupRequest>,
@@ -133,7 +184,8 @@ pub async fn setup(
         serde_json::json!({ "username": admin.username }),
         "setup",
     );
-    Json(session_payload(token, csrf, expires_at, &admin, panel_name)).into_response()
+    let payload = session_payload(token.clone(), csrf, expires_at, &admin, panel_name);
+    with_session_cookie(Json(payload).into_response(), &token)
 }
 
 pub async fn login(
@@ -259,17 +311,40 @@ pub async fn login(
         serde_json::json!({ "username": admin.username, "role": admin.role }),
         &admin.username,
     );
-    Json(session_payload(token, csrf, expires_at, &admin, panel_name)).into_response()
+    let payload = session_payload(token.clone(), csrf, expires_at, &admin, panel_name);
+    with_session_cookie(Json(payload).into_response(), &token)
 }
 
-pub async fn logout(State(state): State<SharedState>, headers: HeaderMap) -> impl IntoResponse {
-    if let Some(token) = bearer_from_headers(&headers) {
-        let Ok(conn) = db_conn(&state) else {
-            return StatusCode::SERVICE_UNAVAILABLE;
-        };
-        let _ = crate::db::delete_session(&conn, &token);
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| {
+            raw.split(';').find_map(|pair| {
+                let pair = pair.trim();
+                pair.strip_prefix("cocktail_token=")
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+            })
+        })
+}
+
+/// 认证中间件为 Cookie 会话注入了等价的 Bearer 头；这里也直接兼容 Cookie，
+/// 保证绕过中间件的测试/嵌入式调用同样可以登出。
+fn logout_token(headers: &HeaderMap) -> Option<String> {
+    bearer_from_headers(headers).or_else(|| cookie_token(headers))
+}
+
+pub async fn logout(State(state): State<SharedState>, headers: HeaderMap) -> Response {
+    if let Some(token) = logout_token(&headers) {
+        if let Ok(conn) = db_conn(&state) {
+            let _ = crate::db::delete_session(&conn, &token);
+        }
     }
-    StatusCode::NO_CONTENT
+    append_set_cookie(
+        StatusCode::NO_CONTENT.into_response(),
+        &clear_session_cookie(),
+    )
 }
 
 pub async fn me(State(state): State<SharedState>, headers: HeaderMap) -> Response {
@@ -339,7 +414,8 @@ pub async fn change_password(
             serde_json::json!({ "username": admin.username }),
             &admin.username,
         );
-        return Json(session_payload(token, csrf, expires_at, &admin, panel_name)).into_response();
+        let payload = session_payload(token.clone(), csrf, expires_at, &admin, panel_name);
+        return with_session_cookie(Json(payload).into_response(), &token);
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -479,9 +555,18 @@ pub async fn totp_status(
     Ok(Json(serde_json::json!({ "enabled": enabled })))
 }
 
+#[derive(Deserialize)]
+pub struct TotpDisableBody {
+    pub password: String,
+    pub code: u32,
+}
+
+/// 关闭 2FA 必须二次验证：当前密码 + 当前 TOTP 码（评审 D-02）。
+/// 仅持有已登录会话不能解除账号最后一道锁，防止会话被劫持后静默关 2FA。
 pub async fn totp_disable(
     State(state): State<SharedState>,
     headers: HeaderMap,
+    Json(body): Json<TotpDisableBody>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
     let token = bearer_from_headers(&headers).ok_or_else(|| {
         (
@@ -509,12 +594,48 @@ pub async fn totp_disable(
             }),
         )
     })?;
+    if !crate::auth::verify_password(&body.password, &admin.password_hash) {
+        util::audit(
+            "auth.2fa_disable_denied",
+            None,
+            serde_json::json!({ "username": admin.username, "reason": "password" }),
+            &admin.username,
+        );
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorBody {
+                error: "当前密码不正确".into(),
+            }),
+        ));
+    }
+    let enabled =
+        crate::db::admin_2fa_enabled(&conn, admin.id).map_err(|e| bad_request(e.to_string()))?;
+    let secret = crate::db::admin_totp_secret(&conn, admin.id)
+        .map_err(|e| bad_request(e.to_string()))?
+        .unwrap_or_default();
+    if !enabled || secret.is_empty() {
+        return Err(bad_request("2FA 未启用"));
+    }
+    if !crate::totp::verify_code(&secret, body.code) {
+        util::audit(
+            "auth.2fa_disable_denied",
+            None,
+            serde_json::json!({ "username": admin.username, "reason": "totp" }),
+            &admin.username,
+        );
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorBody {
+                error: "2FA 验证码不正确".into(),
+            }),
+        ));
+    }
     crate::db::set_admin_totp(&conn, admin.id, None).map_err(|e| bad_request(e.to_string()))?;
     util::audit(
         "auth.2fa_disable",
         None,
         serde_json::json!({ "username": admin.username }),
-        "api",
+        &admin.username,
     );
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -523,12 +644,69 @@ pub async fn totp_disable(
 mod tests {
     use super::super::testutil::request;
     use crate::state::test_state;
-    use axum::http::StatusCode;
+    use axum::body::Body;
+    use axum::http::{HeaderMap, Request, StatusCode};
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
 
     async fn setup_state() -> (tempfile::TempDir, crate::state::SharedState) {
         let tmp = tempfile::tempdir().unwrap();
         let state = test_state(&tmp.path().join("t.db")).await;
         (tmp, state)
+    }
+
+    /// 现有 `testutil::request` 只返回 `(status, json)`；Cookie 断言需要响应头，
+    /// 这里在 auth handler 内部构造同源请求并额外返回 headers。
+    async fn request_with_headers(
+        state: &crate::state::SharedState,
+        method: &str,
+        uri: &str,
+        headers: &[(&str, String)],
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, HeaderMap, serde_json::Value) {
+        let mut builder = Request::builder().method(method).uri(uri);
+        for (name, value) in headers {
+            builder = builder.header(*name, value.as_str());
+        }
+        builder = builder.extension(axum::extract::ConnectInfo(std::net::SocketAddr::from((
+            [127, 0, 0, 1],
+            0,
+        ))));
+        let req = match body {
+            Some(v) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&v).unwrap()))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let resp = crate::api::router()
+            .with_state(state.clone())
+            .oneshot(req)
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let json = if bytes.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
+        };
+        (status, headers, json)
+    }
+
+    fn session_cookie_from(headers: &HeaderMap) -> Option<String> {
+        headers
+            .get_all(axum::http::header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .find(|v| v.starts_with("cocktail_token="))
+            .map(str::to_string)
+    }
+
+    /// Bearer 头简写，供 `request_with_headers` 调用。
+    fn bearer(token: &str) -> [(&'static str, String); 1] {
+        [("Authorization", format!("Bearer {token}"))]
     }
 
     #[tokio::test]
@@ -562,6 +740,180 @@ mod tests {
         assert_eq!(s, StatusCode::NO_CONTENT);
         let (s, _) = request(&state, "GET", "/api/v1/auth/me", Some(&token), None).await;
         assert_eq!(s, StatusCode::UNAUTHORIZED);
+    }
+
+    /// D-01：登录成功必须下发 HttpOnly + SameSite=Strict 的会话 Cookie，
+    /// 同时保留 JSON token 以兼容脚本/机器调用。
+    #[tokio::test]
+    async fn login_sets_httponly_samesite_cookie_and_logout_clears_it() {
+        let (tmp, state) = setup_state().await;
+        let _ = &tmp;
+        let (s, _, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/setup",
+            &[],
+            Some(serde_json::json!({
+                "username": "rootadmin",
+                "password": "S3cretPass!123",
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        let (s, headers, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/login",
+            &[],
+            Some(serde_json::json!({
+                "username": "rootadmin",
+                "password": "S3cretPass!123",
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let token = v["token"].as_str().expect("json token kept").to_string();
+        let cookie = session_cookie_from(&headers).expect("Set-Cookie cocktail_token");
+        assert!(
+            cookie.contains("HttpOnly"),
+            "cookie must be HttpOnly: {cookie}"
+        );
+        assert!(
+            cookie.contains("SameSite=Strict"),
+            "cookie must be SameSite=Strict: {cookie}"
+        );
+        assert!(
+            cookie.contains("Max-Age=1036800"),
+            "cookie max-age should match session ttl: {cookie}"
+        );
+
+        let (s, headers, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/logout",
+            &[("Authorization", format!("Bearer {token}"))],
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let cleared = session_cookie_from(&headers).expect("logout must clear cookie");
+        assert!(
+            cleared.contains("Max-Age=0"),
+            "cookie must be cleared: {cleared}"
+        );
+    }
+
+    /// D-02：关闭 2FA 需要当前密码 + TOTP，缺少任一项都必须被拒绝。
+    #[tokio::test]
+    async fn totp_disable_requires_password_and_totp() {
+        let (tmp, state) = setup_state().await;
+        let _ = &tmp;
+        let (s, _, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/setup",
+            &[],
+            Some(serde_json::json!({
+                "username": "rootadmin",
+                "password": "S3cretPass!123",
+            })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let token = v["token"].as_str().unwrap().to_string();
+
+        // 缺密码：请求体反序列化失败（4xx），绝不允许关闭。
+        let (s, _, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/disable",
+            &bearer(&token),
+            Some(serde_json::json!({ "code": 123456 })),
+        )
+        .await;
+        assert!(
+            s.is_client_error(),
+            "missing password must be rejected, got {s}"
+        );
+
+        // 密码错误（此时 2FA 未启用）：先败在密码校验。
+        let (s, _, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/disable",
+            &bearer(&token),
+            Some(serde_json::json!({ "password": "WrongPass!123", "code": 123456 })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+        // 启用 2FA，拿到真实 TOTP
+        let (s, _, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/setup",
+            &bearer(&token),
+            None,
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let secret = v["secret"].as_str().expect("secret").to_string();
+        let code = crate::totp::totp_code(&secret, 30).expect("totp code");
+        let (s, _, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/verify",
+            &bearer(&token),
+            Some(serde_json::json!({ "code": code })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "2fa verify failed: {v}");
+
+        // 正确 TOTP + 错误密码：拒绝
+        let (s, _, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/disable",
+            &bearer(&token),
+            Some(serde_json::json!({ "password": "WrongPass!123", "code": code })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+        // 正确密码 + 错误 TOTP：拒绝
+        let wrong_code = (code + 1) % 1_000_000;
+        let (s, _, _) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/disable",
+            &bearer(&token),
+            Some(serde_json::json!({ "password": "S3cretPass!123", "code": wrong_code })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+        // 失败尝试不得关闭 2FA
+        let (s, v) = request(&state, "GET", "/api/v1/auth/2fa/status", Some(&token), None).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            v["enabled"], true,
+            "2FA must stay enabled after failed attempts"
+        );
+
+        // 双因子都正确才允许关闭
+        let (s, v) = request(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/disable",
+            Some(&token),
+            Some(serde_json::json!({ "password": "S3cretPass!123", "code": code })),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(v["ok"], true);
+        let (_, v) = request(&state, "GET", "/api/v1/auth/2fa/status", Some(&token), None).await;
+        assert_eq!(v["enabled"], false);
     }
 
     #[tokio::test]

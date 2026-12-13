@@ -14,7 +14,7 @@ use super::model::{
     BackupInfo, BulkActionRequest, BulkActionResult, BulkFailure, CloneInstanceRequest,
     CommandRequest, CreateInstanceRequest, CreateScheduleRequest, EulaRequest, FileContent,
     FileEntry, FleetSummary, GroupCount, Instance, InstanceEvent, InstanceSpec, InstanceStatus,
-    InstanceView, PlayerInfo, PluginInfo, PreflightReport, PropertyEntry, RestorePreview,
+    InstanceView, LogLine, PlayerInfo, PluginInfo, PreflightReport, PropertyEntry, RestorePreview,
     RuntimeCount, RuntimeKind, Schedule, ScheduleKind, UpdateInstanceRequest, VersionCompare,
     is_local_node,
 };
@@ -282,47 +282,74 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
         .get_mut(id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
 
-    instance.spec.desired_running = true;
-
+    // A-05：远端节点必须先 send_down 成功，才提交内存状态与 desired；
+    // 发送失败直接返回错误且不改状态（避免"控制面显示 Starting、节点没收到"的假状态）。
     if matches!(
         instance.status,
         InstanceStatus::Running | InstanceStatus::Starting
     ) {
+        if !is_local_node(&node_id) {
+            let mut spec = instance.spec.clone();
+            spec.desired_running = true;
+            let next_gen = instance.generation.saturating_add(1);
+            let snap = ApplyInstance {
+                id: instance.id.clone(),
+                spec,
+                generation: next_gen,
+            };
+            let instance_id = instance.id.clone();
+            drop(guard);
+            if let Err(e) = cluster::send_down(
+                state,
+                &node_id,
+                AgentDown::Apply {
+                    instance: snap,
+                    seq: 0,
+                },
+            )
+            .await
+            {
+                util::audit(
+                    "instance.start_failed",
+                    Some(&instance_id),
+                    json!({ "node": node_id, "error": format!("{e:#}"), "phase": "send_down" }),
+                    "api",
+                );
+                return Err(e);
+            }
+            let mut g = state.instances.write().await;
+            if let Some(inst) = g.get_mut(&instance_id) {
+                inst.spec.desired_running = true;
+                inst.generation = next_gen;
+                inst.updated_at = Utc::now();
+            }
+            let view = g
+                .get(&instance_id)
+                .map(|i| i.public_view())
+                .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+            drop(g);
+            let _ = state.persist().await;
+            return Ok(view);
+        }
+        instance.spec.desired_running = true;
         let view = instance.public_view();
         drop(guard);
         let _ = state.persist().await;
-        if !is_local_node(&node_id) {
-            let snap = {
-                let g = state.instances.read().await;
-                g.get(id).map(ApplyInstance::from)
-            };
-            if let Some(snap) = snap {
-                cluster::send_down(
-                    state,
-                    &node_id,
-                    AgentDown::Apply {
-                        instance: snap,
-                        seq: 0,
-                    },
-                )
-                .await?;
-            }
-        }
         return Ok(view);
     }
 
-    instance.generation = instance.generation.saturating_add(1);
-
-    instance.status = InstanceStatus::Starting;
-    instance.updated_at = Utc::now();
-    let instance_id = instance.id.clone();
-
     if !is_local_node(&node_id) {
-        let snap = ApplyInstance::from(&*instance);
-        let view = instance.public_view();
+        let mut spec = instance.spec.clone();
+        spec.desired_running = true;
+        let next_gen = instance.generation.saturating_add(1);
+        let snap = ApplyInstance {
+            id: instance.id.clone(),
+            spec,
+            generation: next_gen,
+        };
+        let instance_id = instance.id.clone();
         drop(guard);
-        let _ = state.persist().await;
-        cluster::send_down(
+        if let Err(e) = cluster::send_down(
             state,
             &node_id,
             AgentDown::Apply {
@@ -330,7 +357,29 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
                 seq: 0,
             },
         )
-        .await?;
+        .await
+        {
+            util::audit(
+                "instance.start_failed",
+                Some(&instance_id),
+                json!({ "node": node_id, "error": format!("{e:#}"), "phase": "send_down" }),
+                "api",
+            );
+            return Err(e);
+        }
+        let mut g = state.instances.write().await;
+        if let Some(inst) = g.get_mut(&instance_id) {
+            inst.spec.desired_running = true;
+            inst.generation = next_gen;
+            inst.status = InstanceStatus::Starting;
+            inst.updated_at = Utc::now();
+        }
+        let view = g
+            .get(&instance_id)
+            .map(|i| i.public_view())
+            .ok_or_else(|| anyhow::anyhow!("instance not found after remote start commit"))?;
+        drop(g);
+        let _ = state.persist().await;
         util::audit(
             "instance.start",
             Some(&instance_id),
@@ -339,6 +388,8 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
         );
         return Ok(view);
     }
+
+    let instance_id = instance.id.clone();
 
     let workdir = instance.spec.workdir.clone();
     let mut command = instance.spec.command.clone();
@@ -405,6 +456,12 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
     };
     files::ensure_seed_files(&workdir, seed_port, eula).await?;
 
+    // 启动前准备全部成功后才进入 Starting，避免准备阶段失败残留 Starting。
+    instance.spec.desired_running = true;
+    instance.generation = instance.generation.saturating_add(1);
+    instance.status = InstanceStatus::Starting;
+    instance.updated_at = Utc::now();
+
     state.publish(InstanceEvent::StatusChanged {
         instance_id: instance_id.clone(),
         status: InstanceStatus::Starting,
@@ -448,7 +505,7 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
         .get_mut(&instance_id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
 
-    let handle = match runtime {
+    let spawned = match runtime {
         RuntimeKind::Docker | RuntimeKind::Podman => {
             super::container::spawn_docker_instance(
                 instance_id.clone(),
@@ -461,7 +518,7 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
                 &docker_image,
                 events,
             )
-            .await?
+            .await
         }
         RuntimeKind::Process => {
             process::spawn_instance(
@@ -473,7 +530,38 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
                 port,
                 events,
             )
-            .await?
+            .await
+        }
+    };
+    // A-07：运行时 spawn 失败必须回滚，不能残留 Starting。
+    let handle = match spawned {
+        Ok(handle) => handle,
+        Err(e) => {
+            instance.status = InstanceStatus::Crashed;
+            instance.spec.desired_running = false;
+            instance.generation = instance.generation.saturating_add(1);
+            instance.process = None;
+            instance.updated_at = Utc::now();
+            let at = instance.updated_at;
+            drop(guard);
+            // 直接落状态而不是 publish StatusChanged：后者会触发 auto_restart，
+            // 在启动阶段失败时可能形成"启动失败→自动重启"的快速循环。
+            state.publish(InstanceEvent::Log {
+                instance_id: instance_id.clone(),
+                line: LogLine {
+                    ts: at,
+                    stream: "system".into(),
+                    line: format!("启动失败，已回滚为 Crashed：{e:#}"),
+                },
+            });
+            let _ = state.persist().await;
+            util::audit(
+                "instance.start_failed",
+                Some(&instance_id),
+                json!({ "error": format!("{e:#}") }),
+                "api",
+            );
+            return Err(e);
         }
     };
     instance.process = Some(handle);
@@ -651,18 +739,13 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
         .get_mut(id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
 
-    instance.spec.desired_running = false;
-    instance.generation = instance.generation.saturating_add(1);
     let node_id = instance.spec.node_id.clone();
 
+    // A-05：远端节点先 send_down 成功再改内存状态；发送失败保持原状态（Running）。
     if !is_local_node(&node_id) {
-        instance.status = InstanceStatus::Stopping;
-        instance.updated_at = Utc::now();
-        let snap_id = instance.id.clone();
-        let view = instance.public_view();
+        let snap_id = id.to_string();
         drop(guard);
-        let _ = state.persist().await;
-        cluster::send_down(
+        if let Err(e) = cluster::send_down(
             state,
             &node_id,
             AgentDown::Stop {
@@ -670,7 +753,29 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
                 seq: 0,
             },
         )
-        .await?;
+        .await
+        {
+            util::audit(
+                "instance.stop_failed",
+                Some(&snap_id),
+                json!({ "node": node_id, "error": format!("{e:#}") }),
+                "api",
+            );
+            return Err(e);
+        }
+        let mut g = state.instances.write().await;
+        if let Some(inst) = g.get_mut(&snap_id) {
+            inst.spec.desired_running = false;
+            inst.generation = inst.generation.saturating_add(1);
+            inst.status = InstanceStatus::Stopping;
+            inst.updated_at = Utc::now();
+        }
+        let view = g
+            .get(&snap_id)
+            .map(|i| i.public_view())
+            .ok_or_else(|| anyhow::anyhow!("instance not found after remote stop commit"))?;
+        drop(g);
+        let _ = state.persist().await;
         util::audit(
             "instance.stop",
             Some(&snap_id),
@@ -679,6 +784,9 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
         );
         return Ok(view);
     }
+
+    instance.spec.desired_running = false;
+    instance.generation = instance.generation.saturating_add(1);
 
     if matches!(
         instance.status,
@@ -845,6 +953,9 @@ pub async fn send_command(state: &AppState, id: &str, req: CommandRequest) -> an
 pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
     reattach_running(state).await;
 
+    // A-07：本机 Starting 超时回收，避免运行时启动失败后残留 Starting。
+    recover_stale_starting(state).await;
+
     // P2：以 units 表的 `service:*` 为 reconcile 的枚举源与期望状态源。
     // 实例只提供运行时观测；unit 缺失的实例回退到自身 desired_running，
     // 保证迁移期不会停止对账。
@@ -870,6 +981,9 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
             reconcile_one(state, &id, desired, status).await;
         }
     }
+
+    // A-05：远端节点离线时回收卡在 Starting/Stopping 的实例状态（只处理节点离线，避免误杀）。
+    recover_remote_offline(state).await;
 
     // P3a：通用 Unit（process Driver）的 reattach 与期望状态对齐。
     crate::unit_driver::reconcile(state).await;
@@ -911,6 +1025,181 @@ pub async fn recover_stale_statuses(state: &std::sync::Arc<AppState>) {
     };
     for id in ids {
         recover_stuck_stopping(state, &id).await;
+    }
+    // A-07 / A-05：把本机 Starting 超时与远端离线实例一并纳入回收范围。
+    recover_stale_starting(state).await;
+    recover_remote_offline(state).await;
+}
+
+/// A-07：本机 Starting 超过 180s 且运行时观测不到进程 → 回滚，禁止残留 Starting。
+async fn recover_stale_starting(state: &AppState) {
+    const STARTING_TIMEOUT_SECS: i64 = 180;
+    let now = Utc::now();
+    let snapshot: Vec<(String, Option<u32>, Option<String>, bool)> = {
+        let guard = state.instances.read().await;
+        guard
+            .values()
+            .filter(|i| is_local_node(&i.spec.node_id))
+            .filter(|i| i.status == InstanceStatus::Starting)
+            .filter(|i| (now - i.updated_at).num_seconds() >= STARTING_TIMEOUT_SECS)
+            .map(|i| {
+                (
+                    i.id.clone(),
+                    i.process.as_ref().map(|h| h.child_id).or(i.last_pid),
+                    i.docker_container.clone(),
+                    i.spec.desired_running,
+                )
+            })
+            .collect()
+    };
+    for (id, pid, container, desired) in snapshot {
+        match runtime_is_alive(pid, container.as_deref()).await {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                tracing::warn!(%id, error = %e, "cannot observe runtime for stale Starting");
+                continue;
+            }
+        }
+        let mut guard = state.instances.write().await;
+        let Some(inst) = guard.get_mut(&id) else {
+            continue;
+        };
+        if inst.status != InstanceStatus::Starting {
+            continue;
+        }
+        let at = Utc::now();
+        let status = if desired {
+            InstanceStatus::Crashed
+        } else {
+            InstanceStatus::Stopped
+        };
+        tracing::warn!(instance_id = %id, ?status, "starting timed out; rolling back stale status");
+        inst.status = status;
+        inst.process = None;
+        inst.last_pid = None;
+        inst.last_start_time = None;
+        inst.docker_container = None;
+        inst.updated_at = at;
+        drop(guard);
+        state.publish(InstanceEvent::Log {
+            instance_id: id.clone(),
+            line: LogLine {
+                ts: at,
+                stream: "system".into(),
+                line: format!(
+                    "启动超时（{}s）且进程不存在，状态已回收为 {status:?}",
+                    STARTING_TIMEOUT_SECS
+                ),
+            },
+        });
+        state.publish(InstanceEvent::StatusChanged {
+            instance_id: id.clone(),
+            status,
+            at,
+        });
+        util::audit(
+            "instance.start_timeout",
+            Some(&id),
+            json!({ "status": format!("{status:?}") }),
+            "reconcile",
+        );
+        let _ = state.persist().await;
+    }
+}
+
+/// A-05：远端节点离线时，回收卡在 Starting/Stopping 超过 120s 的实例状态。
+async fn recover_remote_offline(state: &AppState) {
+    const REMOTE_TRANSIENT_TIMEOUT_SECS: i64 = 120;
+    let now = Utc::now();
+    let snapshot: Vec<(String, String, InstanceStatus, bool)> = {
+        let guard = state.instances.read().await;
+        guard
+            .values()
+            .filter(|i| !is_local_node(&i.spec.node_id))
+            .filter(|i| {
+                matches!(
+                    i.status,
+                    InstanceStatus::Starting | InstanceStatus::Stopping
+                )
+            })
+            .filter(|i| (now - i.updated_at).num_seconds() >= REMOTE_TRANSIENT_TIMEOUT_SECS)
+            .map(|i| {
+                (
+                    i.id.clone(),
+                    i.spec.node_id.clone(),
+                    i.status,
+                    i.spec.desired_running,
+                )
+            })
+            .collect()
+    };
+    if snapshot.is_empty() {
+        return;
+    }
+    let offline: std::collections::HashSet<String> = {
+        let agents = state.agents.lock().await;
+        snapshot
+            .iter()
+            .filter(|(_, node, _, _)| !agents.contains_key(node))
+            .map(|(_, node, _, _)| node.clone())
+            .collect()
+    };
+    if offline.is_empty() {
+        return;
+    }
+    for (id, node_id, from_status, desired) in snapshot {
+        if !offline.contains(&node_id) {
+            continue;
+        }
+        let mut guard = state.instances.write().await;
+        let Some(inst) = guard.get_mut(&id) else {
+            continue;
+        };
+        if inst.status != from_status || inst.spec.node_id != node_id {
+            continue;
+        }
+        let at = Utc::now();
+        let status = if desired {
+            InstanceStatus::Crashed
+        } else {
+            InstanceStatus::Stopped
+        };
+        tracing::warn!(
+            instance_id = %id,
+            %node_id,
+            "remote node offline with transient status; recovering state"
+        );
+        inst.status = status;
+        inst.process = None;
+        inst.last_pid = None;
+        inst.last_start_time = None;
+        inst.docker_container = None;
+        inst.updated_at = at;
+        drop(guard);
+        state.publish(InstanceEvent::Log {
+            instance_id: id.clone(),
+            line: LogLine {
+                ts: at,
+                stream: "system".into(),
+                line: format!(
+                    "节点 {node_id} 离线且状态 {from_status:?} 超过 {}s，已回收为 {status:?}",
+                    REMOTE_TRANSIENT_TIMEOUT_SECS
+                ),
+            },
+        });
+        state.publish(InstanceEvent::StatusChanged {
+            instance_id: id.clone(),
+            status,
+            at,
+        });
+        util::audit(
+            "instance.remote_offline_recover",
+            Some(&id),
+            json!({ "node": node_id, "from": format!("{from_status:?}"), "to": format!("{status:?}") }),
+            "reconcile",
+        );
+        let _ = state.persist().await;
     }
 }
 
@@ -1274,11 +1563,64 @@ pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> anyh
     ) {
         anyhow::bail!("stop the instance before restore");
     }
+    // A-03：状态之外再做一次运行时观测，确认确实没有存活进程，
+    // 避免状态滞后时用备份覆盖正在运行的世界。
+    let (pid, container) = {
+        let guard = state.instances.read().await;
+        let inst = guard
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+        (
+            inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid),
+            inst.docker_container.clone(),
+        )
+    };
+    match runtime_is_alive(pid, container.as_deref()).await {
+        Ok(true) => {
+            anyhow::bail!("实例仍有存活进程（运行时观测），请先停止实例再恢复备份");
+        }
+        Ok(false) => {}
+        Err(e) => {
+            tracing::warn!(%id, error = %e, "restore: cannot observe runtime; relying on control status");
+        }
+    }
+
+    // A-03：恢复前自动快照（不裁剪保留数），失败则取消恢复，避免不可逆覆盖。
+    // 工作目录不存在时没有可覆盖内容，跳过快照直接恢复。
+    let workdir_exists = std::path::Path::new(&view.spec.workdir).exists();
+    let pre_restore = if workdir_exists {
+        match files::create_backup(id, &view.spec.workdir).await {
+            Ok(bak) => {
+                state.publish(InstanceEvent::Log {
+                    instance_id: id.to_string(),
+                    line: LogLine {
+                        ts: Utc::now(),
+                        stream: "system".into(),
+                        line: format!("恢复前自动备份：{}", bak.id),
+                    },
+                });
+                Some(bak.id)
+            }
+            Err(e) => {
+                util::audit(
+                    "backup.restore_aborted",
+                    Some(id),
+                    json!({ "id": backup_id, "error": format!("{e:#}") }),
+                    "api",
+                );
+                return Err(anyhow::anyhow!("无法创建恢复前快照，已取消恢复：{e:#}"));
+            }
+        }
+    } else {
+        tracing::warn!(%id, "restore: workdir missing, skipping pre-restore snapshot");
+        None
+    };
+
     files::restore_backup(id, backup_id, &view.spec.workdir).await?;
     util::audit(
         "backup.restore",
         Some(id),
-        json!({ "id": backup_id }),
+        json!({ "id": backup_id, "pre_restore": pre_restore }),
         "api",
     );
     Ok(())
@@ -1300,20 +1642,31 @@ pub async fn set_properties(
 ) -> anyhow::Result<Vec<PropertyEntry>> {
     let workdir = workdir_of(state, id).await?;
     let path = PathBuf::from(&workdir).join("server.properties");
+    // A-06：修改 server-port 必须与实例端口账本走同一校验，否则会绕过端口唯一约束。
+    let new_port = entries
+        .iter()
+        .find(|e| e.key == "server-port")
+        .and_then(|e| e.value.trim().parse::<u16>().ok());
+    if let Some(p) = new_port {
+        let node_id = get_instance(state, id)
+            .await
+            .map(|v| v.spec.node_id)
+            .unwrap_or_else(|| "local".into());
+        ensure_port_free(state, p, &node_id, Some(id)).await?;
+    }
     let pairs: Vec<(String, String)> = entries
         .iter()
         .map(|e| (e.key.clone(), e.value.clone()))
         .collect();
     util::write_properties(&path, &pairs)?;
-    if let Some(port) = entries.iter().find(|e| e.key == "server-port") {
-        if let Ok(p) = port.value.parse::<u16>() {
-            let mut guard = state.instances.write().await;
-            if let Some(inst) = guard.get_mut(id) {
-                inst.spec.port = p;
-            }
-            drop(guard);
-            let _ = state.persist().await;
+    if let Some(p) = new_port {
+        let mut guard = state.instances.write().await;
+        if let Some(inst) = guard.get_mut(id) {
+            inst.spec.port = p;
+            inst.updated_at = Utc::now();
         }
+        drop(guard);
+        let _ = state.persist().await;
     }
     get_properties(state, id).await
 }
@@ -1740,6 +2093,31 @@ pub async fn probe_players(state: &AppState, id: &str) -> anyhow::Result<Vec<Pla
     list_players(state, id).await
 }
 
+/// A-11：玩家名（Minecraft 规则）统一校验，拒绝空白、控制字符与命令分隔符。
+pub fn validate_player_name(name: &str) -> anyhow::Result<()> {
+    let ok = (1..=16).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    if !ok {
+        anyhow::bail!("非法玩家名：只允许 1-16 位字母、数字或下划线");
+    }
+    Ok(())
+}
+
+/// 玩家操作理由会拼进控制台命令，去掉换行/控制字符并限制长度，避免命令注入。
+fn sanitize_player_reason(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let limited: String = trimmed.chars().take(200).collect();
+    if limited.is_empty() {
+        "Kicked by Cocktail Manager".into()
+    } else {
+        limited
+    }
+}
+
 pub async fn player_action(
     state: &AppState,
     id: &str,
@@ -1747,13 +2125,18 @@ pub async fn player_action(
     action: &str,
     reason: Option<String>,
 ) -> anyhow::Result<()> {
+    validate_player_name(name)?;
     let cmd = match action {
         "kick" => {
-            let r = reason.unwrap_or_else(|| "Kicked by Cocktail Manager".into());
+            let r = reason
+                .map(|r| sanitize_player_reason(&r))
+                .unwrap_or_else(|| "Kicked by Cocktail Manager".into());
             format!("kick {name} {r}")
         }
         "ban" => {
-            let r = reason.unwrap_or_else(|| "Banned by Cocktail Manager".into());
+            let r = reason
+                .map(|r| sanitize_player_reason(&r))
+                .unwrap_or_else(|| "Banned by Cocktail Manager".into());
             format!("ban {name} {r}")
         }
         "pardon" => format!("pardon {name}"),
@@ -1763,11 +2146,18 @@ pub async fn player_action(
         "unwhitelist" => format!("whitelist remove {name}"),
         other => anyhow::bail!("unknown action: {other}"),
     };
-    send_command(state, id, CommandRequest { command: cmd }).await?;
+    send_command(
+        state,
+        id,
+        CommandRequest {
+            command: cmd.clone(),
+        },
+    )
+    .await?;
     util::audit(
         "player.action",
         Some(id),
-        json!({ "player": name, "action": action }),
+        json!({ "player": name, "action": action, "command": cmd }),
         "api",
     );
     Ok(())
@@ -1843,6 +2233,49 @@ async fn ensure_port_free(
     node_id: &str,
     except_id: Option<&str>,
 ) -> anyhow::Result<()> {
+    // A-06：本地节点额外做一次真实 bind 探测，发现被非本产品进程占用的情况。
+    // - 实例自身正在运行：端口必然被自己占用，跳过探测；
+    // - 实例自身已停止但保留该端口（重启场景）：探测只告警不阻断，
+    //   避免 Windows 上 TIME_WAIT 造成重启误判；
+    // - 其他情况：探测失败视为端口冲突。
+    if is_local_node(node_id) && port > 0 {
+        let owned = if let Some(id) = except_id {
+            let guard = state.instances.read().await;
+            guard.get(id).is_some_and(|inst| inst.spec.port == port)
+        } else {
+            false
+        };
+        let own_running = if owned {
+            let guard = state.instances.read().await;
+            except_id.is_some_and(|id| {
+                guard.get(id).is_some_and(|inst| {
+                    matches!(
+                        inst.status,
+                        InstanceStatus::Running | InstanceStatus::Starting
+                    )
+                })
+            })
+        } else {
+            false
+        };
+        if !own_running {
+            let probe_port = port;
+            let in_use = tokio::task::spawn_blocking(move || port_in_use(probe_port))
+                .await
+                .unwrap_or(false);
+            if in_use {
+                if owned {
+                    tracing::warn!(
+                        port,
+                        "port still in use by this instance while (re)starting; allowing"
+                    );
+                } else {
+                    anyhow::bail!("port {port} is already in use on this host");
+                }
+            }
+        }
+    }
+
     let guard = state.instances.read().await;
     for inst in guard.values() {
         if Some(inst.id.as_str()) == except_id {
@@ -1864,9 +2297,7 @@ async fn ensure_port_free(
                 inst.spec.name
             );
         }
-        if inst.spec.port == port && except_id.is_some() {
-            continue;
-        }
+        // 端口账本：任何状态下同节点端口都必须唯一（更新时也不例外）。
         if inst.spec.port == port {
             anyhow::bail!(
                 "port {port} already assigned to instance '{}'",
@@ -1904,6 +2335,32 @@ async fn ensure_exclusive_workdir(
     Ok(())
 }
 
+#[derive(Debug, Default, Clone)]
+#[allow(dead_code)]
+struct ScheduleHealth {
+    consecutive_failures: u32,
+    last_status: Option<String>,
+    last_error: Option<String>,
+    last_run_at: Option<chrono::DateTime<Utc>>,
+}
+
+/// A-04：计划任务连续失败计数与最近一次结果。
+/// `Schedule` 本身在 shared 模型中（加字段需要跨 crate 改协议且影响 state.json），
+/// 这里用进程内表记录失败语义；`next_run_at` / `enabled` 的调整仍持久化到 state.json。
+static SCHEDULE_HEALTH: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, ScheduleHealth>>,
+> = std::sync::OnceLock::new();
+
+fn schedule_health() -> &'static std::sync::Mutex<std::collections::HashMap<String, ScheduleHealth>>
+{
+    SCHEDULE_HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 连续失败达到该次数后停止计划任务并发出面板事件。
+const MAX_SCHEDULE_FAILURES: u32 = 5;
+/// 单次失败后的短重试间隔（秒）。
+const SCHEDULE_RETRY_SECS: i64 = 60;
+
 #[allow(dead_code)]
 pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
     let now = Utc::now();
@@ -1916,48 +2373,138 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
             .collect()
     };
     for sched in due {
-        match sched.kind {
+        let outcome: anyhow::Result<()> = match sched.kind {
             ScheduleKind::Backup => {
-                let _ = crate::jobs::create_backup(
+                match crate::jobs::create_backup(
                     state,
                     &sched.instance_id,
                     &format!("schedule:{}", sched.id),
                     None,
                 )
-                .await;
-                let keep = get_instance(state, &sched.instance_id)
-                    .await
-                    .map(|v| v.spec.backup_keep.max(1))
-                    .unwrap_or(7);
-                let _ = files::prune_backups(&sched.instance_id, keep).await;
+                .await
+                {
+                    Ok(_) => {
+                        let keep = get_instance(state, &sched.instance_id)
+                            .await
+                            .map(|v| v.spec.backup_keep.max(1))
+                            .unwrap_or(7);
+                        if let Err(e) = files::prune_backups(&sched.instance_id, keep).await {
+                            tracing::warn!(schedule_id = %sched.id, error = %e, "schedule backup prune failed");
+                        }
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
             }
-            ScheduleKind::Restart => {
-                let _ = crate::jobs::restart_instance(
-                    state,
-                    &sched.instance_id,
-                    &format!("schedule:{}", sched.id),
-                    None,
-                )
-                .await;
-            }
-            ScheduleKind::Command => {
-                if let Some(cmd) = &sched.command {
-                    let _ = send_command(
+            ScheduleKind::Restart => crate::jobs::restart_instance(
+                state,
+                &sched.instance_id,
+                &format!("schedule:{}", sched.id),
+                None,
+            )
+            .await
+            .map(|_| ()),
+            ScheduleKind::Command => match &sched.command {
+                Some(cmd) => {
+                    send_command(
                         state,
                         &sched.instance_id,
                         CommandRequest {
                             command: cmd.clone(),
                         },
                     )
-                    .await;
+                    .await
+                }
+                None => Err(anyhow::anyhow!("命令计划任务缺少 command")),
+            },
+        };
+
+        let now = Utc::now();
+        let mut disable = false;
+        let mut failures = 0u32;
+        let next_run_at = {
+            let mut health = schedule_health()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let entry = health.entry(sched.id.clone()).or_default();
+            entry.last_run_at = Some(now);
+            match &outcome {
+                Ok(()) => {
+                    entry.consecutive_failures = 0;
+                    entry.last_status = Some("success".into());
+                    entry.last_error = None;
+                    now + Duration::seconds(sched.every_secs as i64)
+                }
+                Err(e) => {
+                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+                    failures = entry.consecutive_failures;
+                    entry.last_status = Some("failed".into());
+                    entry.last_error = Some(format!("{e:#}"));
+                    // 不静默推进：失败后短重试，连续失败达到阈值后停止任务。
+                    if failures >= MAX_SCHEDULE_FAILURES {
+                        disable = true;
+                        now + Duration::hours(1)
+                    } else {
+                        now + Duration::seconds(SCHEDULE_RETRY_SECS)
+                    }
                 }
             }
+        };
+
+        if let Err(e) = &outcome {
+            util::audit(
+                "schedule.run_failed",
+                Some(&sched.instance_id),
+                json!({
+                    "schedule_id": sched.id,
+                    "kind": format!("{:?}", sched.kind),
+                    "failures": failures,
+                    "error": format!("{e:#}"),
+                    "retry_at": next_run_at.to_rfc3339(),
+                }),
+                "scheduler",
+            );
+            state.publish(InstanceEvent::Log {
+                instance_id: sched.instance_id.clone(),
+                line: LogLine {
+                    ts: now,
+                    stream: "system".into(),
+                    line: format!(
+                        "计划任务 {} 执行失败（连续 {} 次）：{e:#}",
+                        sched.id, failures
+                    ),
+                },
+            });
         }
+
         let mut guard = state.schedules.write().await;
         if let Some(s) = guard.iter_mut().find(|s| s.id == sched.id) {
-            s.next_run_at = Utc::now() + Duration::seconds(s.every_secs as i64);
+            s.next_run_at = next_run_at;
+            if disable {
+                s.enabled = false;
+            }
         }
         drop(guard);
+
+        if disable {
+            util::audit(
+                "schedule.disabled",
+                Some(&sched.instance_id),
+                json!({ "schedule_id": sched.id, "failures": failures, "reason": "consecutive failures" }),
+                "scheduler",
+            );
+            crate::automations::emit(
+                state,
+                "error",
+                Some(&sched.instance_id),
+                "计划任务已停止",
+                &format!(
+                    "计划任务 {}（{:?}）连续 {} 次失败，已暂停并保留 1 小时后的一次检查。",
+                    sched.id, sched.kind, failures
+                ),
+            )
+            .await;
+        }
         let _ = state.persist().await;
     }
 }
@@ -2377,7 +2924,11 @@ pub async fn world_download(
             }
         })
         .collect::<String>();
-    let dir = std::path::PathBuf::from("data").join("backups").join(id);
+    // A-02：世界导出写入独立的 `data/exports`，不落入 `data/backups`，
+    // 以免临时导出文件出现在备份列表 / 被保留策略误删。
+    let dir = exports_dir(id);
+    tokio::fs::create_dir_all(&dir).await?;
+    cleanup_exports(&dir).await;
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
     let filename = format!("{safe}-{stamp}.zip");
     let dest = dir.join(&filename);
@@ -2391,6 +2942,34 @@ pub async fn world_download(
         "api",
     );
     Ok((filename, dest))
+}
+
+/// 世界导出/临时下载文件目录（与备份目录隔离）。
+pub fn exports_dir(instance_id: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from("data")
+        .join("exports")
+        .join(instance_id)
+}
+
+/// 清理超过 1 天的历史导出文件，避免磁盘无限增长（best-effort）。
+async fn cleanup_exports(dir: &std::path::Path) {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    let cutoff = std::time::SystemTime::now()
+        .checked_sub(std::time::Duration::from_secs(24 * 3600))
+        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+    while let Ok(Some(ent)) = entries.next_entry().await {
+        let Ok(meta) = ent.metadata().await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.modified().is_ok_and(|m| m < cutoff) {
+            let _ = tokio::fs::remove_file(ent.path()).await;
+        }
+    }
 }
 
 pub async fn world_upload(

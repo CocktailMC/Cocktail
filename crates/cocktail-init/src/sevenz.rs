@@ -44,24 +44,73 @@ pub struct EnsureBinResult {
 }
 
 /// 落地 7z 二进制（若已内置）或退回 PATH 查找。
+///
+/// 多个测试/进程可能同时调用（control 与 init 测试并发、或多实例部署），
+/// 直接覆写会与正在执行的 7z 抢占同一文件。这里用同目录 lock 文件串行化，
+/// 并以临时文件 + rename 原子替换，等待方看到目标已就绪即复用。
 pub fn ensure_bin() -> anyhow::Result<PathBuf> {
     if let Some((bytes, name)) = EMBEDDED {
         let dir = PathBuf::from(RUNTIME_DIR);
         fs::create_dir_all(&dir).with_context(|| format!("create {RUNTIME_DIR}"))?;
         let dest = dir.join(name);
-        let stale = match fs::metadata(&dest) {
-            Ok(meta) => meta.len() != bytes.len() as u64,
-            Err(_) => true,
+        let valid = |p: &Path| {
+            fs::metadata(p)
+                .map(|m| m.len() == bytes.len() as u64)
+                .unwrap_or(false)
         };
-        if stale {
-            fs::write(&dest, bytes).with_context(|| format!("write {}", dest.display()))?;
+        if valid(&dest) {
+            return Ok(dest);
+        }
+
+        let lock_path = dir.join(format!(".{name}.lock"));
+        let mut guard = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(f) => Some(f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                // 另一个进程正在写：最多等 5s，目标就绪后直接复用。
+                for _ in 0..100 {
+                    if valid(&dest) {
+                        return Ok(dest);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                None
+            }
+            Err(e) => {
+                return Err(anyhow::Error::from(e).context(format!("lock {}", lock_path.display())));
+            }
+        };
+
+        if !valid(&dest) {
+            let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+            fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let mut perms = fs::metadata(&dest)?.permissions();
+                let mut perms = fs::metadata(&tmp)?.permissions();
                 perms.set_mode(0o755);
-                fs::set_permissions(&dest, perms)?;
+                fs::set_permissions(&tmp, perms)?;
             }
+            match fs::rename(&tmp, &dest) {
+                Ok(()) => {}
+                Err(e) => {
+                    // 目标可能已被其它进程（或正在运行的 7z）占用；若已是正确内容则容忍。
+                    let _ = fs::remove_file(&tmp);
+                    if !valid(&dest) {
+                        return Err(
+                            anyhow::Error::from(e).context(format!("install {}", dest.display()))
+                        );
+                    }
+                }
+            }
+        }
+
+        if let Some(f) = guard.take() {
+            drop(f);
+            let _ = fs::remove_file(&lock_path);
         }
         return Ok(dest);
     }

@@ -3,6 +3,7 @@ export type HomeTab =
   | 'settings'
   | 'audit'
   | 'nodes'
+  | 'units'
   | 'extensions'
   | 'network'
   | 'events'
@@ -10,6 +11,7 @@ export type HomeTab =
   | 'tutorials'
   | 'community'
   | 'leaderboard'
+  | 'about'
 
 export type HashLoc =
   | { kind: 'home'; tab: HomeTab }
@@ -23,10 +25,15 @@ const HOME_TABS: HomeTab[] = [
   'settings',
   'audit',
   'nodes',
+  'units',
   'extensions',
   'network',
   'events',
   'users',
+  'tutorials',
+  'community',
+  'leaderboard',
+  'about',
 ]
 
 export function parseHash(): HashLoc {

@@ -7,11 +7,21 @@
 //! - `kind=service, driver=process`：command/args/workdir/port
 //! - `kind=container, driver=container`：engine=docker|podman + image
 //!
-//! 健康检查与自动重启留到后续阶段。
+//! 平台语义（P3a 修补后）：
+//! - 传给 runtime 的 instance_id 先做路径安全编码（[`safe_instance_id`]），
+//!   Windows 上不会因为 `unit:<uuid>` 里的 `:` 生成非法日志路径；
+//! - 停止/删除默认 Graceful（可配 `stop_mode=force` + `grace_secs`）；
+//! - 启动前做端口占用预检，启动后做 TCP readiness 探针，未就绪不写 healthy；
+//! - reconcile 按 `UnitSpec.restart.policy` 做指数退避重启，attempts 记在
+//!   进程内 map（`unit_state` 表没有 attempts 列且 db.rs 不在改动范围）。
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use cocktail_shared::model::InstanceEvent;
+use chrono::Utc;
+use cocktail_shared::model::{InstanceEvent, LogLine};
 use cocktail_shared::runtime::{LaunchKind, StopMode, unit_container_name};
 use cocktail_unit::{DesiredState, UnitKind, UnitSpec};
 use serde::Deserialize;
@@ -22,6 +32,16 @@ use crate::instance::process;
 use crate::state::SharedState;
 use crate::units;
 
+const DEFAULT_GRACE_SECS: u64 = 30;
+const READY_TIMEOUT: Duration = Duration::from_secs(5);
+const READY_INTERVAL: Duration = Duration::from_millis(200);
+/// 单个 rest 周期里最多重启次数（即使 spec 写得更大也封顶 5，见任务 B-05）。
+const MAX_RESTARTS: u32 = 5;
+
+fn default_grace_secs() -> u64 {
+    DEFAULT_GRACE_SECS
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct ProcessSpec {
     pub command: String,
@@ -31,6 +51,12 @@ pub struct ProcessSpec {
     pub workdir: Option<String>,
     #[serde(default)]
     pub port: u16,
+    /// `graceful`（默认）或 `force`。graceful 会先请求运行时优雅停止，
+    /// 超过 `grace_secs` 仍未退出则由 control 补发 force（B-02）。
+    #[serde(default)]
+    pub stop_mode: Option<String>,
+    #[serde(default = "default_grace_secs")]
+    pub grace_secs: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -53,6 +79,80 @@ pub struct ContainerSpec {
     pub engine: String,
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// 契约字段。容器停止细节由 cocktail-init `container.unit_stop`
+    /// 决定（当前 stop+remove，内部 5s），control 侧只记录/校验，
+    /// 暂不下发（init_client 不在本区改动范围）。
+    #[serde(default)]
+    pub stop_mode: Option<String>,
+    #[serde(default = "default_grace_secs")]
+    pub grace_secs: u64,
+}
+
+fn resolve_stop_mode(raw: Option<&str>) -> anyhow::Result<StopMode> {
+    let Some(raw) = raw.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(StopMode::Graceful);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "graceful" => Ok(StopMode::Graceful),
+        "force" => Ok(StopMode::Force),
+        other => anyhow::bail!("stop_mode must be \"graceful\" or \"force\", got {other}"),
+    }
+}
+
+fn validate_stop_fields(stop_mode: Option<&str>, grace_secs: u64) -> anyhow::Result<()> {
+    resolve_stop_mode(stop_mode)?;
+    anyhow::ensure!(
+        (1..=3600).contains(&grace_secs),
+        "grace_secs must be within 1..=3600"
+    );
+    Ok(())
+}
+
+impl ProcessSpec {
+    fn resolved_stop_mode(&self) -> anyhow::Result<StopMode> {
+        resolve_stop_mode(self.stop_mode.as_deref())
+    }
+
+    fn grace_secs(&self) -> u64 {
+        self.grace_secs.clamp(1, 3600)
+    }
+}
+
+impl ContainerSpec {
+    fn resolved_stop_mode(&self) -> anyhow::Result<StopMode> {
+        resolve_stop_mode(self.stop_mode.as_deref())
+    }
+
+    fn grace_secs(&self) -> u64 {
+        self.grace_secs.clamp(1, 3600)
+    }
+}
+
+/// 把 Unit ID（`unit:<uuid>`）编码成路径安全的 runtime instance_id。
+///
+/// runtime 会用 instance_id 生成 `data/logs/<id>.console.log`；Windows 上
+/// `:` 是非法文件名字符，因此这里只保留 `[A-Za-z0-9._-]`，并把通用 Unit
+/// 前缀映射为 `unit-`。DB / `unit_runtime` / find 逻辑仍使用原始 Unit ID。
+pub fn safe_instance_id(unit_id: &str) -> String {
+    let body = unit_id
+        .strip_prefix(units::GENERIC_PREFIX)
+        .unwrap_or(unit_id);
+    let mut safe: String = body
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    safe = safe.trim_matches('-').to_string();
+    if safe.is_empty() {
+        safe.push_str("unit");
+    }
+    safe.truncate(96);
+    format!("unit-{safe}")
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +202,7 @@ pub fn validate_spec(spec: &UnitSpec) -> anyhow::Result<()> {
             let cfg: ProcessSpec = serde_json::from_value(spec.driver_spec.clone())
                 .map_err(|e| anyhow::anyhow!("invalid process driver_spec: {e}"))?;
             anyhow::ensure!(!cfg.command.trim().is_empty(), "command is required");
+            validate_stop_fields(cfg.stop_mode.as_deref(), cfg.grace_secs)?;
         }
         "container" => {
             anyhow::ensure!(
@@ -118,6 +219,7 @@ pub fn validate_spec(spec: &UnitSpec) -> anyhow::Result<()> {
                 ),
                 "engine must be docker or podman"
             );
+            validate_stop_fields(cfg.stop_mode.as_deref(), cfg.grace_secs)?;
         }
         other => anyhow::bail!("unsupported driver: {other}"),
     }
@@ -186,15 +288,188 @@ fn set_desired(state: &SharedState, id: &str, desired: DesiredState) {
     }
 }
 
+/// 把 Unit 的关键状态转换发布到实时事件流（B-08 可观测性出口）。
+///
+/// 复用 `InstanceEvent::Log` 形状：events WS 会把它推给前端，`apply_event`
+/// 对未知 instance_id 的 Log 不做任何状态修改（只进 log_buffers），不会污染
+/// Minecraft 实例状态机。
+fn emit_unit_event(state: &SharedState, id: &str, line: impl Into<String>) {
+    state.publish(InstanceEvent::Log {
+        instance_id: id.to_string(),
+        line: LogLine {
+            ts: Utc::now(),
+            stream: "unit".into(),
+            line: line.into(),
+        },
+    });
+}
+
+/// 启动前端口预检：本地 port 已被占用则直接失败，避免"启动成功但端口冲突"。
+fn ensure_port_free(port: u16) -> anyhow::Result<()> {
+    if port == 0 {
+        return Ok(());
+    }
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(())
+        }
+        Err(e) => anyhow::bail!("port {port} is already in use: {e}"),
+    }
+}
+
+/// 最小 readiness 探针：TCP connect 成功即认为就绪（最多 5s，200ms 间隔）。
+async fn wait_port_ready(port: u16) -> anyhow::Result<()> {
+    if port == 0 {
+        return Ok(());
+    }
+    let deadline = Instant::now() + READY_TIMEOUT;
+    loop {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .is_ok()
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            anyhow::bail!(
+                "readiness probe failed: 127.0.0.1:{port} not accepting connections after {}s",
+                READY_TIMEOUT.as_secs()
+            );
+        }
+        tokio::time::sleep(READY_INTERVAL).await;
+    }
+}
+
+/// process Driver 的停止：按配置选择 Graceful/Force；Graceful 超过 grace_secs
+/// 仍未退出时补发一次 Force（B-02）。`grace_secs` 是 control 侧等待预算，
+/// cocktail-init 内部自己的优雅超时暂不改动（非本区写作用域），所以 control
+/// 侧多留 5s 余量，避免和 init 的 force 抢跑。
+async fn stop_process_handle(
+    handle: &process::ProcessHandle,
+    mode: StopMode,
+    grace_secs: u64,
+) -> anyhow::Result<()> {
+    match mode {
+        StopMode::Force => handle.stop(StopMode::Force).await,
+        StopMode::Graceful => {
+            let budget = Duration::from_secs(grace_secs.clamp(1, 3600).saturating_add(5));
+            match tokio::time::timeout(budget, handle.stop(StopMode::Graceful)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    tracing::warn!(grace_secs, "graceful stop timed out; escalating to force");
+                    handle.stop(StopMode::Force).await
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 重启退避（B-05）
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct RestartTracker {
+    attempts: u32,
+    next_at: Option<Instant>,
+    exhausted: bool,
+    reported: bool,
+}
+
+static RESTARTS: Mutex<Option<HashMap<String, RestartTracker>>> = Mutex::new(None);
+
+enum RestartDecision {
+    /// 立即尝试第 `attempt` 次重启（`max` 为上限）。
+    Go { attempt: u32, max: u32 },
+    /// 仍在退避窗口内，等待下一轮 reconcile。
+    Wait {
+        next_in_secs: u64,
+        attempt: u32,
+        max: u32,
+    },
+    /// 不再重启：policy=never 或 attempts 已耗尽。
+    Stop {
+        attempts: u32,
+        max: u32,
+        why: &'static str,
+        /// 第一次进入 exhausted 时为 true，用于只发一次事件/审计。
+        notify: bool,
+    },
+}
+
+fn with_trackers<R>(f: impl FnOnce(&mut HashMap<String, RestartTracker>) -> R) -> R {
+    let mut guard = RESTARTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    f(guard.get_or_insert_with(HashMap::new))
+}
+
+fn restart_backoff(attempt: u32) -> Duration {
+    // 2s, 4s, 8s, 16s, 32s, 60s（封顶）。
+    let secs = 2u64.saturating_pow(attempt.min(10)).min(60);
+    Duration::from_secs(secs)
+}
+
+fn restart_decision(id: &str, policy: &str, max_attempts: u32) -> RestartDecision {
+    let max = max_attempts.clamp(1, MAX_RESTARTS);
+    if policy.eq_ignore_ascii_case("never") {
+        return RestartDecision::Stop {
+            attempts: 0,
+            max,
+            why: "restart policy is never",
+            notify: false,
+        };
+    }
+    with_trackers(|trackers| {
+        let tracker = trackers.entry(id.to_string()).or_default();
+        if tracker.exhausted || tracker.attempts >= max {
+            let notify = !tracker.reported;
+            tracker.exhausted = true;
+            tracker.reported = true;
+            return RestartDecision::Stop {
+                attempts: tracker.attempts,
+                max,
+                why: "restart attempts exhausted",
+                notify,
+            };
+        }
+        let now = Instant::now();
+        if let Some(next_at) = tracker.next_at
+            && now < next_at
+        {
+            return RestartDecision::Wait {
+                next_in_secs: next_at.saturating_duration_since(now).as_secs().max(1),
+                attempt: tracker.attempts,
+                max,
+            };
+        }
+        tracker.attempts += 1;
+        tracker.next_at = Some(now + restart_backoff(tracker.attempts));
+        RestartDecision::Go {
+            attempt: tracker.attempts,
+            max,
+        }
+    })
+}
+
+fn clear_restart(id: &str) {
+    with_trackers(|trackers| {
+        trackers.remove(id);
+    });
+}
+
 async fn adopt_existing(
     state: &SharedState,
     unit: &units::UnitView,
     cfg: &ProcessSpec,
     workdir: &str,
 ) -> anyhow::Result<Option<Arc<process::ProcessHandle>>> {
-    if let Some(info) = process::lookup(&unit.id).await? {
+    // runtime 侧登记的是路径安全的 instance_id（B-01），DB 侧仍用原 Unit ID。
+    let runtime_id = safe_instance_id(&unit.id);
+    if let Some(info) = process::lookup(&runtime_id).await? {
         let handle = process::adopt_running(
-            unit.id.clone(),
+            runtime_id,
             info.child_id,
             info.start_time,
             workdir.to_string(),
@@ -221,7 +496,7 @@ async fn adopt_existing(
             .unwrap_or(false)
     {
         let handle = process::adopt_running(
-            unit.id.clone(),
+            safe_instance_id(&unit.id),
             pid,
             None,
             workdir.to_string(),
@@ -274,6 +549,7 @@ async fn activate_process(
                 node,
                 None,
             );
+            clear_restart(id);
             return Ok(());
         }
         state.unit_runtime.write().await.remove(id);
@@ -290,12 +566,30 @@ async fn activate_process(
             node,
             None,
         );
+        clear_restart(id);
         return Ok(());
     }
 
+    // B-04：launch 前做本地端口占用预检，冲突直接失败（不写 healthy）。
+    if let Err(e) = ensure_port_free(cfg.port) {
+        observe(
+            state,
+            id,
+            "failed",
+            "start",
+            Some(false),
+            None,
+            node,
+            Some(&e.to_string()),
+        );
+        emit_unit_event(state, id, format!("[start] port precheck failed: {e}"));
+        return Err(e);
+    }
+
     observe(state, id, "activating", "start", None, None, node, None);
+    let runtime_id = safe_instance_id(id);
     let launched = process::launch(
-        id.to_string(),
+        runtime_id,
         workdir,
         cfg.port,
         LaunchKind::Process {
@@ -310,6 +604,22 @@ async fn activate_process(
     match launched {
         Ok(handle) => {
             let pid = handle.child_id;
+            // B-04：有 port 时做 TCP readiness 探针，未就绪不写 active/healthy。
+            if let Err(e) = wait_port_ready(cfg.port).await {
+                let _ = handle.stop(StopMode::Force).await;
+                observe(
+                    state,
+                    id,
+                    "failed",
+                    "start",
+                    Some(false),
+                    Some(pid),
+                    node,
+                    Some(&e.to_string()),
+                );
+                emit_unit_event(state, id, format!("[start] readiness failed: {e}"));
+                return Err(e);
+            }
             state
                 .unit_runtime
                 .write()
@@ -325,6 +635,7 @@ async fn activate_process(
                 node,
                 None,
             );
+            clear_restart(id);
             Ok(())
         }
         Err(e) => {
@@ -338,6 +649,7 @@ async fn activate_process(
                 node,
                 Some(&e.to_string()),
             );
+            emit_unit_event(state, id, format!("[start] launch failed: {e}"));
             Err(e)
         }
     }
@@ -359,6 +671,22 @@ async fn activate_container(
         cfg.container_port
     };
     let env: Vec<String> = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+
+    // B-04：host 端口预检；容器端口映射冲突应在 docker 侧之前暴露。
+    if let Err(e) = ensure_port_free(cfg.port) {
+        observe(
+            state,
+            id,
+            "failed",
+            "start",
+            Some(false),
+            None,
+            node,
+            Some(&e.to_string()),
+        );
+        emit_unit_event(state, id, format!("[start] port precheck failed: {e}"));
+        return Err(e);
+    }
 
     observe(state, id, "activating", "start", None, None, node, None);
     let result: anyhow::Result<ContainerStatus> = async {
@@ -385,6 +713,25 @@ async fn activate_container(
 
     match result {
         Ok(status) if status.running => {
+            if let Err(e) = wait_port_ready(cfg.port).await {
+                let _ = crate::init_call(
+                    "container.unit_stop",
+                    json!({"engine": cfg.engine, "name": name}),
+                )
+                .await;
+                observe(
+                    state,
+                    id,
+                    "failed",
+                    "start",
+                    Some(false),
+                    Some(status.pid),
+                    node,
+                    Some(&e.to_string()),
+                );
+                emit_unit_event(state, id, format!("[start] readiness failed: {e}"));
+                return Err(e);
+            }
             observe(
                 state,
                 id,
@@ -395,6 +742,7 @@ async fn activate_container(
                 node,
                 None,
             );
+            clear_restart(id);
             Ok(())
         }
         Ok(_) => {
@@ -408,6 +756,7 @@ async fn activate_container(
                 node,
                 Some("container did not stay running"),
             );
+            emit_unit_event(state, id, "[start] container exited immediately");
             anyhow::bail!("container {name} exited immediately")
         }
         Err(e) => {
@@ -421,6 +770,7 @@ async fn activate_container(
                 node,
                 Some(&e.to_string()),
             );
+            emit_unit_event(state, id, format!("[start] container spawn failed: {e}"));
             Err(e)
         }
     }
@@ -443,13 +793,15 @@ async fn deactivate_process(
 ) -> anyhow::Result<()> {
     let workdir = workdir_for(id, cfg.workdir.as_deref());
     let node = unit.node_id.as_deref();
+    let mode = cfg.resolved_stop_mode()?;
     let mut handle = state.unit_runtime.write().await.remove(id);
     if handle.is_none() {
         handle = adopt_existing(state, unit, cfg, &workdir).await?;
     }
     if let Some(handle) = handle {
         let pid = handle.child_id;
-        if let Err(e) = handle.stop(StopMode::Force).await {
+        if let Err(e) = stop_process_handle(&handle, mode, cfg.grace_secs()).await {
+            // B-03：停止失败保留 failed + last_error，不把期望状态伪装成已停止。
             observe(
                 state,
                 id,
@@ -460,10 +812,13 @@ async fn deactivate_process(
                 node,
                 Some(&e.to_string()),
             );
+            emit_unit_event(state, id, format!("[stop] failed: {e}"));
             return Err(e);
         }
     }
     observe(state, id, "inactive", "dead", None, None, node, None);
+    clear_restart(id);
+    emit_unit_event(state, id, "[stop] inactive");
     Ok(())
 }
 
@@ -475,36 +830,51 @@ async fn deactivate_container(
 ) -> anyhow::Result<()> {
     let node = unit.node_id.as_deref();
     let name = unit_container_name(id);
+    // stop_mode/grace_secs 先做校验：当前 cocktail-init 的 unit_stop 固定
+    // stop+remove，不下发模式；保留字段语义供后续 init 支持（B-02 限制）。
+    let _mode = cfg.resolved_stop_mode()?;
+    let _grace = cfg.grace_secs();
     let result = crate::init_call(
         "container.unit_stop",
         json!({"engine": cfg.engine, "name": name}),
     )
     .await;
-    if let Err(e) = result {
-        // 引擎不可用时仍然允许把期望状态置为 inactive/删除 Unit，避免卡死。
-        tracing::warn!(error = %e, unit = id, "container stop failed");
-    }
-    observe(state, id, "inactive", "dead", None, None, node, None);
-    Ok(())
-}
-
-async fn container_status(id: &str, cfg: &ContainerSpec) -> Option<ContainerStatus> {
-    let name = unit_container_name(id);
-    match crate::init_call(
-        "container.unit_status",
-        json!({"engine": cfg.engine, "name": name}),
-    )
-    .await
-    {
-        Ok(value) => serde_json::from_value(value).ok(),
+    match result {
+        Ok(_) => {
+            observe(state, id, "inactive", "dead", None, None, node, None);
+            clear_restart(id);
+            emit_unit_event(state, id, "[stop] inactive");
+            Ok(())
+        }
         Err(e) => {
-            tracing::debug!(error = %e, unit = id, "container status unavailable");
-            None
+            // B-03：容器 stop 失败不能吞掉——容器可能仍在运行并占端口。
+            observe(
+                state,
+                id,
+                "failed",
+                "stop",
+                Some(false),
+                None,
+                node,
+                Some(&e.to_string()),
+            );
+            emit_unit_event(state, id, format!("[stop] container stop failed: {e}"));
+            Err(e)
         }
     }
 }
 
-/// reconcile：只做 reattach 与期望状态对齐，不自动拉起崩溃进程（P3a）。
+async fn container_status(id: &str, cfg: &ContainerSpec) -> anyhow::Result<ContainerStatus> {
+    let name = unit_container_name(id);
+    let value = crate::init_call(
+        "container.unit_status",
+        json!({"engine": cfg.engine, "name": name}),
+    )
+    .await?;
+    serde_json::from_value(value).map_err(Into::into)
+}
+
+/// reconcile：reattach + desired 对齐 + 按 `UnitSpec.restart` 指数退避拉起（B-05）。
 pub async fn reconcile(state: &SharedState) {
     let units = {
         let Ok(conn) = state.db.try_conn() else {
@@ -529,14 +899,125 @@ pub async fn reconcile(state: &SharedState) {
             continue;
         }
         match parse_config(&spec) {
-            Ok(DriverConfig::Process(cfg)) => reconcile_process(state, &unit, &cfg).await,
-            Ok(DriverConfig::Container(cfg)) => reconcile_container(state, &unit, &cfg).await,
+            Ok(DriverConfig::Process(cfg)) => {
+                reconcile_process(state, &unit, &spec.restart, &cfg).await
+            }
+            Ok(DriverConfig::Container(cfg)) => {
+                reconcile_container(state, &unit, &spec.restart, &cfg).await
+            }
             Err(_) => {}
         }
     }
 }
 
-async fn reconcile_process(state: &SharedState, unit: &units::UnitView, cfg: &ProcessSpec) {
+/// 退避决策的落库/告警部分；`reason` 用于 last_error/事件。
+#[allow(clippy::too_many_arguments)]
+fn apply_restart_decision(
+    state: &SharedState,
+    unit: &units::UnitView,
+    restart: &cocktail_unit::RestartSpec,
+    driver: &str,
+    reason: &str,
+    decision: RestartDecision,
+) -> bool {
+    let node = unit.node_id.as_deref();
+    match decision {
+        RestartDecision::Go { attempt, max } => {
+            let message = format!(
+                "{reason}; restart attempt {attempt}/{max} scheduled ({driver}, backoff {}s)",
+                restart_backoff(attempt).as_secs()
+            );
+            observe(
+                state,
+                &unit.id,
+                "activating",
+                "backoff",
+                None,
+                None,
+                node,
+                Some(&message),
+            );
+            emit_unit_event(state, &unit.id, format!("[restart] {message}"));
+            crate::util::audit(
+                "unit.restart",
+                Some(&unit.id),
+                json!({
+                    "unit_id": unit.id,
+                    "driver": driver,
+                    "attempt": attempt,
+                    "max_attempts": max,
+                    "reason": reason,
+                }),
+                "reconcile",
+            );
+            true
+        }
+        RestartDecision::Wait {
+            next_in_secs,
+            attempt,
+            max,
+        } => {
+            observe(
+                state,
+                &unit.id,
+                "activating",
+                "backoff",
+                None,
+                None,
+                node,
+                Some(&format!(
+                    "{reason}; restart {attempt}/{max} not yet due, retrying in {next_in_secs}s"
+                )),
+            );
+            false
+        }
+        RestartDecision::Stop {
+            attempts,
+            max,
+            why,
+            notify,
+        } => {
+            let message = format!(
+                "{reason}; {why} ({attempts}/{max}, policy={})",
+                restart.policy
+            );
+            observe(
+                state,
+                &unit.id,
+                "failed",
+                "exited",
+                Some(false),
+                None,
+                node,
+                Some(&message),
+            );
+            if notify {
+                emit_unit_event(state, &unit.id, format!("[restart] {message}"));
+                crate::util::audit(
+                    "unit.restart_exhausted",
+                    Some(&unit.id),
+                    json!({
+                        "unit_id": unit.id,
+                        "driver": driver,
+                        "attempts": attempts,
+                        "max_attempts": max,
+                        "reason": reason,
+                        "policy": restart.policy,
+                    }),
+                    "reconcile",
+                );
+            }
+            false
+        }
+    }
+}
+
+async fn reconcile_process(
+    state: &SharedState,
+    unit: &units::UnitView,
+    restart: &cocktail_unit::RestartSpec,
+    cfg: &ProcessSpec,
+) {
     let workdir = workdir_for(&unit.id, cfg.workdir.as_deref());
     let desired_active = unit.desired == "active";
     let node = unit.node_id.as_deref();
@@ -555,6 +1036,7 @@ async fn reconcile_process(state: &SharedState, unit: &units::UnitView, cfg: &Pr
                     node,
                     None,
                 );
+                clear_restart(&unit.id);
             } else {
                 let _ = deactivate(state, &unit.id).await;
             }
@@ -565,47 +1047,90 @@ async fn reconcile_process(state: &SharedState, unit: &units::UnitView, cfg: &Pr
 
     if desired_active {
         match adopt_existing(state, unit, cfg, &workdir).await {
-            Ok(Some(handle)) => observe(
-                state,
-                &unit.id,
-                "active",
-                "running",
-                Some(true),
-                Some(handle.child_id),
-                node,
-                None,
-            ),
+            Ok(Some(handle)) => {
+                observe(
+                    state,
+                    &unit.id,
+                    "active",
+                    "running",
+                    Some(true),
+                    Some(handle.child_id),
+                    node,
+                    None,
+                );
+                clear_restart(&unit.id);
+            }
             Ok(None) => {
-                if matches!(
-                    unit.state.as_ref().map(|s| s.active_state.as_str()),
-                    Some("active" | "activating")
-                ) {
-                    observe(
-                        state,
-                        &unit.id,
-                        "failed",
-                        "exited",
-                        Some(false),
-                        None,
-                        node,
-                        Some("process is no longer running"),
-                    );
+                let decision = restart_decision(&unit.id, &restart.policy, restart.max_attempts);
+                if apply_restart_decision(
+                    state,
+                    unit,
+                    restart,
+                    "process",
+                    "process is no longer running",
+                    decision,
+                ) && let Err(e) = activate_process(state, &unit.id, unit, cfg).await
+                {
+                    tracing::warn!(error = %e, unit = unit.id, "restart attempt failed");
+                    emit_unit_event(state, &unit.id, format!("[restart] attempt failed: {e}"));
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, unit = unit.id, "unit reattach failed");
+                let decision = restart_decision(&unit.id, &restart.policy, restart.max_attempts);
+                apply_restart_decision(
+                    state,
+                    unit,
+                    restart,
+                    "process",
+                    &format!("reattach failed: {e}"),
+                    decision,
+                );
             }
         }
-    } else if let Ok(Some(_)) = adopt_existing(state, unit, cfg, &workdir).await {
-        let _ = deactivate(state, &unit.id).await;
+    } else {
+        if let Ok(Some(_)) = adopt_existing(state, unit, cfg, &workdir).await {
+            let _ = deactivate(state, &unit.id).await;
+        } else if unit
+            .state
+            .as_ref()
+            .is_some_and(|state| state.active_state != "inactive")
+        {
+            observe(state, &unit.id, "inactive", "dead", None, None, node, None);
+        }
+        clear_restart(&unit.id);
     }
 }
 
-async fn reconcile_container(state: &SharedState, unit: &units::UnitView, cfg: &ContainerSpec) {
+async fn reconcile_container(
+    state: &SharedState,
+    unit: &units::UnitView,
+    restart: &cocktail_unit::RestartSpec,
+    cfg: &ContainerSpec,
+) {
     let desired_active = unit.desired == "active";
     let node = unit.node_id.as_deref();
-    let Some(status) = container_status(&unit.id, cfg).await else {
-        return;
+    let status = match container_status(&unit.id, cfg).await {
+        Ok(status) => status,
+        Err(e) => {
+            // B-04/B-08：观测失败不能继续假装 active/healthy。
+            observe(
+                state,
+                &unit.id,
+                "unknown",
+                "observe",
+                Some(false),
+                None,
+                node,
+                Some(&format!("container status unavailable: {e}")),
+            );
+            emit_unit_event(
+                state,
+                &unit.id,
+                format!("[observe] container status unavailable: {e}"),
+            );
+            return;
+        }
     };
     if status.running {
         if desired_active {
@@ -619,27 +1144,28 @@ async fn reconcile_container(state: &SharedState, unit: &units::UnitView, cfg: &
                 node,
                 None,
             );
+            clear_restart(&unit.id);
         } else {
             let _ = deactivate(state, &unit.id).await;
         }
     } else if desired_active {
-        if matches!(
-            unit.state.as_ref().map(|s| s.active_state.as_str()),
-            Some("active" | "activating")
-        ) {
-            observe(
-                state,
-                &unit.id,
-                "failed",
-                "exited",
-                Some(false),
-                None,
-                node,
-                Some("container is no longer running"),
-            );
+        let reason = "container is no longer running";
+        let decision = restart_decision(&unit.id, &restart.policy, restart.max_attempts);
+        if apply_restart_decision(state, unit, restart, "container", reason, decision)
+            && let Err(e) = activate_container(state, &unit.id, unit, cfg).await
+        {
+            tracing::warn!(error = %e, unit = unit.id, "container restart attempt failed");
+            emit_unit_event(state, &unit.id, format!("[restart] attempt failed: {e}"));
         }
     } else {
-        observe(state, &unit.id, "inactive", "dead", None, None, node, None);
+        if unit
+            .state
+            .as_ref()
+            .is_some_and(|state| state.active_state != "inactive")
+        {
+            observe(state, &unit.id, "inactive", "dead", None, None, node, None);
+        }
+        clear_restart(&unit.id);
     }
 }
 
@@ -682,8 +1208,8 @@ pub async fn refresh(state: &SharedState, id: &str) {
                 }
                 state.unit_runtime.write().await.remove(id);
             }
-            if let Ok(Some(handle)) = adopt_existing(state, &unit, &cfg, &workdir).await {
-                observe(
+            match adopt_existing(state, &unit, &cfg, &workdir).await {
+                Ok(Some(handle)) => observe(
                     state,
                     id,
                     "active",
@@ -692,11 +1218,44 @@ pub async fn refresh(state: &SharedState, id: &str) {
                     Some(handle.child_id),
                     node,
                     None,
-                );
+                ),
+                Ok(None) => {
+                    // B-04：观测不到进程时按 desired 写明确状态，而不是保留 active/healthy。
+                    if unit.desired == "active" {
+                        observe(
+                            state,
+                            id,
+                            "failed",
+                            "exited",
+                            Some(false),
+                            None,
+                            node,
+                            Some("process is no longer running"),
+                        );
+                    } else if unit
+                        .state
+                        .as_ref()
+                        .is_some_and(|state| state.active_state != "inactive")
+                    {
+                        observe(state, id, "inactive", "dead", None, None, node, None);
+                    }
+                }
+                Err(e) => {
+                    observe(
+                        state,
+                        id,
+                        "failed",
+                        "observe",
+                        Some(false),
+                        None,
+                        node,
+                        Some(&format!("process observation failed: {e}")),
+                    );
+                }
             }
         }
-        DriverConfig::Container(cfg) => {
-            if let Some(status) = container_status(id, &cfg).await {
+        DriverConfig::Container(cfg) => match container_status(id, &cfg).await {
+            Ok(status) => {
                 if status.running {
                     observe(
                         state,
@@ -719,13 +1278,152 @@ pub async fn refresh(state: &SharedState, id: &str) {
                         node,
                         Some("container is no longer running"),
                     );
+                } else if unit
+                    .state
+                    .as_ref()
+                    .is_some_and(|state| state.active_state != "inactive")
+                {
+                    observe(state, id, "inactive", "dead", None, None, node, None);
                 }
             }
+            Err(e) => observe(
+                state,
+                id,
+                "unknown",
+                "observe",
+                Some(false),
+                None,
+                node,
+                Some(&format!("container status unavailable: {e}")),
+            ),
+        },
+    }
+}
+
+/// Job 超时/取消后的 best-effort 收尾：停止 runtime 侧执行体（不改 desired）。
+pub async fn abort_after_timeout(state: &SharedState, id: &str) {
+    let Ok(conn) = state.db.try_conn() else {
+        return;
+    };
+    let Ok(Some(unit)) = units::get(&conn, id) else {
+        return;
+    };
+    drop(conn);
+    if !units::is_generic(id) {
+        return;
+    }
+    let Ok(spec) = units::generic_spec(&unit) else {
+        return;
+    };
+    let Ok(cfg) = parse_config(&spec) else {
+        return;
+    };
+    let node = unit.node_id.as_deref();
+    match cfg {
+        DriverConfig::Process(cfg) => {
+            let workdir = workdir_for(id, cfg.workdir.as_deref());
+            let mut handle = state.unit_runtime.write().await.remove(id);
+            if handle.is_none() {
+                handle = adopt_existing(state, &unit, &cfg, &workdir)
+                    .await
+                    .ok()
+                    .flatten();
+            }
+            if let Some(handle) = handle {
+                let pid = handle.child_id;
+                let _ = handle.stop(StopMode::Force).await;
+                observe(
+                    state,
+                    id,
+                    "failed",
+                    "timeout",
+                    Some(false),
+                    Some(pid),
+                    node,
+                    Some("job timed out or was cancelled; process force-stopped"),
+                );
+            } else {
+                observe(
+                    state,
+                    id,
+                    "failed",
+                    "timeout",
+                    Some(false),
+                    None,
+                    node,
+                    Some("job timed out or was cancelled; process state is unknown"),
+                );
+            }
+            emit_unit_event(state, id, "[job] timed out; best-effort stop issued");
+        }
+        DriverConfig::Container(cfg) => {
+            let name = unit_container_name(id);
+            let stopped = crate::init_call(
+                "container.unit_stop",
+                json!({"engine": cfg.engine, "name": name}),
+            )
+            .await;
+            let detail = match &stopped {
+                Ok(_) => "job timed out or was cancelled; container stop issued".to_string(),
+                Err(e) => format!("job timed out or was cancelled; container stop failed: {e}"),
+            };
+            observe(
+                state,
+                id,
+                "failed",
+                "timeout",
+                Some(false),
+                None,
+                node,
+                Some(&detail),
+            );
+            emit_unit_event(state, id, format!("[job] {detail}"));
         }
     }
 }
 
+/// 读取 `data/logs/<safe_id>.console.log` 尾部 N 行（B-08）。
+///
+/// 文件不存在 / 读取失败返回空数组；容器 Unit 目前不采集 stdout，因此通常为空。
+pub fn tail_console_log(unit_id: &str, tail: usize) -> Vec<String> {
+    use std::io::BufRead;
+    let path = std::path::Path::new("data")
+        .join("logs")
+        .join(format!("{}.console.log", safe_instance_id(unit_id)));
+    let Ok(file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let limit = tail.clamp(1, 2000);
+    let mut ring: std::collections::VecDeque<String> =
+        std::collections::VecDeque::with_capacity(limit);
+    for line in std::io::BufReader::new(file).lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if ring.len() == limit {
+            ring.pop_front();
+        }
+        ring.push_back(line);
+    }
+    ring.into_iter().collect()
+}
+
 pub fn schema(driver: &str) -> Value {
+    let stop_props = json!({
+        "stop_mode": {
+            "type": "string",
+            "enum": ["graceful", "force"],
+            "default": "graceful",
+            "description": "停止/删除/对齐时的停止方式；graceful 先优雅停止，超时后 force"
+        },
+        "grace_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3600,
+            "default": DEFAULT_GRACE_SECS,
+            "description": "graceful 停止的等待预算（秒）"
+        }
+    });
     match driver {
         "container" => json!({
             "type": "object",
@@ -740,7 +1438,9 @@ pub fn schema(driver: &str) -> Value {
                 "container_port": {"type": "integer", "minimum": 0, "maximum": 65535},
                 "memory_mib": {"type": "integer", "minimum": 0},
                 "cpu_limit": {"type": ["number", "null"]},
-                "env": {"type": "object", "additionalProperties": {"type": "string"}}
+                "env": {"type": "object", "additionalProperties": {"type": "string"}},
+                "stop_mode": stop_props["stop_mode"].clone(),
+                "grace_secs": stop_props["grace_secs"].clone()
             }
         }),
         _ => json!({
@@ -750,7 +1450,9 @@ pub fn schema(driver: &str) -> Value {
                 "command": {"type": "string"},
                 "args": {"type": "array", "items": {"type": "string"}},
                 "workdir": {"type": "string"},
-                "port": {"type": "integer", "minimum": 0, "maximum": 65535}
+                "port": {"type": "integer", "minimum": 0, "maximum": 65535},
+                "stop_mode": stop_props["stop_mode"].clone(),
+                "grace_secs": stop_props["grace_secs"].clone()
             }
         }),
     }
@@ -878,5 +1580,102 @@ mod tests {
     fn default_workdir_is_sanitized() {
         let dir = workdir_for("unit:abc/def", None);
         assert_eq!(dir, "data/units/unit_abc_def");
+    }
+
+    #[test]
+    fn runtime_instance_id_is_path_safe() {
+        // B-01：Windows 上 `:` 会生成非法日志路径，必须编码成安全字符。
+        assert_eq!(
+            safe_instance_id("unit:1b4e28ba-2fa1-11d2-883f-0016d3cca427"),
+            "unit-1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+        );
+        assert_eq!(safe_instance_id("unit:abc/def"), "unit-abc-def");
+        assert_eq!(safe_instance_id(""), "unit-unit");
+        assert!(!safe_instance_id("unit:abc:def").contains(':'));
+        assert!(
+            safe_instance_id("unit:abc/def")
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        );
+    }
+
+    #[test]
+    fn validates_stop_mode_and_grace_secs() {
+        assert!(
+            validate_spec(&spec(
+                UnitKind::Service,
+                "process",
+                json!({"command": "/bin/sleep", "stop_mode": "graceful", "grace_secs": 10})
+            ))
+            .is_ok()
+        );
+        assert!(
+            validate_spec(&spec(
+                UnitKind::Service,
+                "process",
+                json!({"command": "/bin/sleep", "stop_mode": "force"})
+            ))
+            .is_ok()
+        );
+        assert!(
+            validate_spec(&spec(
+                UnitKind::Service,
+                "process",
+                json!({"command": "/bin/sleep", "stop_mode": "nuke"})
+            ))
+            .is_err()
+        );
+        assert!(
+            validate_spec(&spec(
+                UnitKind::Service,
+                "process",
+                json!({"command": "/bin/sleep", "grace_secs": 0})
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn restart_backoff_grows_and_is_capped() {
+        assert_eq!(restart_backoff(1).as_secs(), 2);
+        assert_eq!(restart_backoff(2).as_secs(), 4);
+        assert_eq!(restart_backoff(3).as_secs(), 8);
+        assert_eq!(restart_backoff(10).as_secs(), 60);
+    }
+
+    #[test]
+    fn restart_tracker_exhausts_after_max_attempts() {
+        let id = "unit:restart-test";
+        clear_restart(id);
+        for attempt in 1..=3 {
+            match restart_decision(id, "on-failure", 3) {
+                RestartDecision::Go { attempt: got, max } => {
+                    assert_eq!(got, attempt);
+                    assert_eq!(max, 3);
+                }
+                _ => panic!("expected Go on attempt {attempt}"),
+            }
+            // 模拟退避已经过完。
+            with_trackers(|trackers| {
+                if let Some(tracker) = trackers.get_mut(id) {
+                    tracker.next_at = None;
+                }
+            });
+        }
+        match restart_decision(id, "on-failure", 3) {
+            RestartDecision::Stop {
+                attempts, notify, ..
+            } => {
+                assert_eq!(attempts, 3);
+                assert!(notify);
+            }
+            _ => panic!("expected Stop after max attempts"),
+        }
+        // 再次决策不应重复通知。
+        match restart_decision(id, "on-failure", 3) {
+            RestartDecision::Stop { notify, .. } => assert!(!notify),
+            _ => panic!("expected Stop"),
+        }
+        clear_restart(id);
     }
 }

@@ -1,0 +1,190 @@
+# Cocktail 架构说明
+
+> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）与源码抽查。
+> 行号会随并发改动漂移，本文以**文件路径 + 函数/表名**定位；无法静态确认的行为标"未验证"。
+> 状态口径：**可用** = 已实现且主路径可用；**有缺陷** = 可用但有已知语义/边界问题；**仅后端** = 无 UI 入口；**未接线** = 位于 `experimental/`，不参与编译；**未验证** = 静态可见、未实测。
+
+## 1. 组件与二进制
+
+| 组件 | 产物 | 入口 | 职责 |
+|---|---|---|---|
+| 控制面 | `cocktail-control` | `crates/cocktail-control/src/main.rs` → `run_plane`（`lib.rs`） | Axum HTTP + WebSocket API、鉴权、SQLite、调度器/reconciler、静态站点托管 |
+| 节点 Agent | `cocktail-agent` | `crates/cocktail-control/src/bin/cocktail-agent.rs` → `agent_runtime.rs` | 连主控 `/api/v1/agent/ws`，执行远端 Apply/Stop/Command |
+| 运行时执行器 | `cocktail-init` | `crates/cocktail-init/src/main.rs` | stdin/stdout JSON-RPC 2.0 工作进程：实例进程/容器/文件/JRE/备份/世界 |
+| 独立运行时管理器 | `cocktail-runtime` | `crates/cocktail-init/src/bin/cocktail-runtime.rs`、`serve.rs` | `--serve <socket>`：Unix domain socket 上的 detached manager，监督实例与 Unit |
+| 插件 SDK | crate `cocktail-plugin-sdk` | `crates/cocktail-plugin-sdk/src/lib.rs` | 插件开发接口 |
+| WASM 插件 | 4 个 `cdylib` | `crates/plugins/{watchdog,speclint,gameops,esplus}` | 事件订阅/规格校验/游戏运营/经济；CI 以 `wasm32-unknown-unknown` 构建 |
+| 管理端 | 静态站点（Vite + React） | `admin/`，`App.tsx` / `hashRoute.ts` | 页面/面板、WS 实时通道 |
+| .NET 插件宿主（可选） | `dotnet/Cocktail.PluginHost` | 外部进程 | 由 `COCKTAIL_PLUGIN_HOST` 指定；默认宿主是 WASM 进程内 |
+
+## 2. 两种运行时形态
+
+| 形态 | 默认平台 | 传输 | 行为 |
+|---|---|---|---|
+| embedded | Windows（Unix 可强制） | control ↔ `cocktail-init` 子进程 stdin/stdout JSON-RPC | control 退出时子进程随之退出；Windows 上 detached 被禁用 |
+| detached | Unix（Windows 禁用） | Unix domain socket | control 连接 `cocktail-runtime --serve`；control 重启不杀 manager，manager 崩溃由新 control 接管 |
+
+- embedded 由 `lib.rs` 的 `try_spawn_init()` 拉起，走 `init_client.rs` 与 supervisor。
+- detached 由 `runtime_host.rs` 管理：socket 不存在则拉起 `cocktail-runtime --serve`，断线 3s 重连；socket 路径默认 `$XDG_RUNTIME_DIR/cocktail/runtime-<deployment>.sock`，不可用时回退 `data/runtime.sock`。
+- 强制开关：`COCKTAIL_RUNTIME_EMBEDDED=1` 回到 embedded；`COCKTAIL_RUNTIME_DISABLED=1` 禁用 detached；Windows 上 `serve.rs` 明确拒绝 detached。
+- 进程内调用 `init_call()` 优先走 detached client，其次 supervisor，最后（仅测试构建）进程内直调；生产环境两者都不可用时返回错误。
+- 热接管：`instance::reattach_running()` 在启动时认回仍在跑的进程/容器；Windows 通过命名管道继续写控制台（init `--stdin-bridge`）。
+- **未验证**：真实 detached 接管、Windows 命名管道接管均未在本轮实测。
+
+```text
+                 浏览器（admin/ React SPA，hash 路由）
+                    │  HTTP /api/v1/*  +  WS /events/ws、/instances/{id}/logs/ws
+                    │  认证：HttpOnly Cookie / Bearer / ?token（下载·WS）
+                    ▼
+┌─────────────────────────────────────────────────────────────┐
+│ cocktail-control（Axum 0.8 + SQLite data/cocktail.db）       │
+│  auth 中间件(CSRF+RBAC+机器 Token+插件白名单) → handlers      │
+│  scheduler(15s) / reconciler(10s) / ops / plugin_bridge      │
+└───────┬───────────────────────────────┬─────────────────────┘
+        │ embedded: stdio JSON-RPC       │ detached(Unix): Unix socket
+        ▼                                ▼
+┌───────────────────────┐        ┌──────────────────────────────┐
+│ cocktail-init（子进程）│        │ cocktail-runtime --serve      │
+│ 实例进程/容器/文件/    │        │ 监督实例与 Unit              │
+│ JRE/备份/世界/7z       │        │ control 重启不退出            │
+└───────┬───────────────┘        └──────────────────────────────┘
+        │ spawn / docker|podman API
+        ▼
+   Minecraft Java 进程 / 容器 / 通用 Unit 进程
+        │
+        └─(远端)──► cocktail-agent ──WS /api/v1/agent/ws──► 主控
+```
+
+## 3. 启动链路
+
+`run_plane`（`crates/cocktail-control/src/lib.rs`）的执行顺序：
+
+1. 初始化 tracing（`RUST_LOG` 过滤）与数据库连接池（`data/cocktail.db`，`db.rs`）。
+2. 载入状态：**SQLite 优先**，`data/state.json` 仅作兼容迁移来源（`state.rs`）。
+3. `units::sync_snapshot`：把实例快照投影到 `units`/`unit_state`（见 §7 的缺陷说明）。
+4. 启动运行时宿主：detached（Unix 默认）或 embedded 子进程；失败时告警并继续（密钥等能力降级到本地文件）。
+5. 事件通道：`spawn_event_applier` + detached/init 事件消费者。
+6. `instance::reattach_running()` 认回运行中实例；`jobs::recover()` 收敛上次未完成的 Job。
+7. 周期任务：scheduler（15s）、reconciler（10s）、`ops::spawn`。
+8. 组装 Router：API + CORS + 安全响应头 + Trace（`api_router` / `app`）。
+9. 解析管理端静态目录 `resolve_web_root()`：`COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录 `web`、`../share/cocktail/web`。
+10. 绑定 `COCKTAIL_BIND`，默认 `0.0.0.0:11011`；非 loopback 仅打印告警，**不变更默认值**。
+
+## 4. 请求链路
+
+```text
+HTTP 请求
+  → TraceLayer
+  → 安全响应头中间件（hardening::security_headers）
+  → CORS（默认本机 5173/11011 四个来源 + COCKTAIL_CORS_ORIGINS，allow_credentials）
+  → DefaultBodyLimit（API 请求体上限 8 MiB；文件上传处理内另有 2 GiB 上限）
+  → auth_middleware：
+        取 token（Authorization Bearer → Cookie cocktail_token → 白名单路径的 ?token）
+        → 区分机器 Token（COCKTAIL_API_TOKEN=owner 级；插件 Token=受限 plugin 角色）
+        → 插件 Token 路径白名单校验
+        → 写请求 CSRF 校验（非机器 Token；比较 x-cocktail-csrf 与会话 csrf）
+        → required_perm(method, path) 计算权限词 → auth::can(role, perm)
+        → 注入 actor，进入 handler
+  → handler → 领域模块（instance/units/unit_driver/jobs/...）→ 运行时 RPC 或 SQLite
+```
+
+- 权限词由 `required_perm()`（`lib.rs`）按路径前缀/方法计算，角色 → 权限词映射在 `auth.rs::permissions()`；`can()` 对 superadmin 直通。
+- 公开路由（无鉴权，`lib.rs`）：`/health`、`/setup`、`/auth/login`、`/agent/ws`、`/update/status`、`/update/assets`、`/tutorials`。
+- 错误语义见 [API 文档](./api.md)；鉴权细节见 [安全文档](./security.md)。
+
+## 5. 状态与持久化
+
+**主存储：SQLite `data/cocktail.db`**（`db.rs`），20 张表：
+
+`panel_settings`、`admins`、`sessions`、`login_attempts`、`nodes`、`instances`、`netops_rules`、`player_profiles`、`global_bans`、`tickets`、`player_actions`、`audit_log`、`automations`、`jobs`、`job_deps`、`job_events`、`resource_locks`、`units`、`unit_state`、`unit_instances`。
+
+- `data/state.json` 是兼容快照：每次 persist 仍写，但启动读 SQLite；JSON 仅用于迁移。**不要把它当主存储**。
+- 审计双写：SQLite `audit_log`（主查询，支持 action/instance/actor/q 过滤）+ `data/audit.jsonl`（兼容追加）；旧 jsonl 启动时迁入 SQLite 并改名 `.migrated`。
+- 密钥：`data/master.key`；passphrase 模式另有 `data/master.salt`。Unix 0600，Windows 无 ACL 处理（**未验证**）。
+
+## 6. 实例状态机与 reconcile
+
+- 实例主数据在 `instances` 表；工作目录 `data/instances/<id>/`。
+- 观测状态由控制面内存 + `unit_state` 投影维护；启动/停止动作经 init/runtime 执行后写回。
+- `reconciler` 每 10s 对齐观测与期望；`scheduler` 每 15s 触发计划任务。
+- 远端实例：节点离线 120s 后回收 Starting/Stopping 卡死状态（`instance/registry.rs`）。
+- 已知缺陷（审计 M 章）：
+  - 删除实例只移除记录并停止进程，不删数据/备份/计划任务 → 磁盘泄漏、悬空计划（A-13，未见修复）。
+  - 进程 spawn 失败后残留 Starting（A-07）**未复核**。
+  - 崩溃后 2s 无限重启，无退避（A-15）**未复核**。
+  - `server.properties` 运行中改端口可能与实际监听漂移（A-12，未见修复）。
+  - Windows 磁盘预检走 `df` 导致静默失效（A-16，未见修复）。
+
+## 7. Unit / Job / Driver 状态机
+
+### 7.1 Unit
+
+- Unit 是通用被管对象（`units` 表 + `unit_state` + `unit_instances`）。现状：Minecraft 实例会投影为 Unit，`units` 表**仍是 instances 的只读投影**（B-17，设计如此，P3b 前不消除）。
+- 通用 Unit 由 `kind`（`service` / `container`）+ `driver`（`process` / `container`）+ `spec` 描述；`desired` 为 `active` / `inactive`。
+- 创建/PUT 时 `desired=active` **会**触发 activate/deactivate Job（B-15 已修）；若激活失败，创建请求返回 502 `unit ... created but activation failed`。显式 `/activate` 仍可用。
+
+### 7.2 Driver
+
+| Driver | 适用 kind | 主要字段 |
+|---|---|---|
+| `process` | service | `command`、`args`、`workdir`、`port`、`stop_mode`、`grace_secs` |
+| `container` | container | `image`、`engine`（docker/podman）、`command`、`args`、`workdir`、`port`、`container_port`、`memory_mib`、`cpu_limit`、`env`、`stop_mode`、`grace_secs` |
+
+- 停止默认 `graceful`，超过 `grace_secs`（默认 30，范围 1–3600）补发 force；容器场景 `stop_mode/grace_secs` 目前只是控制面预算，运行时仍 `stop+remove`（有缺陷）。
+- 启动前端口预检；有 `port` 时 TCP readiness 探针最多 5s（200ms 间隔），未就绪不写 `healthy`。
+- reconcile 按 `UnitSpec.restart.policy` 指数退避（2/4/8…上限 60s，单周期最多 5 次）；attempts 仅进程内，控制面重启清零。
+- Unit 日志：`data/logs/<safe_id>.console.log`，经 `GET /api/v1/system/units/{id}/logs` 读取。
+- 容器名 `cocktail-unit-<id 前 12>`；`container` driver 的 workdir 需绝对路径，相对路径会被当 bind mount 导致启动失败（B-10，**未实测**）。
+
+### 7.3 Job
+
+- `JobState` 13 态：`queued` / `blocked` / `ready` / `leased` / `dispatched` / `running` / `cancelling` / `succeeded` / `failed` / `timed_out` / `cancelled` / `unknown` / `superseded`；合法迁移表在 `crates/cocktail-unit/src/state.rs`。
+- 单 Job 执行预算 `COCKTAIL_JOB_TIMEOUT_SECS`（默认 1800s）；超时收敛为 `timed_out`。
+- 运行中取消为 best-effort：置内存取消标志，watchdog 每 500ms 轮询并收敛为 `cancelled`；控制面重启后未完成 Job 由 `jobs::recover()` 收敛为 `cancelled`/`unknown`。
+- `COCKTAIL_JOBS=0` 可关闭 Job 记录并退回直执行。
+- 幂等：请求可带 `Idempotency-Key`；unknown 状态的 Job 需换新 key 重试。
+
+## 8. 备份与世界导出流程
+
+- **备份**：由 `cocktail-init` 生成 zip，落在 `data/backups/<instance_id>/`；创建/删除/恢复/预览经 `/instances/{id}/backups*`。
+- **恢复**：解压到 `.cocktail/tmp/` staging → 成功后 rename 原子替换 → 失败回滚（`cocktail-init/src/files.rs`）。"恢复前自动快照"**未验证**，文档不得作为保证。
+- **世界导出**：写 `data/exports/`，与备份目录隔离（A-02 修复）；下载走 `/worlds/{world}/download`。
+- **有缺陷**：世界重置直接 `remove_dir_all`，无确认/备份（A-02 修复未覆盖重置）；备份 ID 同秒覆盖风险（A-09）未复核；计划任务失败有 60s 重试与连续 5 次自动停用（A-04 已修），但失败历史仅进程内存。
+- 备份格式仅本地 zip；S3/WebDAV/内容寻址在 `experimental/`，**未接线**。
+
+## 9. 插件宿主（WASM + .NET）
+
+- 宿主默认进程内 WASM（Extism），host 标识 `wasm://in-process`；`COCKTAIL_PLUGIN_HOST` 可指向 .NET 宿主 `dotnet/Cocktail.PluginHost`。
+- 目录：`COCKTAIL_PLUGIN_DIR`（默认 `data/plugins`）、`data/extensions`、状态 `data/plugin-state.json`；`COCKTAIL_PLUGIN_AUTOSTART=1` 默认自启动。
+- 事件：默认只转发状态类事件；`COCKTAIL_PLUGIN_EVENTS=all|1` 才转发日志/指标/下载进度。
+- 扩展 API：`/extensions`（列表/重载/启停）、插件 UI/API 代理 `any /api/v1/ext/{plugin_id}/{*rest}`。
+- 插件机器 Token：`COCKTAIL_PLUGIN_TOKEN` 或自动生成 `data/.plugin-token`；对应受限 `plugin` 角色 + 路径白名单（`/instances*` 全量、`/nodes` 只读、`/events` 只读、`/tutorials`、`/health`）。
+- 插件包无签名；插件 Token 仍可读实例文件与环境（已知安全边界，见 [安全文档](./security.md)）。
+
+## 10. 多节点 Agent
+
+- `cocktail-agent` 以 `COCKTAIL_PLANE`（默认 `http://127.0.0.1:11011`）+ 必填 `COCKTAIL_NODE_TOKEN` 连接 `/api/v1/agent/ws`。
+- 协议版本在 `cocktail-shared/src/proto.rs`；现状为心跳 + 命令下发（Apply/Stop/Command）。
+- 已知缺陷：seq/ack 未持久化、心跳无超时、agent 重启不 adopt 运行中实例（B-11/B-18，**未复核**）；远端 Starting/Stopping 120s 回收已实现（A-05 已修）。
+- 远端网络监控是否存在**未复核**（部分旧评审说法可能已过时）；跨节点克隆只落本地（A-14）。
+
+## 11. 失败语义与已知缺陷汇总
+
+| 场景 | 当前语义 | 状态 |
+|---|---|---|
+| 控制面重启 | 实例进程被热接管；未完成 Job → cancelled/unknown；Unit 重启计数清零 | 可用（真实接管未实测） |
+| 运行时（init/manager）不可用 | `init_call` 返回错误，调用方决定是否降级；密钥等有本地文件回退 | 可用 |
+| 实例崩溃 | 2s 无限重启，无退避 | **有缺陷**（未复核） |
+| 远端节点离线 | 120s 后回收 Starting/Stopping | 可用 |
+| 插件宿主崩溃 | 事件转发停止；autostart 负责重启 | 未验证 |
+| 服务停止 | 默认优雅，超时 force；容器 stop 失败仍写 inactive | **有缺陷**（B-03 未复核） |
+| 长任务超时 | Job `timed_out`；HTTP 请求同步等待（embedded） | 可用 |
+
+**未接线能力**（不得写入功能表）：SSO/OIDC/LDAP、自定义 RBAC/API Key、S3/WebDAV 备份、Prometheus/告警/诊断、Webhook 重试、OpenAPI 契约、i18n、workflow 引擎。清单见 `experimental/README.md`。
+
+## 12. 相关文档
+
+- 部署与运维：[operations.md](./operations.md)
+- 安全模型与边界：[security.md](./security.md)
+- Unit/Job/Driver 使用：[units.md](./units.md)
+- API 端点与错误约定：[api.md](./api.md)
