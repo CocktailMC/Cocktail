@@ -167,6 +167,8 @@ struct ContainerStatus {
     name: String,
     #[allow(dead_code)]
     engine: String,
+    #[serde(default)]
+    exists: bool,
     running: bool,
     pid: u32,
 }
@@ -260,32 +262,31 @@ fn discard_events() -> tokio::sync::broadcast::Sender<InstanceEvent> {
     tokio::sync::broadcast::channel(16).0
 }
 
-#[allow(clippy::too_many_arguments)]
 fn observe(
     state: &SharedState,
-    id: &str,
+    unit: &units::UnitView,
     active: &str,
     sub: &str,
     healthy: Option<bool>,
     pid: Option<u32>,
-    node: Option<&str>,
     error: Option<&str>,
 ) {
-    let result = (|| -> anyhow::Result<()> {
-        let conn = state.db.try_conn().map_err(anyhow::Error::from)?;
-        units::set_observed(&conn, id, active, sub, healthy, pid, None, node, error)
-    })();
-    if let Err(e) = result {
-        tracing::warn!(error = %e, unit = id, "failed to persist unit observation");
+    if let Err(e) = record_observation(state, unit, active, sub, healthy, pid, error) {
+        tracing::warn!(error = %e, unit = %unit.id, "failed to persist unit observation");
     }
 }
 
-fn set_desired(state: &SharedState, id: &str, desired: DesiredState) {
-    if let Ok(conn) = state.db.try_conn()
-        && let Err(e) = units::set_desired(&conn, id, desired)
-    {
-        tracing::warn!(error = %e, unit = id, "failed to persist desired state");
-    }
+fn record_observation(
+    state: &SharedState,
+    unit: &units::UnitView,
+    active: &str,
+    sub: &str,
+    healthy: Option<bool>,
+    pid: Option<u32>,
+    error: Option<&str>,
+) -> anyhow::Result<()> {
+    let mut conn = state.db.try_conn()?;
+    units::set_observed(&mut conn, unit, active, sub, healthy, pid, None, error)
 }
 
 /// 把 Unit 的关键状态转换发布到实时事件流（B-08 可观测性出口）。
@@ -491,9 +492,7 @@ async fn adopt_existing(
     let last_pid = unit.instances.first().and_then(|row| row.pid);
     if let Some(pid) = last_pid
         && process::pid_is_alive(pid).await?
-        && process::process_matches(pid, None, workdir)
-            .await
-            .unwrap_or(false)
+        && process::process_matches(pid, None, workdir).await?
     {
         let handle = process::adopt_running(
             safe_instance_id(&unit.id),
@@ -517,12 +516,36 @@ async fn adopt_existing(
     Ok(None)
 }
 
-pub async fn activate(state: &SharedState, id: &str) -> anyhow::Result<()> {
-    let (unit, _spec, cfg) = load_spec(state, id)?;
-    set_desired(state, id, DesiredState::Active);
-    match cfg {
-        DriverConfig::Process(cfg) => activate_process(state, id, &unit, &cfg).await,
-        DriverConfig::Container(cfg) => activate_container(state, id, &unit, &cfg).await,
+pub async fn apply_desired(
+    state: &SharedState,
+    id: &str,
+    desired: DesiredState,
+    expected: Option<u64>,
+) -> anyhow::Result<()> {
+    let (mut unit, _spec, cfg) = load_spec(state, id)?;
+    if let Some(generation) = expected {
+        anyhow::ensure!(
+            units::target_generation(&unit, desired) == generation,
+            "unit {id} changed before dispatch"
+        );
+    }
+    {
+        let conn = state.db.try_conn()?;
+        units::set_desired(&conn, &mut unit, desired)?;
+    }
+    match (desired, cfg) {
+        (DesiredState::Active, DriverConfig::Process(cfg)) => {
+            activate_process(state, id, &unit, &cfg).await
+        }
+        (DesiredState::Active, DriverConfig::Container(cfg)) => {
+            activate_container(state, id, &unit, &cfg).await
+        }
+        (DesiredState::Inactive, DriverConfig::Process(cfg)) => {
+            deactivate_process(state, id, &unit, &cfg).await
+        }
+        (DesiredState::Inactive, DriverConfig::Container(cfg)) => {
+            deactivate_container(state, id, &unit, &cfg).await
+        }
     }
 }
 
@@ -534,21 +557,19 @@ async fn activate_process(
 ) -> anyhow::Result<()> {
     let workdir = workdir_for(id, cfg.workdir.as_deref());
     std::fs::create_dir_all(&workdir)?;
-    let node = unit.node_id.as_deref();
 
     let existing = { state.unit_runtime.read().await.get(id).cloned() };
     if let Some(handle) = existing {
         if handle.available().await {
-            observe(
+            record_observation(
                 state,
-                id,
+                unit,
                 "active",
                 "running",
                 Some(true),
                 Some(handle.child_id),
-                node,
                 None,
-            );
+            )?;
             clear_restart(id);
             return Ok(());
         }
@@ -556,16 +577,15 @@ async fn activate_process(
     }
 
     if let Some(handle) = adopt_existing(state, unit, cfg, &workdir).await? {
-        observe(
+        record_observation(
             state,
-            id,
+            unit,
             "active",
             "running",
             Some(true),
             Some(handle.child_id),
-            node,
             None,
-        );
+        )?;
         clear_restart(id);
         return Ok(());
     }
@@ -574,19 +594,18 @@ async fn activate_process(
     if let Err(e) = ensure_port_free(cfg.port) {
         observe(
             state,
-            id,
+            unit,
             "failed",
             "start",
             Some(false),
             None,
-            node,
             Some(&e.to_string()),
         );
         emit_unit_event(state, id, format!("[start] port precheck failed: {e}"));
         return Err(e);
     }
 
-    observe(state, id, "activating", "start", None, None, node, None);
+    record_observation(state, unit, "activating", "start", None, None, None)?;
     let runtime_id = safe_instance_id(id);
     let launched = process::launch(
         runtime_id,
@@ -609,12 +628,11 @@ async fn activate_process(
                 let _ = handle.stop(StopMode::Force).await;
                 observe(
                     state,
-                    id,
+                    unit,
                     "failed",
                     "start",
                     Some(false),
                     Some(pid),
-                    node,
                     Some(&e.to_string()),
                 );
                 emit_unit_event(state, id, format!("[start] readiness failed: {e}"));
@@ -625,28 +643,26 @@ async fn activate_process(
                 .write()
                 .await
                 .insert(id.to_string(), Arc::new(handle));
-            observe(
+            record_observation(
                 state,
-                id,
+                unit,
                 "active",
                 "running",
                 Some(true),
                 Some(pid),
-                node,
                 None,
-            );
+            )?;
             clear_restart(id);
             Ok(())
         }
         Err(e) => {
             observe(
                 state,
-                id,
+                unit,
                 "failed",
                 "start",
                 Some(false),
                 None,
-                node,
                 Some(&e.to_string()),
             );
             emit_unit_event(state, id, format!("[start] launch failed: {e}"));
@@ -663,7 +679,6 @@ async fn activate_container(
 ) -> anyhow::Result<()> {
     let workdir = workdir_for(id, cfg.workdir.as_deref());
     std::fs::create_dir_all(&workdir)?;
-    let node = unit.node_id.as_deref();
     let name = unit_container_name(id);
     let container_port = if cfg.container_port == 0 {
         cfg.port
@@ -676,19 +691,18 @@ async fn activate_container(
     if let Err(e) = ensure_port_free(cfg.port) {
         observe(
             state,
-            id,
+            unit,
             "failed",
             "start",
             Some(false),
             None,
-            node,
             Some(&e.to_string()),
         );
         emit_unit_event(state, id, format!("[start] port precheck failed: {e}"));
         return Err(e);
     }
 
-    observe(state, id, "activating", "start", None, None, node, None);
+    record_observation(state, unit, "activating", "start", None, None, None)?;
     let result: anyhow::Result<ContainerStatus> = async {
         let value = crate::init_call(
             "container.unit_spawn",
@@ -721,39 +735,36 @@ async fn activate_container(
                 .await;
                 observe(
                     state,
-                    id,
+                    unit,
                     "failed",
                     "start",
                     Some(false),
                     Some(status.pid),
-                    node,
                     Some(&e.to_string()),
                 );
                 emit_unit_event(state, id, format!("[start] readiness failed: {e}"));
                 return Err(e);
             }
-            observe(
+            record_observation(
                 state,
-                id,
+                unit,
                 "active",
                 "running",
                 Some(true),
                 Some(status.pid),
-                node,
                 None,
-            );
+            )?;
             clear_restart(id);
             Ok(())
         }
         Ok(_) => {
             observe(
                 state,
-                id,
+                unit,
                 "failed",
                 "start",
                 Some(false),
                 None,
-                node,
                 Some("container did not stay running"),
             );
             emit_unit_event(state, id, "[start] container exited immediately");
@@ -762,12 +773,11 @@ async fn activate_container(
         Err(e) => {
             observe(
                 state,
-                id,
+                unit,
                 "failed",
                 "start",
                 Some(false),
                 None,
-                node,
                 Some(&e.to_string()),
             );
             emit_unit_event(state, id, format!("[start] container spawn failed: {e}"));
@@ -777,11 +787,16 @@ async fn activate_container(
 }
 
 pub async fn deactivate(state: &SharedState, id: &str) -> anyhow::Result<()> {
-    let (unit, _spec, cfg) = load_spec(state, id)?;
-    set_desired(state, id, DesiredState::Inactive);
-    match cfg {
-        DriverConfig::Process(cfg) => deactivate_process(state, id, &unit, &cfg).await,
-        DriverConfig::Container(cfg) => deactivate_container(state, id, &unit, &cfg).await,
+    apply_desired(state, id, DesiredState::Inactive, None).await
+}
+
+async fn forget_handle(state: &SharedState, id: &str, handle: &Arc<process::ProcessHandle>) {
+    let mut handles = state.unit_runtime.write().await;
+    if handles
+        .get(id)
+        .is_some_and(|current| Arc::ptr_eq(current, handle))
+    {
+        handles.remove(id);
     }
 }
 
@@ -792,9 +807,8 @@ async fn deactivate_process(
     cfg: &ProcessSpec,
 ) -> anyhow::Result<()> {
     let workdir = workdir_for(id, cfg.workdir.as_deref());
-    let node = unit.node_id.as_deref();
     let mode = cfg.resolved_stop_mode()?;
-    let mut handle = state.unit_runtime.write().await.remove(id);
+    let mut handle = state.unit_runtime.read().await.get(id).cloned();
     if handle.is_none() {
         handle = adopt_existing(state, unit, cfg, &workdir).await?;
     }
@@ -804,19 +818,19 @@ async fn deactivate_process(
             // B-03：停止失败保留 failed + last_error，不把期望状态伪装成已停止。
             observe(
                 state,
-                id,
+                unit,
                 "failed",
                 "stop",
                 Some(false),
                 Some(pid),
-                node,
                 Some(&e.to_string()),
             );
             emit_unit_event(state, id, format!("[stop] failed: {e}"));
             return Err(e);
         }
+        forget_handle(state, id, &handle).await;
     }
-    observe(state, id, "inactive", "dead", None, None, node, None);
+    record_observation(state, unit, "inactive", "dead", None, None, None)?;
     clear_restart(id);
     emit_unit_event(state, id, "[stop] inactive");
     Ok(())
@@ -828,7 +842,6 @@ async fn deactivate_container(
     unit: &units::UnitView,
     cfg: &ContainerSpec,
 ) -> anyhow::Result<()> {
-    let node = unit.node_id.as_deref();
     let name = unit_container_name(id);
     // stop_mode/grace_secs 先做校验：当前 cocktail-init 的 unit_stop 固定
     // stop+remove，不下发模式；保留字段语义供后续 init 支持（B-02 限制）。
@@ -841,7 +854,7 @@ async fn deactivate_container(
     .await;
     match result {
         Ok(_) => {
-            observe(state, id, "inactive", "dead", None, None, node, None);
+            record_observation(state, unit, "inactive", "dead", None, None, None)?;
             clear_restart(id);
             emit_unit_event(state, id, "[stop] inactive");
             Ok(())
@@ -850,12 +863,11 @@ async fn deactivate_container(
             // B-03：容器 stop 失败不能吞掉——容器可能仍在运行并占端口。
             observe(
                 state,
-                id,
+                unit,
                 "failed",
                 "stop",
                 Some(false),
                 None,
-                node,
                 Some(&e.to_string()),
             );
             emit_unit_event(state, id, format!("[stop] container stop failed: {e}"));
@@ -920,7 +932,6 @@ fn apply_restart_decision(
     reason: &str,
     decision: RestartDecision,
 ) -> bool {
-    let node = unit.node_id.as_deref();
     match decision {
         RestartDecision::Go { attempt, max } => {
             let message = format!(
@@ -929,12 +940,11 @@ fn apply_restart_decision(
             );
             observe(
                 state,
-                &unit.id,
+                unit,
                 "activating",
                 "backoff",
                 None,
                 None,
-                node,
                 Some(&message),
             );
             emit_unit_event(state, &unit.id, format!("[restart] {message}"));
@@ -959,12 +969,11 @@ fn apply_restart_decision(
         } => {
             observe(
                 state,
-                &unit.id,
+                unit,
                 "activating",
                 "backoff",
                 None,
                 None,
-                node,
                 Some(&format!(
                     "{reason}; restart {attempt}/{max} not yet due, retrying in {next_in_secs}s"
                 )),
@@ -983,12 +992,11 @@ fn apply_restart_decision(
             );
             observe(
                 state,
-                &unit.id,
+                unit,
                 "failed",
                 "exited",
                 Some(false),
                 None,
-                node,
                 Some(&message),
             );
             if notify {
@@ -1020,7 +1028,6 @@ async fn reconcile_process(
 ) {
     let workdir = workdir_for(&unit.id, cfg.workdir.as_deref());
     let desired_active = unit.desired == "active";
-    let node = unit.node_id.as_deref();
 
     let handle = state.unit_runtime.read().await.get(&unit.id).cloned();
     if let Some(handle) = handle {
@@ -1028,17 +1035,22 @@ async fn reconcile_process(
             if desired_active {
                 observe(
                     state,
-                    &unit.id,
+                    unit,
                     "active",
                     "running",
                     Some(true),
                     Some(handle.child_id),
-                    node,
                     None,
                 );
                 clear_restart(&unit.id);
             } else {
-                let _ = deactivate(state, &unit.id).await;
+                let _ = apply_desired(
+                    state,
+                    &unit.id,
+                    DesiredState::Inactive,
+                    Some(unit.generation),
+                )
+                .await;
             }
             return;
         }
@@ -1050,12 +1062,11 @@ async fn reconcile_process(
             Ok(Some(handle)) => {
                 observe(
                     state,
-                    &unit.id,
+                    unit,
                     "active",
                     "running",
                     Some(true),
                     Some(handle.child_id),
-                    node,
                     None,
                 );
                 clear_restart(&unit.id);
@@ -1089,16 +1100,39 @@ async fn reconcile_process(
             }
         }
     } else {
-        if let Ok(Some(_)) = adopt_existing(state, unit, cfg, &workdir).await {
-            let _ = deactivate(state, &unit.id).await;
-        } else if unit
-            .state
-            .as_ref()
-            .is_some_and(|state| state.active_state != "inactive")
-        {
-            observe(state, &unit.id, "inactive", "dead", None, None, node, None);
+        match adopt_existing(state, unit, cfg, &workdir).await {
+            Ok(Some(_)) => {
+                let _ = apply_desired(
+                    state,
+                    &unit.id,
+                    DesiredState::Inactive,
+                    Some(unit.generation),
+                )
+                .await;
+            }
+            Ok(None) => {
+                if unit
+                    .state
+                    .as_ref()
+                    .is_some_and(|s| s.active_state != "inactive")
+                {
+                    observe(state, unit, "inactive", "dead", None, None, None);
+                }
+                clear_restart(&unit.id);
+            }
+            Err(e) => {
+                let pid = unit.instances.first().and_then(|row| row.pid);
+                observe(
+                    state,
+                    unit,
+                    "unknown",
+                    "observe",
+                    Some(false),
+                    pid,
+                    Some(&e.to_string()),
+                );
+            }
         }
-        clear_restart(&unit.id);
     }
 }
 
@@ -1109,19 +1143,17 @@ async fn reconcile_container(
     cfg: &ContainerSpec,
 ) {
     let desired_active = unit.desired == "active";
-    let node = unit.node_id.as_deref();
     let status = match container_status(&unit.id, cfg).await {
         Ok(status) => status,
         Err(e) => {
             // B-04/B-08：观测失败不能继续假装 active/healthy。
             observe(
                 state,
-                &unit.id,
+                unit,
                 "unknown",
                 "observe",
                 Some(false),
                 None,
-                node,
                 Some(&format!("container status unavailable: {e}")),
             );
             emit_unit_event(
@@ -1136,17 +1168,22 @@ async fn reconcile_container(
         if desired_active {
             observe(
                 state,
-                &unit.id,
+                unit,
                 "active",
                 "running",
                 Some(true),
                 Some(status.pid),
-                node,
                 None,
             );
             clear_restart(&unit.id);
         } else {
-            let _ = deactivate(state, &unit.id).await;
+            let _ = apply_desired(
+                state,
+                &unit.id,
+                DesiredState::Inactive,
+                Some(unit.generation),
+            )
+            .await;
         }
     } else if desired_active {
         let reason = "container is no longer running";
@@ -1157,13 +1194,21 @@ async fn reconcile_container(
             tracing::warn!(error = %e, unit = unit.id, "container restart attempt failed");
             emit_unit_event(state, &unit.id, format!("[restart] attempt failed: {e}"));
         }
+    } else if status.exists {
+        let _ = apply_desired(
+            state,
+            &unit.id,
+            DesiredState::Inactive,
+            Some(unit.generation),
+        )
+        .await;
     } else {
         if unit
             .state
             .as_ref()
             .is_some_and(|state| state.active_state != "inactive")
         {
-            observe(state, &unit.id, "inactive", "dead", None, None, node, None);
+            observe(state, unit, "inactive", "dead", None, None, None);
         }
         clear_restart(&unit.id);
     }
@@ -1187,7 +1232,6 @@ pub async fn refresh(state: &SharedState, id: &str) {
     let Ok(cfg) = parse_config(&spec) else {
         return;
     };
-    let node = unit.node_id.as_deref();
     match cfg {
         DriverConfig::Process(cfg) => {
             let workdir = workdir_for(id, cfg.workdir.as_deref());
@@ -1196,12 +1240,11 @@ pub async fn refresh(state: &SharedState, id: &str) {
                 if handle.available().await {
                     observe(
                         state,
-                        id,
+                        &unit,
                         "active",
                         "running",
                         Some(true),
                         Some(handle.child_id),
-                        node,
                         None,
                     );
                     return;
@@ -1211,12 +1254,11 @@ pub async fn refresh(state: &SharedState, id: &str) {
             match adopt_existing(state, &unit, &cfg, &workdir).await {
                 Ok(Some(handle)) => observe(
                     state,
-                    id,
+                    &unit,
                     "active",
                     "running",
                     Some(true),
                     Some(handle.child_id),
-                    node,
                     None,
                 ),
                 Ok(None) => {
@@ -1224,12 +1266,11 @@ pub async fn refresh(state: &SharedState, id: &str) {
                     if unit.desired == "active" {
                         observe(
                             state,
-                            id,
+                            &unit,
                             "failed",
                             "exited",
                             Some(false),
                             None,
-                            node,
                             Some("process is no longer running"),
                         );
                     } else if unit
@@ -1237,18 +1278,17 @@ pub async fn refresh(state: &SharedState, id: &str) {
                         .as_ref()
                         .is_some_and(|state| state.active_state != "inactive")
                     {
-                        observe(state, id, "inactive", "dead", None, None, node, None);
+                        observe(state, &unit, "inactive", "dead", None, None, None);
                     }
                 }
                 Err(e) => {
                     observe(
                         state,
-                        id,
+                        &unit,
                         "failed",
                         "observe",
                         Some(false),
                         None,
-                        node,
                         Some(&format!("process observation failed: {e}")),
                     );
                 }
@@ -1259,41 +1299,48 @@ pub async fn refresh(state: &SharedState, id: &str) {
                 if status.running {
                     observe(
                         state,
-                        id,
+                        &unit,
                         "active",
                         "running",
                         Some(true),
                         Some(status.pid),
-                        node,
                         None,
                     );
                 } else if unit.desired == "active" {
                     observe(
                         state,
-                        id,
+                        &unit,
                         "failed",
                         "exited",
                         Some(false),
                         None,
-                        node,
                         Some("container is no longer running"),
+                    );
+                } else if status.exists {
+                    observe(
+                        state,
+                        &unit,
+                        "failed",
+                        "stop",
+                        Some(false),
+                        None,
+                        Some("stopped container still exists"),
                     );
                 } else if unit
                     .state
                     .as_ref()
                     .is_some_and(|state| state.active_state != "inactive")
                 {
-                    observe(state, id, "inactive", "dead", None, None, node, None);
+                    observe(state, &unit, "inactive", "dead", None, None, None);
                 }
             }
             Err(e) => observe(
                 state,
-                id,
+                &unit,
                 "unknown",
                 "observe",
                 Some(false),
                 None,
-                node,
                 Some(&format!("container status unavailable: {e}")),
             ),
         },
@@ -1301,7 +1348,7 @@ pub async fn refresh(state: &SharedState, id: &str) {
 }
 
 /// Job 超时/取消后的 best-effort 收尾：停止 runtime 侧执行体（不改 desired）。
-pub async fn abort_after_timeout(state: &SharedState, id: &str) {
+pub async fn abort_after_timeout(state: &SharedState, id: &str, generation: u64) {
     let Ok(conn) = state.db.try_conn() else {
         return;
     };
@@ -1309,7 +1356,7 @@ pub async fn abort_after_timeout(state: &SharedState, id: &str) {
         return;
     };
     drop(conn);
-    if !units::is_generic(id) {
+    if !units::is_generic(id) || unit.generation != generation {
         return;
     }
     let Ok(spec) = units::generic_spec(&unit) else {
@@ -1318,11 +1365,10 @@ pub async fn abort_after_timeout(state: &SharedState, id: &str) {
     let Ok(cfg) = parse_config(&spec) else {
         return;
     };
-    let node = unit.node_id.as_deref();
     match cfg {
         DriverConfig::Process(cfg) => {
             let workdir = workdir_for(id, cfg.workdir.as_deref());
-            let mut handle = state.unit_runtime.write().await.remove(id);
+            let mut handle = state.unit_runtime.read().await.get(id).cloned();
             if handle.is_none() {
                 handle = adopt_existing(state, &unit, &cfg, &workdir)
                     .await
@@ -1331,26 +1377,30 @@ pub async fn abort_after_timeout(state: &SharedState, id: &str) {
             }
             if let Some(handle) = handle {
                 let pid = handle.child_id;
-                let _ = handle.stop(StopMode::Force).await;
+                let detail = match handle.stop(StopMode::Force).await {
+                    Ok(()) => {
+                        forget_handle(state, id, &handle).await;
+                        "job interrupted; process stop issued".to_string()
+                    }
+                    Err(e) => format!("job interrupted; process stop failed: {e}"),
+                };
                 observe(
                     state,
-                    id,
+                    &unit,
                     "failed",
                     "timeout",
                     Some(false),
                     Some(pid),
-                    node,
-                    Some("job timed out or was cancelled; process force-stopped"),
+                    Some(&detail),
                 );
             } else {
                 observe(
                     state,
-                    id,
+                    &unit,
                     "failed",
                     "timeout",
                     Some(false),
                     None,
-                    node,
                     Some("job timed out or was cancelled; process state is unknown"),
                 );
             }
@@ -1369,12 +1419,11 @@ pub async fn abort_after_timeout(state: &SharedState, id: &str) {
             };
             observe(
                 state,
-                id,
+                &unit,
                 "failed",
                 "timeout",
                 Some(false),
                 None,
-                node,
                 Some(&detail),
             );
             emit_unit_event(state, id, format!("[job] {detail}"));

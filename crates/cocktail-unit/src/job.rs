@@ -85,10 +85,22 @@ impl Job {
     /// 标记开始执行。只允许从 `Queued`（P1 embedded 捷径）或 `Ready`
     /// 进入；状态校验失败时返回错误，由调用方决定是否放弃执行。
     pub fn start(&mut self) -> Result<(), crate::TransitionError> {
+        if self.state == JobState::Running {
+            return Ok(());
+        }
         crate::ensure_transition(self.state, JobState::Running)?;
         self.state = JobState::Running;
         self.started_at = Some(Utc::now());
         self.attempts = self.attempts.saturating_add(1);
+        Ok(())
+    }
+
+    pub fn request_cancel(&mut self) -> Result<(), crate::TransitionError> {
+        crate::ensure_transition(self.state, JobState::Cancelling)?;
+        if self.state != JobState::Cancelling {
+            self.state = JobState::Cancelling;
+            self.error = Some("cancellation requested".into());
+        }
         Ok(())
     }
 
@@ -99,6 +111,24 @@ impl Job {
         result: Option<String>,
         error: Option<String>,
     ) -> Result<(), crate::TransitionError> {
+        if !(state.is_terminal() || state == JobState::Unknown)
+            || (state == JobState::Succeeded) != result.is_some()
+            || (result.is_some() && error.is_some())
+        {
+            return Err(crate::TransitionError {
+                from: self.state,
+                to: state,
+            });
+        }
+        if self.state == state {
+            if self.result == result && self.error == error {
+                return Ok(());
+            }
+            return Err(crate::TransitionError {
+                from: self.state,
+                to: state,
+            });
+        }
         crate::ensure_transition(self.state, state)?;
         self.state = state;
         self.result = result;
@@ -142,6 +172,51 @@ mod tests {
         assert!(job.is_terminal());
         assert!(job.finished_at.is_some());
         assert!(job.error.is_none());
+    }
+
+    #[test]
+    fn duplicate_transitions_preserve_first_write() {
+        let mut job = job();
+        job.start().unwrap();
+        let started = job.started_at;
+        job.start().unwrap();
+        assert_eq!(job.started_at, started);
+        assert_eq!(job.attempts, 1);
+        job.finish(JobState::Succeeded, Some("null".into()), None)
+            .unwrap();
+        let finished = job.finished_at;
+        job.finish(JobState::Succeeded, Some("null".into()), None)
+            .unwrap();
+        assert!(
+            job.finish(JobState::Succeeded, Some("42".into()), None)
+                .is_err()
+        );
+        assert_eq!(job.result.as_deref(), Some("null"));
+        assert_eq!(job.finished_at, finished);
+    }
+
+    #[test]
+    fn finish_checks_result_and_state_before_mutating() {
+        let mut job = job();
+        assert!(job.finish(JobState::Running, None, None).is_err());
+        job.start().unwrap();
+        assert!(job.finish(JobState::Succeeded, None, None).is_err());
+        assert!(
+            job.finish(JobState::Failed, Some("1".into()), None)
+                .is_err()
+        );
+        assert!(
+            job.finish(JobState::Succeeded, Some("1".into()), Some("x".into()))
+                .is_err()
+        );
+        assert_eq!(job.state, JobState::Running);
+        job.finish(JobState::Unknown, None, Some("lost".into()))
+            .unwrap();
+        assert!(job.finished_at.is_none());
+        job.finish(JobState::Succeeded, Some("null".into()), None)
+            .unwrap();
+        assert!(job.error.is_none());
+        assert!(job.finished_at.is_some());
     }
 
     #[test]

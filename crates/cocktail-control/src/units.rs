@@ -676,34 +676,62 @@ pub fn delete_generic(conn: &Connection, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub fn target_generation(unit: &UnitView, desired: cocktail_unit::DesiredState) -> u64 {
+    unit.generation
+        .saturating_add(u64::from(unit.desired != desired.as_str()))
+}
+
 pub fn set_desired(
     conn: &Connection,
-    id: &str,
+    unit: &mut UnitView,
     desired: cocktail_unit::DesiredState,
 ) -> anyhow::Result<()> {
+    let generation = target_generation(unit, desired);
+    let mut spec = generic_spec(unit)?;
+    spec.desired = desired;
+    let now = Utc::now().to_rfc3339();
     let changed = conn.execute(
-        "UPDATE units SET desired = ?1, generation = generation + 1, updated_at = ?2
-         WHERE id = ?3",
-        params![desired.as_str(), Utc::now().to_rfc3339(), id],
+        "UPDATE units SET desired = ?1, generation = ?2, updated_at = ?3, spec = ?4
+         WHERE id = ?5 AND generation = ?6",
+        params![
+            desired.as_str(),
+            generation,
+            now,
+            serde_json::to_string(&spec)?,
+            &unit.id,
+            unit.generation
+        ],
     )?;
-    anyhow::ensure!(changed == 1, "unit not found");
+    anyhow::ensure!(changed == 1, "unit {} changed before dispatch", unit.id);
+    unit.generation = generation;
+    unit.desired = desired.as_str().into();
+    unit.updated_at = now;
+    unit.spec = serde_json::to_value(spec)?;
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn set_observed(
-    conn: &Connection,
-    id: &str,
+    conn: &mut Connection,
+    unit: &UnitView,
     active_state: &str,
     sub_state: &str,
     healthy: Option<bool>,
     pid: Option<u32>,
     invocation: Option<&str>,
-    node: Option<&str>,
     last_error: Option<&str>,
 ) -> anyhow::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let current: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE id = ?1 AND generation = ?2)",
+        params![&unit.id, unit.generation],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(current, "unit {} changed before observation", unit.id);
+    let id = &unit.id;
+    let node = unit.node_id.as_deref();
     let now = Utc::now().to_rfc3339();
-    conn.execute(
+    tx.execute(
         "INSERT INTO unit_state (unit_id, active_state, sub_state, healthy, observed_at, last_error)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(unit_id) DO UPDATE SET
@@ -721,7 +749,7 @@ pub fn set_observed(
             last_error,
         ],
     )?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO unit_instances
             (unit_id, replica, node_id, active_state, sub_state, healthy, invocation_id, pid, observed_at)
          VALUES (?1, 0, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
@@ -744,6 +772,7 @@ pub fn set_observed(
             &now,
         ],
     )?;
+    tx.commit()?;
     Ok(())
 }
 

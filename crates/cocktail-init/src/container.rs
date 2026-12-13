@@ -127,6 +127,7 @@ pub(crate) fn docker_mount_path(abs: &PathBuf) -> String {
 pub struct UnitContainerStatus {
     pub name: String,
     pub engine: String,
+    pub exists: bool,
     pub running: bool,
     pub pid: u32,
 }
@@ -159,10 +160,11 @@ pub async fn spawn_unit_container(
         rt.pull_image(&image).await?;
     }
 
-    if rt.running(&name).await {
-        return status_unit_container(&engine, name).await;
+    match rt.inspect_unit(&name).await? {
+        Some((_, true)) => return status_unit_container(&engine, name).await,
+        Some((id, false)) => rt.remove_stopped_unit(&id).await?,
+        None => {}
     }
-    let _ = rt.remove(&name).await;
 
     rt.spawn(ContainerSpawnSpec {
         name: name.clone(),
@@ -178,21 +180,27 @@ pub async fn spawn_unit_container(
     })
     .await?;
 
-    let pid = rt.pid_of(&name).await.unwrap_or(0);
-    Ok(UnitContainerStatus {
-        name,
-        engine,
-        running: true,
-        pid,
-    })
+    let status = status_unit_container(&engine, name).await?;
+    anyhow::ensure!(status.running, "container exited during startup");
+    Ok(status)
 }
 
 pub async fn stop_unit_container(engine: &str, name: &str) -> anyhow::Result<()> {
     let rt = runtime::require_engine(engine).await?;
-    if rt.running(name).await {
-        rt.stop(name, 5).await?;
+    let Some((id, running)) = rt.inspect_unit(name).await? else {
+        return Ok(());
+    };
+    if running && let Err(err) = rt.stop(&id, 5).await {
+        if rt.inspect_unit(name).await?.is_none() {
+            return Ok(());
+        }
+        return Err(err);
     }
-    let _ = rt.remove(name).await;
+    rt.remove_stopped_unit(&id).await?;
+    anyhow::ensure!(
+        rt.inspect_unit(name).await?.is_none(),
+        "container {name} still exists after removal"
+    );
     Ok(())
 }
 
@@ -201,15 +209,15 @@ pub async fn status_unit_container(
     name: String,
 ) -> anyhow::Result<UnitContainerStatus> {
     let rt = runtime::require_engine(engine).await?;
-    let running = rt.running(&name).await;
-    let pid = if running {
-        rt.pid_of(&name).await.unwrap_or(0)
-    } else {
-        0
+    let (exists, running, pid) = match rt.inspect_unit(&name).await? {
+        Some((id, true)) => (true, true, rt.pid_of(&id).await.unwrap_or(0)),
+        Some((_, false)) => (true, false, 0),
+        None => (false, false, 0),
     };
     Ok(UnitContainerStatus {
         name,
         engine: engine.to_string(),
+        exists,
         running,
         pid,
     })
