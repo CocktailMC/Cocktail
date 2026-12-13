@@ -19,5 +19,9 @@ crates/plugins/**/plugin.wasm
 .tmp-check-target/
 _acl-report/
 Build Everything.pptx
-Build Everything-images/
+Build Everything-images/、
 
+#AI AGENT
+./trae
+./kegent
+./review
