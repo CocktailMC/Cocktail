@@ -133,12 +133,12 @@ export default function GlobalNetworkPage({
       <div className="grid-2">
         <div className="card-panel">
           <h3 className="card-title">主机流量</h3>
-          <Sparkline values={rx} color="#2563eb" />
+          <Sparkline values={rx} color="var(--primary)" />
           <p className="net-legend">
             <span className="dot rx" /> 下行 {formatBps(live?.rx_bps)}
             <span className="dot tx" /> 上行 {formatBps(live?.tx_bps)}
           </p>
-          <Sparkline values={tx} color="#059669" />
+          <Sparkline values={tx} color="var(--accent)" />
           <dl className="net-dl">
             <div>
               <dt>累计收</dt>

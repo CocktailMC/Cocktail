@@ -156,12 +156,12 @@ export default function NetworkPage({
       <div className="grid-2">
         <div className="card-panel">
           <h3 className="card-title">流量</h3>
-          <Sparkline values={rx} color="#0f4c81" />
+          <Sparkline values={rx} color="var(--primary)" />
           <p className="net-legend">
             <span className="dot rx" /> 下行 {formatBps(live?.net_rx_bps)}
             <span className="dot tx" /> 上行 {formatBps(live?.net_tx_bps)}
           </p>
-          <Sparkline values={tx} color="#24780c" />
+          <Sparkline values={tx} color="var(--accent)" />
           <dl className="net-dl">
             <div>
               <dt>本次接管累计 ↓</dt>
@@ -187,7 +187,7 @@ export default function NetworkPage({
         </div>
         <div className="card-panel">
           <h3 className="card-title">连接状态</h3>
-          <Sparkline values={conns} color="#0f4c81" />
+          <Sparkline values={conns} color="var(--primary)" />
           <div className="net-states">
             <span>
               ESTAB <strong>{live?.net_connections ?? 0}</strong>

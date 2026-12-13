@@ -32,7 +32,7 @@
 
 .card-panel,
 .wizard-panel {
-  background: var(--cream);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 0;
   box-shadow: none;
@@ -54,33 +54,31 @@
 .btn-primary {
   background: var(--primary);
   border: 1px solid var(--primary);
-  color: var(--cream);
+  color: #fff;
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--primary-hover);
 }
 
-.btn-ghost,
 .btn-warning {
   background: transparent;
-  border: 1px solid var(--primary);
-  color: var(--primary);
+  border: 1px solid var(--warning);
+  color: var(--warning);
 }
 
-.btn-ghost:hover:not(:disabled),
 .btn-warning:hover:not(:disabled) {
-  background: var(--cream-deep);
+  background: var(--warning-soft);
 }
 
 .btn-danger {
   background: transparent;
-  border: 1px solid #b42318;
-  color: #b42318;
+  border: 1px solid var(--danger);
+  color: var(--danger);
 }
 
 .btn-danger:hover:not(:disabled) {
-  background: #f8e4e1;
+  background: var(--danger-soft);
 }
 
 .link-btn {
@@ -92,7 +90,7 @@
 
 .link-btn.warn,
 .link-btn.danger {
-  color: #b42318;
+  color: var(--danger);
 }
 
 .data-table,
@@ -124,7 +122,7 @@
 .net-table td,
 .player-table td {
   padding: 10px 12px 10px 0;
-  border-bottom: 1px solid #ede3cc;
+  border-bottom: 1px solid var(--line);
   vertical-align: middle;
 }
 
@@ -152,7 +150,7 @@
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  background: var(--cream);
+  background: var(--card);
   padding: 12px 14px;
 }
 
@@ -178,11 +176,11 @@
 
 .stat-card .value.success,
 .sheet-cell .v.live {
-  color: var(--lime-ink);
+  color: var(--success);
 }
 
 .sheet-cell {
-  background: var(--cream);
+  background: var(--card);
   padding: 12px 14px;
 }
 
@@ -191,7 +189,7 @@
 }
 
 .sheet-cell .v.bad {
-  color: #b42318;
+  color: var(--danger);
 }
 
 .empty-cup,
@@ -204,19 +202,19 @@
 }
 
 .empty-cup {
-  border: 1px dashed #8bb4cc;
+  border: 1px dashed var(--primary-line);
   background: linear-gradient(
     180deg,
-    rgba(180, 216, 240, 0.28),
+    rgba(184, 214, 255, 0.28),
     transparent 42%
   );
 }
 
 .spilled {
-  border: 1px solid #e8b4b0;
+  border: 1px solid var(--danger-line);
   background:
-    radial-gradient(ellipse at 18% 80%, rgba(239, 68, 68, 0.12), transparent 46%),
-    linear-gradient(180deg, var(--cream) 0%, #f6efe0 55%, #e8c8b8 100%);
+    radial-gradient(ellipse at 18% 80%, rgba(187, 41, 68, 0.12), transparent 46%),
+    linear-gradient(180deg, var(--card) 0%, var(--danger-soft) 55%, #ffdee6 100%);
 }
 
 .empty-cup h2,
@@ -247,16 +245,16 @@
   font-weight: 500;
   border: 1px solid var(--primary);
   color: var(--primary);
-  background: var(--cream);
+  background: var(--card);
 }
 
 .power:hover:not(:disabled) {
-  background: var(--cream-deep);
+  background: var(--primary-soft);
 }
 
 .power.primary {
   background: var(--primary);
-  color: var(--cream);
+  color: #fff;
 }
 
 .power.primary:hover:not(:disabled) {
@@ -303,13 +301,13 @@
   padding: 1px 6px;
   font-size: 12px;
   color: var(--primary);
-  background: var(--ice);
+  background: var(--primary-soft);
 }
 
 .kick {
   padding: 4px 10px;
   font-size: 13px;
-  color: var(--cream);
+  color: #fff;
   background: var(--primary);
   border: 0;
 }
@@ -368,7 +366,7 @@
 .auth-gate .topbar {
   height: 52px;
   background: var(--void);
-  color: var(--cream);
+  color: #fff;
   box-shadow: none;
 }
 
@@ -381,7 +379,7 @@
 }
 
 .auth-gate .topbar-brand h1 {
-  color: var(--cream);
+  color: #fff;
 }
 
 .auth-gate .brand-sub {
@@ -391,7 +389,7 @@
 }
 
 .auth-card {
-  background: var(--cream);
+  background: var(--card);
   border: 1px solid var(--line);
   box-shadow: none;
   border-radius: 0;
@@ -439,7 +437,7 @@
 }
 
 .env-brand-bar {
-  background: var(--cream);
+  background: var(--card);
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: 0;
@@ -457,7 +455,7 @@
 }
 
 .env-chip {
-  background: var(--cream-deep);
+  background: var(--primary-soft);
   color: var(--text);
   border: 0;
   border-radius: 0;
@@ -480,24 +478,24 @@
 }
 
 .busy-overlay {
-  background: rgba(10, 10, 10, 0.45);
+  background: rgba(16, 29, 51, 0.45);
 }
 
 .busy-card {
-  background: var(--cream);
+  background: var(--card);
   border: 1px solid var(--line);
   border-radius: 0;
-  box-shadow: 0 16px 48px rgba(10, 10, 10, 0.28);
+  box-shadow: 0 16px 48px rgba(16, 29, 51, 0.28);
 }
 
 .load-bar-fill,
 .busy-progress > span {
-  background: var(--lime-ink);
+  background: var(--success);
 }
 
 .status-toast {
   background: var(--void);
-  color: var(--cream);
+  color: #fff;
   border-radius: 0;
 }
 
@@ -532,14 +530,14 @@
 }
 
 .server-card:hover {
-  background: rgba(240, 228, 192, 0.45);
+  background: var(--sidebar-hover);
 }
 
 .store-empty {
-  border: 1px dashed #8bb4cc;
+  border: 1px dashed var(--primary-line);
   background: linear-gradient(
     180deg,
-    rgba(180, 216, 240, 0.28),
+    rgba(184, 214, 255, 0.28),
     transparent 42%
   );
   border-radius: 0;
