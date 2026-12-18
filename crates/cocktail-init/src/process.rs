@@ -799,7 +799,7 @@ fn fifo_path(workdir: &str) -> std::path::PathBuf {
 }
 
 pub fn console_log_path(instance_id: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from("data")
+    cocktail_shared::paths::data_dir()
         .join("logs")
         .join(format!("{instance_id}.console.log"))
 }

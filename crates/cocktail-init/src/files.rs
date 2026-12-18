@@ -43,21 +43,33 @@ pub fn resolve_in_workdir(workdir: &str, relative: &str) -> anyhow::Result<PathB
         root.join(rel)
     };
 
-    if candidate.exists() {
-        let canon = fs::canonicalize(&candidate)?;
-        if !canon.starts_with(&root) {
-            anyhow::bail!("path escapes workdir");
+    // Resolve the nearest existing ancestor before creating any missing path.
+    // symlink_metadata also detects dangling links, which must not be followed by a write.
+    let mut ancestor = candidate.as_path();
+    let mut missing = Vec::new();
+    loop {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(
+                    ancestor
+                        .file_name()
+                        .ok_or_else(|| anyhow::anyhow!("invalid path"))?
+                        .to_os_string(),
+                );
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+            }
+            Err(e) => return Err(e.into()),
         }
-        Ok(canon)
-    } else {
-        let parent = candidate.parent().unwrap_or(&root);
-        fs::create_dir_all(parent)?;
-        let parent = fs::canonicalize(parent)?;
-        if !parent.starts_with(&root) {
-            anyhow::bail!("path escapes workdir");
-        }
-        Ok(parent.join(candidate.file_name().unwrap_or_default()))
     }
+    let mut resolved = fs::canonicalize(ancestor)?;
+    anyhow::ensure!(resolved.starts_with(&root), "path escapes workdir");
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Ok(resolved)
 }
 
 pub fn list_files(workdir: &str, relative: &str) -> anyhow::Result<Vec<FileEntry>> {
@@ -115,6 +127,84 @@ pub fn read_bytes(workdir: &str, relative: &str) -> anyhow::Result<(String, Vec<
     Ok((rel_path(workdir, &path)?, fs::read(&path)?))
 }
 
+fn validated_transfer(transfer: &Path) -> anyhow::Result<PathBuf> {
+    let root = fs::canonicalize(
+        cocktail_shared::paths::data_dir()
+            .join("tmp")
+            .join("rpc-files"),
+    )?;
+    let meta = fs::symlink_metadata(transfer)?;
+    anyhow::ensure!(
+        meta.is_file() && !meta.file_type().is_symlink(),
+        "invalid transfer file"
+    );
+    let path = fs::canonicalize(transfer)?;
+    anyhow::ensure!(
+        path.parent() == Some(root.as_path())
+            && path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("transfer-")),
+        "invalid transfer location"
+    );
+    Ok(path)
+}
+
+fn copy_limited_file(source: &Path, destination: &Path) -> anyhow::Result<u64> {
+    let input = File::open(source)?;
+    anyhow::ensure!(
+        input.metadata()?.len() <= MAX_UPLOAD_BYTES,
+        "file too large (>512MiB)"
+    );
+    let mut output = File::create(destination)?;
+    let copied = std::io::copy(&mut input.take(MAX_UPLOAD_BYTES + 1), &mut output)?;
+    anyhow::ensure!(copied <= MAX_UPLOAD_BYTES, "file too large (>512MiB)");
+    Ok(copied)
+}
+
+pub(crate) fn read_to_transfer(
+    workdir: &str,
+    relative: &str,
+    transfer: &Path,
+) -> anyhow::Result<String> {
+    let source = resolve_in_workdir(workdir, relative)?;
+    anyhow::ensure!(source.is_file(), "not a file");
+    let transfer = validated_transfer(transfer)?;
+    copy_limited_file(&source, &transfer)?;
+    rel_path(workdir, &source)
+}
+
+pub(crate) fn write_from_transfer(
+    workdir: &str,
+    relative: &str,
+    transfer: &Path,
+) -> anyhow::Result<FileEntry> {
+    let source = validated_transfer(transfer)?;
+    let path = resolve_in_workdir(workdir, relative)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let staging = path.with_file_name(format!(".cocktail-transfer-{}", uuid::Uuid::new_v4()));
+    let size = match copy_limited_file(&source, &staging).and_then(|size| {
+        fs::rename(&staging, &path)?;
+        Ok(size)
+    }) {
+        Ok(size) => size,
+        Err(error) => {
+            let _ = fs::remove_file(&staging);
+            return Err(error);
+        }
+    };
+    Ok(FileEntry {
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path: rel_path(workdir, &path)?,
+        is_dir: false,
+        size,
+    })
+}
+
 pub fn write_file(workdir: &str, relative: &str, content: &str) -> anyhow::Result<FileContent> {
     if content.len() as u64 > MAX_TEXT_BYTES {
         anyhow::bail!("content too large (>2MiB)");
@@ -153,6 +243,10 @@ pub fn delete_path(workdir: &str, relative: &str) -> anyhow::Result<()> {
         anyhow::bail!("cannot delete workdir root");
     }
     let path = resolve_in_workdir(workdir, relative)?;
+    anyhow::ensure!(
+        path != fs::canonicalize(workdir)?,
+        "cannot delete workdir root"
+    );
     if path.is_dir() {
         fs::remove_dir_all(path)?;
     } else if path.is_file() {
@@ -188,7 +282,7 @@ pub fn jar_exists(workdir: &str, relative: &str) -> bool {
 }
 
 pub fn default_instance_root(id: &str) -> String {
-    PathBuf::from("data")
+    cocktail_shared::paths::data_dir()
         .join("instances")
         .join(id)
         .to_string_lossy()
@@ -284,7 +378,9 @@ pub fn create_backup(instance_id: &str, workdir: &str) -> anyhow::Result<BackupI
     let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let name = format!("{stamp}-{}.zip", &suffix[..8]);
-    let dir = PathBuf::from("data").join("backups").join(instance_id);
+    let dir = cocktail_shared::paths::data_dir()
+        .join("backups")
+        .join(instance_id);
     fs::create_dir_all(&dir)?;
     let dest = dir.join(&name);
     zip_dir(Path::new(workdir), &dest)?;
@@ -320,7 +416,7 @@ pub fn backup_path(instance_id: &str, backup_id: &str) -> anyhow::Result<PathBuf
     if safe != backup_id || safe.contains("..") {
         anyhow::bail!("非法备份名");
     }
-    let path = PathBuf::from("data")
+    let path = cocktail_shared::paths::data_dir()
         .join("backups")
         .join(instance_id)
         .join(&safe);
@@ -422,7 +518,9 @@ pub fn inspect_backup_zip(path: &Path) -> anyhow::Result<BackupScan> {
 }
 
 pub fn list_backups(instance_id: &str) -> anyhow::Result<Vec<BackupInfo>> {
-    let root = PathBuf::from("data").join("backups").join(instance_id);
+    let root = cocktail_shared::paths::data_dir()
+        .join("backups")
+        .join(instance_id);
     if !root.exists() {
         return Ok(Vec::new());
     }
@@ -854,16 +952,11 @@ pub fn pack_subdir_zip(workdir: &str, relative: &str, dest: &Path) -> anyhow::Re
 pub fn extract_zip_into(workdir: &str, relative: &str, bytes: &[u8]) -> anyhow::Result<u32> {
     let dest = resolve_in_workdir(workdir, relative)?;
     fs::create_dir_all(&dest)?;
-    let staging = PathBuf::from(workdir)
-        .join(".cocktail")
-        .join("tmp")
-        .join(format!("world-{}", uuid::Uuid::new_v4()));
+    let tmp_root = resolve_in_workdir(workdir, ".cocktail/tmp")?;
+    let staging = tmp_root.join(format!("world-{}", uuid::Uuid::new_v4()));
     let _ = fs::remove_dir_all(&staging);
     fs::create_dir_all(&staging)?;
-    let tmp_zip = PathBuf::from(workdir)
-        .join(".cocktail")
-        .join("tmp")
-        .join(format!("world-{}.zip", uuid::Uuid::new_v4()));
+    let tmp_zip = tmp_root.join(format!("world-{}.zip", uuid::Uuid::new_v4()));
     fs::write(&tmp_zip, bytes)?;
     let result = (|| -> anyhow::Result<u32> {
         unzip_archive(&tmp_zip, &staging)?;
@@ -875,6 +968,19 @@ pub fn extract_zip_into(workdir: &str, relative: &str, bytes: &[u8]) -> anyhow::
     let _ = fs::remove_file(&tmp_zip);
     let _ = fs::remove_dir_all(&staging);
     result
+}
+
+pub(crate) fn extract_zip_from_transfer(
+    workdir: &str,
+    relative: &str,
+    transfer: &Path,
+) -> anyhow::Result<u32> {
+    let transfer = validated_transfer(transfer)?;
+    anyhow::ensure!(
+        fs::metadata(&transfer)?.len() <= MAX_UPLOAD_BYTES,
+        "file too large (>512MiB)"
+    );
+    extract_zip_into(workdir, relative, &fs::read(transfer)?)
 }
 
 fn single_child_dir(root: &Path) -> anyhow::Result<PathBuf> {
@@ -934,6 +1040,12 @@ fn count_files(root: &Path) -> anyhow::Result<u32> {
 
 fn merge_into(src: &Path, dst: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dst)?;
+    let canonical = fs::canonicalize(dst)?;
+    merge_into_checked(src, dst, &canonical)
+}
+
+fn merge_into_checked(src: &Path, dst: &Path, root: &Path) -> anyhow::Result<()> {
+    fs::create_dir_all(dst)?;
     for ent in fs::read_dir(src)? {
         let ent = ent?;
         let from = ent.path();
@@ -941,8 +1053,18 @@ fn merge_into(src: &Path, dst: &Path) -> anyhow::Result<()> {
             continue;
         }
         let to = dst.join(ent.file_name());
+        if let Ok(meta) = fs::symlink_metadata(&to) {
+            anyhow::ensure!(
+                !meta.file_type().is_symlink(),
+                "destination contains a symbolic link"
+            );
+            anyhow::ensure!(
+                fs::canonicalize(&to)?.starts_with(root),
+                "destination escapes world directory"
+            );
+        }
         if from.is_dir() {
-            merge_into(&from, &to)?;
+            merge_into_checked(&from, &to, root)?;
         } else {
             if let Some(parent) = to.parent() {
                 fs::create_dir_all(parent)?;
@@ -1152,6 +1274,38 @@ fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_aliases_never_delete_instance_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("instance");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("keep.txt"), b"keep").unwrap();
+        let root_str = root.to_str().unwrap();
+        for alias in ["", ".", "/", "\\", "./", "//.", "/./"] {
+            assert!(
+                delete_path(root_str, alias).is_err(),
+                "root alias {alias:?}"
+            );
+            assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"keep");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_links_and_missing_children_cannot_escape_workdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("instance");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(outside.join("missing.txt"), root.join("dangling")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        assert!(write_file(root.to_str().unwrap(), "dangling", "bad").is_err());
+        assert!(write_file(root.to_str().unwrap(), "escape/new/child.txt", "bad").is_err());
+        assert!(!outside.join("missing.txt").exists());
+        assert!(!outside.join("new").exists());
+    }
 
     /// 备份/恢复函数用相对路径 `data/backups` 与 `data/exports`，测试需要临时
     /// 切换 cwd。Drop 时恢复 cwd 再释放锁（panic 也能还原），避免污染其他用例。

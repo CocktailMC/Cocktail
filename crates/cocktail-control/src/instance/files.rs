@@ -10,33 +10,39 @@
 //! `BackupScan` / `FileEntry` / `FileContent` / `BackupInfo` 全部从
 //! `cocktail_shared::model` re-export，跨进程复用同一份定义。
 
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 pub use cocktail_shared::model::{BackupInfo, BackupScan, FileContent, FileEntry};
 
 /// 默认实例根：`data/instances/<id>`（路径分隔符统一成正斜杠）。
 pub fn instances_root() -> PathBuf {
-    let base = std::env::var("COCKTAIL_DATA_DIR")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "data".to_string());
-    comparable_workdir(&PathBuf::from(base).join("instances").to_string_lossy())
+    comparable_workdir(
+        &cocktail_shared::paths::data_dir()
+            .join("instances")
+            .to_string_lossy(),
+    )
 }
 
 pub fn workdir_within_root(workdir: &str) -> bool {
     let root = instances_root();
     let target = comparable_workdir(workdir);
-    target != root && target.starts_with(&root)
+    if target == root
+        || !target.starts_with(&root)
+        || Path::new(workdir)
+            .components()
+            .any(|c| c == Component::ParentDir)
+    {
+        return false;
+    }
+    match (resolved_workdir(&root), resolved_workdir(&target)) {
+        (Some(root), Some(target)) => target != root && target.starts_with(&root),
+        _ => false,
+    }
 }
 
 pub fn default_instance_root(id: &str) -> String {
-    let base = std::env::var("COCKTAIL_DATA_DIR")
-        .ok()
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "data".to_string());
-    PathBuf::from(base)
+    cocktail_shared::paths::data_dir()
         .join("instances")
         .join(id)
         .to_string_lossy()
@@ -79,7 +85,37 @@ fn lexical_normalize(p: &Path) -> PathBuf {
 pub fn workdirs_conflict(a: &str, b: &str) -> bool {
     let a = comparable_workdir(a);
     let b = comparable_workdir(b);
-    a == b || a.starts_with(&b) || b.starts_with(&a)
+    let overlaps = |a: &Path, b: &Path| a == b || a.starts_with(b) || b.starts_with(a);
+    overlaps(&a, &b)
+        || match (resolved_workdir(&a), resolved_workdir(&b)) {
+            (Some(a), Some(b)) => overlaps(&a, &b),
+            _ => false,
+        }
+}
+
+// Canonicalize existing ancestors without creating directories. This detects
+// aliases and junctions even when the instance directory does not exist yet.
+fn resolved_workdir(path: &Path) -> Option<PathBuf> {
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(ancestor.file_name()?.to_os_string());
+                ancestor = ancestor.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut resolved = std::fs::canonicalize(ancestor).ok()?;
+    if !resolved.is_dir() {
+        return None;
+    }
+    for component in missing.into_iter().rev() {
+        resolved.push(component);
+    }
+    Some(lexical_normalize(&resolved))
 }
 
 /// 在 workdir 内解析相对路径，做 zip-slip / 路径穿越防护。
@@ -114,14 +150,34 @@ pub async fn read_file(workdir: &str, relative: &str) -> anyhow::Result<FileCont
 
 /// 读取二进制文件（≤512MiB）。
 pub async fn read_bytes(workdir: &str, relative: &str) -> anyhow::Result<(String, Vec<u8>)> {
+    let transfer = transfer_file()?;
     let v = crate::init_call(
-        "files.read_bytes",
-        serde_json::json!({ "workdir": workdir, "relative": relative }),
+        "files.read_to_transfer",
+        serde_json::json!({ "workdir": workdir, "relative": relative, "transfer": transfer.path() }),
     )
     .await?;
-    let path = v["path"].as_str().unwrap_or("").to_string();
-    let bytes: Vec<u8> = serde_json::from_value(v["bytes"].clone())?;
+    let path: String = serde_json::from_value(v)?;
+    let bytes = tokio::fs::read(transfer.path()).await?;
     Ok((path, bytes))
+}
+
+fn transfer_file() -> anyhow::Result<tempfile::NamedTempFile> {
+    // The packaged control and runtime share this data directory.
+    let dir = cocktail_shared::paths::absolute_data_dir()
+        .join("tmp")
+        .join("rpc-files");
+    std::fs::create_dir_all(&dir)?;
+    Ok(tempfile::Builder::new()
+        .prefix("transfer-")
+        .tempfile_in(dir)?)
+}
+
+fn stage_transfer(bytes: &[u8]) -> anyhow::Result<tempfile::NamedTempFile> {
+    anyhow::ensure!(bytes.len() <= 512 * 1024 * 1024, "file too large (>512MiB)");
+    let mut transfer = transfer_file()?;
+    transfer.write_all(bytes)?;
+    transfer.flush()?;
+    Ok(transfer)
 }
 
 /// 写入文本文件。
@@ -140,9 +196,28 @@ pub async fn write_file(
 
 /// 写入二进制文件。
 pub async fn write_bytes(workdir: &str, relative: &str, bytes: &[u8]) -> anyhow::Result<FileEntry> {
+    write_transfer(None, workdir, relative, bytes).await
+}
+
+pub(crate) async fn write_bytes_stopped(
+    instance_id: &str,
+    workdir: &str,
+    relative: &str,
+    bytes: &[u8],
+) -> anyhow::Result<FileEntry> {
+    write_transfer(Some(instance_id), workdir, relative, bytes).await
+}
+
+async fn write_transfer(
+    instance_id: Option<&str>,
+    workdir: &str,
+    relative: &str,
+    bytes: &[u8],
+) -> anyhow::Result<FileEntry> {
+    let transfer = stage_transfer(bytes)?;
     let v = crate::init_call(
-        "files.write_bytes",
-        serde_json::json!({ "workdir": workdir, "relative": relative, "bytes": bytes }),
+        "files.write_from_transfer",
+        serde_json::json!({ "instance_id": instance_id, "workdir": workdir, "relative": relative, "transfer": transfer.path() }),
     )
     .await?;
     Ok(serde_json::from_value(v)?)
@@ -338,13 +413,20 @@ pub async fn pack_subdir_zip(workdir: &str, relative: &str, dest: &Path) -> anyh
 }
 
 /// 把 zip 字节流解压合并到 workdir/relative 下。
-pub async fn extract_zip_into(workdir: &str, relative: &str, bytes: &[u8]) -> anyhow::Result<u32> {
+pub async fn extract_zip_into(
+    instance_id: &str,
+    workdir: &str,
+    relative: &str,
+    bytes: &[u8],
+) -> anyhow::Result<u32> {
+    let transfer = stage_transfer(bytes)?;
     let v = crate::init_call(
-        "files.extract_zip_into",
+        "files.extract_zip_from_transfer",
         serde_json::json!({
+            "instance_id": instance_id,
             "workdir": workdir,
             "relative": relative,
-            "bytes": bytes,
+            "transfer": transfer.path(),
         }),
     )
     .await?;
@@ -380,6 +462,50 @@ pub async fn total_dir_bytes(path: &str) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn large_binary_roundtrip_keeps_rpc_connection_alive() {
+        let workdir = tempfile::tempdir().unwrap();
+        let bytes = vec![255u8; 20 * 1024 * 1024]; // Old JSON array exceeded 64MiB.
+        let upload = stage_transfer(&bytes).unwrap();
+        let download = transfer_file().unwrap();
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        tokio::spawn(async move {
+            let _ = cocktail_init::build_server()
+                .run(server_read, server_write)
+                .await;
+        });
+        let client = crate::init_client::InitClient::from_parts(client_read, client_write);
+        let value = client
+            .call(
+                "files.write_from_transfer",
+                serde_json::json!({
+                    "workdir": workdir.path(), "relative": "large.bin", "transfer": upload.path()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["size"].as_u64(), Some(bytes.len() as u64));
+        let value = client
+            .call(
+                "files.read_to_transfer",
+                serde_json::json!({
+                    "workdir": workdir.path(), "relative": "large.bin", "transfer": download.path()
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value.as_str(), Some("large.bin"));
+        assert_eq!(std::fs::read(download.path()).unwrap(), bytes);
+        assert!(
+            client
+                .call("runtime.info", serde_json::Value::Null)
+                .await
+                .is_ok()
+        );
+    }
 
     #[test]
     fn default_root_is_per_id() {

@@ -18,7 +18,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::files;
-use super::model::{InstanceStatus, InstanceView};
+use super::model::InstanceView;
 use crate::state::AppState;
 use crate::util;
 
@@ -43,25 +43,30 @@ pub struct ImportArchiveOpts {
 }
 
 pub async fn import_archive(
+    state: &crate::state::SharedState,
+    id: &str,
+    archive_path: &Path,
+    opts: ImportArchiveOpts,
+) -> anyhow::Result<ImportArchiveResult> {
+    let archive_path = archive_path.to_path_buf();
+    super::run_instance_mutation(state, id, move |state, id| async move {
+        import_archive_locked(&state, &id, &archive_path, opts).await
+    })
+    .await
+}
+
+async fn import_archive_locked(
     state: &AppState,
     id: &str,
     archive_path: &Path,
     opts: ImportArchiveOpts,
 ) -> anyhow::Result<ImportArchiveResult> {
-    let view = super::get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("请先停止实例再导入压缩包");
-    }
+    let view = super::stopped_local_instance(state, id).await?;
 
     let name = opts.filename.to_ascii_lowercase();
     if name.ends_with(".jar") {
         let bytes = fs::read(archive_path)?;
-        let inst = super::install_local_jar(
+        let inst = super::install_local_jar_locked(
             state,
             id,
             "server.jar",
@@ -86,7 +91,7 @@ pub async fn import_archive(
     let dest = std::path::PathBuf::from(&workdir);
     let filename = opts.filename.clone();
 
-    let extract_out = extract_pack(&archive, &dest, &filename)
+    let extract_out = extract_pack(id, &archive, &dest, &filename)
         .await
         .map_err(|e| anyhow::anyhow!("解压任务失败：{e}"))?;
 
@@ -116,7 +121,7 @@ pub async fn import_archive(
     instance.updated_at = chrono::Utc::now();
     let out = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
 
     util::audit(
         "archive.import",
@@ -143,6 +148,7 @@ pub async fn import_archive(
 /// 解压 → 去嵌套 → 去 junk → 扁平化 → 越界防护 → 合并到 workdir。
 /// 走 init RPC `archive.extract_pack`，返回 `{ flattened, files }`。
 async fn extract_pack(
+    instance_id: &str,
     archive: &Path,
     workdir: &Path,
     filename: &str,
@@ -156,6 +162,7 @@ async fn extract_pack(
     let v = crate::init_call(
         "archive.extract_pack",
         serde_json::json!({
+            "instance_id": instance_id,
             "progress": progress,
             "archive_path": archive.to_string_lossy(),
             "workdir": workdir.to_string_lossy(),

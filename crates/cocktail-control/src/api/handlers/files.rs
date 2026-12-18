@@ -159,8 +159,7 @@ pub async fn install_jar(
     }
     let bytes = bytes.ok_or_else(|| bad_request("missing file field"))?;
     map_result(
-        instance::install_local_jar(&state, &id, &q.path, &bytes, Some(q.core), q.accept_eula)
-            .await,
+        instance::install_local_jar(&state, &id, &q.path, bytes, Some(q.core), q.accept_eula).await,
     )
 }
 
@@ -184,7 +183,12 @@ pub async fn import_archive(
     Query(q): Query<ImportArchiveQuery>,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let tmp_root = std::path::PathBuf::from("data").join("tmp").join("imports");
+    instance::get_instance(&state, &id)
+        .await
+        .ok_or_else(|| not_found("instance not found"))?;
+    let tmp_root = cocktail_shared::paths::data_dir()
+        .join("tmp")
+        .join("imports");
     tokio::fs::create_dir_all(&tmp_root)
         .await
         .map_err(|e| bad_request(e.to_string()))?;

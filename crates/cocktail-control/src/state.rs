@@ -3,14 +3,13 @@ use crate::db;
 use crate::db::TryConn;
 use crate::instance::{self, Instance, InstanceEvent, LogLine, Schedule};
 use crate::ops::OpsRuntime;
-use crate::proto::AgentDown;
 use axum::Router;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
-use tokio::sync::{Mutex, RwLock, broadcast, mpsc};
+use std::sync::{Arc, OnceLock, Weak};
+use tokio::sync::{Mutex, RwLock, broadcast};
 
 pub type SharedState = Arc<AppState>;
 
@@ -30,16 +29,22 @@ pub struct NodeLive {
 
 pub(crate) const LOG_BUFFER: usize = 500;
 pub(crate) const METRIC_BUFFER: usize = 120;
-const STATE_PATH: &str = "data/state.json";
+fn state_path() -> PathBuf {
+    cocktail_shared::paths::data_dir().join("state.json")
+}
 
 pub struct AppState {
     pub instances: RwLock<HashMap<String, Instance>>,
+    lifecycle_locks: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
+    pub(crate) placement_lock: Mutex<()>,
+    pub(crate) persist_lock: Mutex<()>,
+    state_path: PathBuf,
     pub schedules: RwLock<Vec<Schedule>>,
     pub events: broadcast::Sender<InstanceEvent>,
     pub log_buffers: RwLock<HashMap<String, VecDeque<LogLine>>>,
     pub metric_history: RwLock<HashMap<String, VecDeque<instance::MetricSample>>>,
     pub db: crate::db::DbPool,
-    pub agents: Mutex<HashMap<String, mpsc::UnboundedSender<AgentDown>>>,
+    pub(crate) agents: Mutex<HashMap<String, crate::cluster::AgentConnection>>,
     pub http: reqwest::Client,
     pub ops: OpsRuntime,
     pub feed: RwLock<VecDeque<PanelEvent>>,
@@ -73,7 +78,7 @@ impl AppState {
     pub fn new() -> Self {
         let (events, _) = broadcast::channel(2048);
         crate::http::attach_events(events.clone());
-        let db = db::pool().expect("open sqlite database (data/cocktail.db)");
+        let db = db::pool().expect("open sqlite database in configured data directory");
         let (instances, schedules, setup_pending) = {
             let conn = db
                 .get()
@@ -108,6 +113,10 @@ impl AppState {
             .unwrap_or_else(|_| reqwest::Client::new());
         let state = Self {
             instances: RwLock::new(instances),
+            lifecycle_locks: std::sync::Mutex::new(HashMap::new()),
+            placement_lock: Mutex::new(()),
+            persist_lock: Mutex::new(()),
+            state_path: state_path(),
             schedules: RwLock::new(schedules),
             events,
             log_buffers: RwLock::new(HashMap::new()),
@@ -139,6 +148,26 @@ impl AppState {
             tracing::info!("machine API token also enabled (COCKTAIL_API_TOKEN)");
         }
         state
+    }
+
+    /// A lifecycle operation holds only its own unit's lock. Weak entries allow
+    /// locks for deleted instances and completed operations to be reclaimed.
+    pub(crate) fn lifecycle_lock(&self, unit: &str) -> Arc<Mutex<()>> {
+        let mut locks = self
+            .lifecycle_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        if let Some(lock) = locks.get(unit).and_then(Weak::upgrade) {
+            return lock;
+        }
+        let lock = Arc::new(Mutex::new(()));
+        locks.insert(unit.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
+    pub(crate) fn instance_lifecycle_lock(&self, id: &str) -> Arc<Mutex<()>> {
+        self.lifecycle_lock(&format!("service:{id}"))
     }
 
     pub async fn effective_webhook(&self) -> Option<String> {
@@ -263,6 +292,16 @@ impl AppState {
     }
 
     pub async fn persist(&self) -> anyhow::Result<()> {
+        // Serialize before taking a snapshot, so older snapshots cannot overwrite newer ones.
+        let _persist = self.persist_lock.lock().await;
+        let result = self.persist_snapshot().await;
+        if let Err(ref error) = result {
+            tracing::error!(%error, "failed to persist control state");
+        }
+        result
+    }
+
+    pub(crate) async fn persist_snapshot(&self) -> anyhow::Result<()> {
         let guard = self.instances.read().await;
         let instances: Vec<Instance> = guard.values().map(|i| i.persist_snapshot()).collect();
         drop(guard);
@@ -270,11 +309,13 @@ impl AppState {
 
         {
             let conn = self.db.try_conn().map_err(anyhow::Error::from)?;
-            db::replace_instances(&conn, &instances)?;
-            crate::units::sync_snapshot(&conn, &instances, &schedules)?;
+            let tx = conn.unchecked_transaction()?;
+            db::replace_instances_in(&tx, &instances)?;
+            crate::units::sync_snapshot_in(&tx, &instances, &schedules)?;
+            tx.commit()?;
         }
 
-        let path = PathBuf::from(STATE_PATH);
+        let path = &self.state_path;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -287,11 +328,11 @@ impl AppState {
         let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4().simple()));
         fs::write(&tmp, raw)?;
         restrict_state_file(&tmp);
-        if let Err(error) = fs::rename(&tmp, &path) {
+        if let Err(error) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
             return Err(error.into());
         }
-        restrict_state_file(&path);
+        restrict_state_file(path);
         Ok(())
     }
 
@@ -337,6 +378,10 @@ pub(crate) async fn test_state_with_tokens(
     }
     Arc::new(AppState {
         instances: RwLock::new(HashMap::new()),
+        lifecycle_locks: std::sync::Mutex::new(HashMap::new()),
+        placement_lock: Mutex::new(()),
+        persist_lock: Mutex::new(()),
+        state_path: db_path.with_file_name("state.json"),
         schedules: RwLock::new(Vec::new()),
         events,
         log_buffers: RwLock::new(HashMap::new()),
@@ -412,7 +457,7 @@ fn hydrate_state(db: &rusqlite::Connection) -> (HashMap<String, Instance>, Vec<S
 }
 
 fn load_from_disk() -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
-    let path = PathBuf::from(STATE_PATH);
+    let path = state_path();
     if !path.exists() {
         return Ok((HashMap::new(), Vec::new()));
     }

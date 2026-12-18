@@ -103,7 +103,7 @@ pub fn resolve_token() -> String {
             return t;
         }
     }
-    let path = PathBuf::from("data/.plugin-token");
+    let path = cocktail_shared::paths::data_dir().join(".plugin-token");
     if let Ok(existing) = std::fs::read_to_string(&path) {
         let trimmed = existing.trim();
         if !trimmed.is_empty() {
@@ -112,7 +112,7 @@ pub fn resolve_token() -> String {
         }
     }
     let token = format!("pt_{}", uuid::Uuid::new_v4());
-    let _ = std::fs::create_dir_all("data");
+    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
     let _ = std::fs::write(&path, &token);
     restrict_file(&path);
     token
@@ -481,7 +481,7 @@ async fn reload_inner(state: &Arc<AppState>) -> anyhow::Result<()> {
     let mut next = PluginRegistry::default();
     for (dir, manifest) in discovered {
         let enabled = saved.get(&manifest.id).copied().unwrap_or(true);
-        let data_dir = PathBuf::from("data")
+        let data_dir = cocktail_shared::paths::data_dir()
             .join("extensions")
             .join(&manifest.id)
             .join("data");
@@ -649,7 +649,7 @@ fn plugin_search_dirs() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(env));
         }
     }
-    dirs.push(PathBuf::from("data/extensions"));
+    dirs.push(cocktail_shared::paths::data_dir().join("extensions"));
     dirs.push(PathBuf::from("dist/plugins"));
     dirs.push(PathBuf::from("crates/plugins"));
     if let Ok(exe) = std::env::current_exe() {
@@ -661,7 +661,7 @@ fn plugin_search_dirs() -> Vec<PathBuf> {
 }
 
 fn enabled_path() -> PathBuf {
-    PathBuf::from("data/plugin-state.json")
+    cocktail_shared::paths::data_dir().join("plugin-state.json")
 }
 
 fn load_enabled_map() -> HashMap<String, bool> {
@@ -672,7 +672,7 @@ fn load_enabled_map() -> HashMap<String, bool> {
 }
 
 fn save_enabled_map(map: &HashMap<String, bool>) {
-    let _ = std::fs::create_dir_all("data");
+    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
     let _ = std::fs::write(
         enabled_path(),
         serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".into()),
@@ -909,14 +909,14 @@ fn resolve_fs_path(ctx: &HostCtx, rel: &str) -> anyhow::Result<PathBuf> {
         ctx.data_dir.join(rest)
     } else if rel.starts_with("data/") || !rel.starts_with('/') {
         let cleaned = rel.trim_start_matches('/').trim_start_matches("data/");
-        PathBuf::from("data").join(cleaned)
+        cocktail_shared::paths::data_dir().join(cleaned)
     } else {
         PathBuf::from(rel.trim_start_matches('/'))
     };
     let full = std::fs::canonicalize(path.parent().unwrap_or(&path)).unwrap_or(path.clone());
     let allowed_data = std::fs::canonicalize(&ctx.data_dir).unwrap_or(ctx.data_dir.clone());
-    let allowed_gameops = PathBuf::from("data/gameops");
-    let allowed_instances = PathBuf::from("data/instances");
+    let allowed_gameops = cocktail_shared::paths::data_dir().join("gameops");
+    let allowed_instances = cocktail_shared::paths::data_dir().join("instances");
     let has_files = ctx
         .permissions
         .iter()

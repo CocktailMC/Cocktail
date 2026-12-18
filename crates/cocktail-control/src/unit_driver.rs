@@ -255,7 +255,11 @@ fn workdir_for(id: &str, explicit: Option<&str>) -> String {
             }
         })
         .collect();
-    format!("data/units/{safe}")
+    cocktail_shared::paths::data_dir()
+        .join("units")
+        .join(safe)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
 fn discard_events() -> tokio::sync::broadcast::Sender<InstanceEvent> {
@@ -550,6 +554,17 @@ pub async fn apply_desired(
     desired: DesiredState,
     expected: Option<u64>,
 ) -> anyhow::Result<()> {
+    let _lifecycle = state.lifecycle_lock(id).lock_owned().await;
+    apply_desired_locked(state, id, desired, expected).await
+}
+
+pub(crate) async fn apply_desired_locked(
+    state: &SharedState,
+    id: &str,
+    desired: DesiredState,
+    expected: Option<u64>,
+) -> anyhow::Result<()> {
+    crate::jobs::ensure_not_interrupted()?;
     let (mut unit, _spec, cfg) = load_spec(state, id)?;
     if let Some(generation) = expected {
         anyhow::ensure!(
@@ -935,6 +950,19 @@ pub async fn reconcile(state: &SharedState) {
     };
 
     for unit in units {
+        // A busy unit must not prevent reconciliation of other units.
+        let Ok(_lifecycle) = state.lifecycle_lock(&unit.id).try_lock_owned() else {
+            continue;
+        };
+        let unit = {
+            let Ok(conn) = state.db.try_conn() else {
+                continue;
+            };
+            let Ok(Some(current)) = units::get(&conn, &unit.id) else {
+                continue;
+            };
+            current
+        };
         let Ok(spec) = units::generic_spec(&unit) else {
             continue;
         };
@@ -1262,6 +1290,9 @@ fn preserved_failure_detail(unit: &units::UnitView, fallback: &str) -> String {
 
 /// API 层用来刷新一次观测状态（GET detail 前调用）。
 pub async fn refresh(state: &SharedState, id: &str) {
+    let Ok(_lifecycle) = state.lifecycle_lock(id).try_lock_owned() else {
+        return;
+    };
     let Ok(conn) = state.db.try_conn() else {
         return;
     };
@@ -1494,7 +1525,7 @@ pub async fn abort_after_timeout(state: &SharedState, id: &str, generation: u64)
 /// 文件不存在 / 读取失败返回空数组；容器 Unit 目前不采集 stdout，因此通常为空。
 pub fn tail_console_log(unit_id: &str, tail: usize) -> Vec<String> {
     use std::io::BufRead;
-    let path = std::path::Path::new("data")
+    let path = cocktail_shared::paths::data_dir()
         .join("logs")
         .join(format!("{}.console.log", safe_instance_id(unit_id)));
     let Ok(file) = std::fs::File::open(path) else {

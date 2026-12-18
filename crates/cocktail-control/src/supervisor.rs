@@ -373,7 +373,9 @@ impl ServiceSupervisor {
         let sup = Arc::new(Self {
             specs: RwLock::new(HashMap::new()),
             runtime: RwLock::new(HashMap::new()),
-            default_log_dir: PathBuf::from("data").join("logs").join("services"),
+            default_log_dir: cocktail_shared::paths::data_dir()
+                .join("logs")
+                .join("services"),
             me: OnceLock::new(),
         });
         let _ = sup.me.set(Arc::downgrade(&sup));

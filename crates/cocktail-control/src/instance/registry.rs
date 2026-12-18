@@ -5,6 +5,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::cluster;
+use crate::db::TryConn;
 use crate::proto::{AgentDown, ApplyInstance, InstanceManifest, manifest_from_instance};
 use crate::state::AppState;
 use crate::util;
@@ -42,6 +43,7 @@ pub async fn create_instance(
     state: &AppState,
     req: CreateInstanceRequest,
 ) -> anyhow::Result<InstanceView> {
+    let _placement = state.placement_lock.lock().await;
     let node_id = req
         .node_id
         .clone()
@@ -105,7 +107,7 @@ pub async fn create_instance(
         status: InstanceStatus::Created,
         at: Utc::now(),
     });
-    let _ = state.persist().await;
+    state.persist().await?;
     let _ = crate::netops::try_apply(state).await;
     util::audit(
         "instance.create",
@@ -118,107 +120,263 @@ pub async fn create_instance(
 }
 
 pub async fn update_instance(
+    state: &crate::state::SharedState,
+    id: &str,
+    req: UpdateInstanceRequest,
+) -> anyhow::Result<InstanceView> {
+    run_instance_mutation(state, id, move |state, id| async move {
+        update_instance_locked(&state, &id, req).await
+    })
+    .await
+}
+
+async fn update_instance_locked(
     state: &AppState,
     id: &str,
     req: UpdateInstanceRequest,
 ) -> anyhow::Result<InstanceView> {
-    if let Some(port) = req.port {
-        let node = {
-            let guard = state.instances.read().await;
-            guard
-                .get(id)
-                .map(|i| i.spec.node_id.clone())
-                .unwrap_or_else(|| "local".into())
-        };
-        ensure_port_free(state, port, &node, Some(id)).await?;
+    let _placement = state.placement_lock.lock().await;
+    let current = get_instance(state, id)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    ensure_exclusive_workdir(state, &current.spec.workdir, Some(id)).await?;
+    let target_node = req
+        .node_id
+        .as_deref()
+        .filter(|node| !node.is_empty())
+        .unwrap_or_else(|| {
+            if req.node_id.is_some() {
+                "local"
+            } else {
+                &current.spec.node_id
+            }
+        });
+    if !cluster::node_exists(state, target_node).await {
+        anyhow::bail!("节点不存在：{target_node}");
+    }
+    let node_changed = target_node != current.spec.node_id
+        && !(is_local_node(target_node) && is_local_node(&current.spec.node_id));
+    if node_changed {
+        anyhow::ensure!(
+            !matches!(
+                current.status,
+                InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
+            ),
+            "stop the instance before moving it to another node"
+        );
+    }
+    if req.port.is_some() || node_changed {
+        ensure_port_free(
+            state,
+            req.port.unwrap_or(current.spec.port),
+            target_node,
+            Some(id),
+        )
+        .await?;
     }
 
-    let mut guard = state.instances.write().await;
-    let instance = guard
-        .get_mut(id)
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-
+    let mut next = current.spec.clone();
+    let next_port = req.port;
+    let next_eula = req.eula_accepted;
     if let Some(name) = req.name {
         if name.trim().is_empty() {
             anyhow::bail!("name is required");
         }
-        instance.spec.name = name;
+        next.name = name;
     }
     if let Some(m) = req.memory_mib {
-        instance.spec.memory_mib = m;
+        next.memory_mib = m;
     }
     if let Some(p) = req.port {
-        instance.spec.port = p;
-        files::sync_port(&instance.spec.workdir, p).await?;
+        next.port = p;
     }
     if let Some(ar) = req.auto_restart {
-        instance.spec.auto_restart = ar;
+        next.auto_restart = ar;
     }
     if let Some(cmd) = req.command {
-        instance.spec.command = if cmd.is_empty() { None } else { Some(cmd) };
+        next.command = if cmd.is_empty() { None } else { Some(cmd) };
     }
     if let Some(args) = req.args {
-        instance.spec.args = args;
+        next.args = args;
     }
     if let Some(core) = req.core {
-        instance.spec.core = core;
+        next.core = core;
     }
     if let Some(eula) = req.eula_accepted {
-        instance.spec.eula_accepted = eula;
-        util::write_eula(&instance.spec.workdir, eula)?;
+        next.eula_accepted = eula;
     }
     if let Some(url) = req.webhook_url {
-        instance.spec.webhook_url = if url.is_empty() { None } else { Some(url) };
+        next.webhook_url = if url.is_empty() { None } else { Some(url) };
     }
     if let Some(rt) = req.runtime {
-        instance.spec.runtime = rt;
+        next.runtime = rt;
     }
     if let Some(img) = req.docker_image {
-        instance.spec.docker_image = if img.is_empty() { None } else { Some(img) };
+        next.docker_image = if img.is_empty() { None } else { Some(img) };
     }
     if let Some(cpu) = req.cpu_limit {
-        instance.spec.cpu_limit = if cpu > 0.0 { Some(cpu) } else { None };
+        next.cpu_limit = if cpu > 0.0 { Some(cpu) } else { None };
     }
     if let Some(tags) = req.tags {
-        instance.spec.tags = tags;
+        next.tags = tags;
     }
     if let Some(group) = req.group {
-        instance.spec.group = if group.is_empty() { None } else { Some(group) };
+        next.group = if group.is_empty() { None } else { Some(group) };
     }
     if let Some(node_id) = req.node_id {
-        if !cluster::node_exists(state, &node_id).await {
-            anyhow::bail!("节点不存在：{node_id}");
-        }
-        instance.spec.node_id = if node_id.is_empty() {
+        next.node_id = if node_id.is_empty() {
             "local".into()
         } else {
             node_id
         };
     }
     if let Some(desired) = req.desired_running {
-        instance.spec.desired_running = desired;
+        next.desired_running = desired;
     }
     if let Some(k) = req.backup_keep {
-        instance.spec.backup_keep = k.clamp(1, 90);
+        next.backup_keep = k.clamp(1, 90);
     }
     if let Some(h) = req.backup_hour {
-        instance.spec.backup_hour = if h <= 23 { Some(h) } else { None };
+        next.backup_hour = if h <= 23 { Some(h) } else { None };
     }
     if let Some(m) = req.java_major {
-        instance.spec.java_major = if m >= 8 { Some(m) } else { None };
+        next.java_major = if m >= 8 { Some(m) } else { None };
     }
+
+    // Prepare all file changes before writing any of them. A remote instance's
+    // files belong to its agent; only local placement can change local files.
+    let mut changes = Vec::new();
+    if is_local_node(&next.node_id) {
+        if let Some(port) = next_port {
+            let path = files::resolve_in_workdir(&next.workdir, "server.properties").await?;
+            let before = read_config_snapshot(&path)?;
+            let text = std::str::from_utf8(before.as_deref().unwrap_or_default())?;
+            let after =
+                util::property_contents(text, "server-port", &port.to_string()).into_bytes();
+            changes.push(ConfigFileChange {
+                path,
+                before,
+                after,
+            });
+        }
+        if let Some(accepted) = next_eula {
+            let path = files::resolve_in_workdir(&next.workdir, "eula.txt").await?;
+            anyhow::ensure!(
+                !changes.iter().any(|change| change.path == path),
+                "configuration files resolve to the same path"
+            );
+            let before = read_config_snapshot(&path)?;
+            changes.push(ConfigFileChange {
+                path,
+                before,
+                after: util::eula_contents(accepted).into_bytes(),
+            });
+        }
+    }
+    let _persist = state.persist_lock.lock().await;
+    let mut guard = state.instances.write().await;
+    let instance = guard
+        .get_mut(id)
+        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    for (index, change) in changes.iter().enumerate() {
+        if let Err(err) = atomic_config_write(&change.path, &change.after) {
+            return Err(rollback_config_error(err, &changes[..index]));
+        }
+    }
+    let old_spec = instance.spec.clone();
+    let old_generation = instance.generation;
+    let old_updated_at = instance.updated_at;
+    instance.spec = next;
     instance.generation = instance.generation.saturating_add(1);
     instance.updated_at = Utc::now();
+    let committed_at = instance.updated_at;
     let view = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    if let Err(error) = state.persist_snapshot().await {
+        {
+            let mut guard = state.instances.write().await;
+            if let Some(instance) = guard.get_mut(id) {
+                instance.spec = old_spec;
+                instance.generation = old_generation;
+                if instance.updated_at == committed_at {
+                    instance.updated_at = old_updated_at;
+                }
+            }
+        }
+        let error = rollback_config_error(error, &changes);
+        if let Err(rollback) = state.persist_snapshot().await {
+            return Err(error.context(format!("failed to persist restored instance: {rollback:#}")));
+        }
+        return Err(error.context("instance update rolled back"));
+    }
+    drop(_persist);
     let _ = crate::netops::try_apply(state).await;
     util::audit("instance.update", Some(id), json!({}), "api");
     Ok(view)
 }
 
+struct ConfigFileChange {
+    path: PathBuf,
+    before: Option<Vec<u8>>,
+    after: Vec<u8>,
+}
+
+fn read_config_snapshot(path: &std::path::Path) -> anyhow::Result<Option<Vec<u8>>> {
+    match std::fs::metadata(path) {
+        Ok(meta) => {
+            anyhow::ensure!(
+                meta.is_file(),
+                "configuration path is not a file: {}",
+                path.display()
+            );
+            Ok(Some(std::fs::read(path)?))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn atomic_config_write(path: &std::path::Path, contents: &[u8]) -> anyhow::Result<()> {
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("configuration directory missing"))?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.write_all(contents)?;
+    staged.flush()?;
+    if let Ok(meta) = std::fs::metadata(path) {
+        staged.as_file().set_permissions(meta.permissions())?;
+    }
+    staged.persist(path)?;
+    Ok(())
+}
+
+fn rollback_config_error(mut error: anyhow::Error, changes: &[ConfigFileChange]) -> anyhow::Error {
+    for change in changes.iter().rev() {
+        let result = match &change.before {
+            Some(before) => atomic_config_write(&change.path, before),
+            None => std::fs::remove_file(&change.path)
+                .or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                })
+                .map_err(Into::into),
+        };
+        if let Err(rollback) = result {
+            error = error.context(format!(
+                "failed to restore {}: {rollback:#}",
+                change.path.display()
+            ));
+        }
+    }
+    error
+}
+
 pub async fn accept_eula(
-    state: &AppState,
+    state: &crate::state::SharedState,
     id: &str,
     req: EulaRequest,
 ) -> anyhow::Result<InstanceView> {
@@ -234,11 +392,33 @@ pub async fn accept_eula(
 }
 
 pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<InstanceView> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    start_instance_locked(state, id).await
+}
+
+/// Caller must hold the instance lifecycle lock.
+pub(crate) async fn start_instance_locked(
+    state: &AppState,
+    id: &str,
+) -> anyhow::Result<InstanceView> {
+    crate::jobs::ensure_not_interrupted()?;
+    let current = get_instance(state, id)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    if is_local_node(&current.spec.node_id) {
+        ensure_exclusive_workdir(state, &current.spec.workdir, Some(id)).await?;
+    }
     let (port, needs_eula, eula_ok, node_id, stopping, pid, container) = {
         let guard = state.instances.read().await;
         let instance = guard
             .get(id)
             .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+        if is_local_node(&instance.spec.node_id) {
+            anyhow::ensure!(
+                files::workdir_within_root(&instance.spec.workdir),
+                "instance workdir escapes instances root"
+            );
+        }
 
         let needs_eula = instance.spec.command.is_some()
             || super::versions::core_needs_eula(&instance.spec.core);
@@ -328,13 +508,13 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
                 .map(|i| i.public_view())
                 .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
             drop(g);
-            let _ = state.persist().await;
+            state.persist().await?;
             return Ok(view);
         }
         instance.spec.desired_running = true;
         let view = instance.public_view();
         drop(guard);
-        let _ = state.persist().await;
+        state.persist().await?;
         return Ok(view);
     }
 
@@ -379,7 +559,7 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
             .map(|i| i.public_view())
             .ok_or_else(|| anyhow::anyhow!("instance not found after remote start commit"))?;
         drop(g);
-        let _ = state.persist().await;
+        state.persist().await?;
         util::audit(
             "instance.start",
             Some(&instance_id),
@@ -459,6 +639,7 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
     // 启动前准备全部成功后才进入 Starting，避免准备阶段失败残留 Starting。
     instance.spec.desired_running = true;
     instance.generation = instance.generation.saturating_add(1);
+    let generation = instance.generation;
     instance.status = InstanceStatus::Starting;
     instance.updated_at = Utc::now();
 
@@ -486,7 +667,10 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
             Ok(bin) => crate::java::rewrite_java_command(command, &bin),
             Err(e) => {
                 let mut g = state.instances.write().await;
-                if let Some(inst) = g.get_mut(&instance_id) {
+                if let Some(inst) = g.get_mut(&instance_id)
+                    && inst.generation == generation
+                    && inst.spec.desired_running
+                {
                     inst.status = InstanceStatus::Stopped;
                     inst.spec.desired_running = false;
                     inst.updated_at = Utc::now();
@@ -504,6 +688,11 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
     let instance = guard
         .get_mut(&instance_id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    anyhow::ensure!(
+        instance.generation == generation && instance.spec.desired_running,
+        "instance changed while preparing startup"
+    );
+    crate::jobs::ensure_not_interrupted()?;
 
     let spawned = match runtime {
         RuntimeKind::Docker | RuntimeKind::Podman => {
@@ -580,40 +769,40 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
     // Running 事件正常生效；失败回滚路径仍会推进 updated_at 以屏蔽迟到的 Starting。
     let view = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     util::audit("instance.start", Some(&instance_id), json!({}), "api");
     Ok(view)
 }
 
 pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
-    let snapshot: Vec<(
-        String,
-        RuntimeKind,
-        String,
-        Option<u32>,
-        Option<u64>,
-        Option<String>,
-        u16,
-    )> = {
+    let ids: Vec<String> = {
         let guard = state.instances.read().await;
         guard
             .values()
             .filter(|i| is_local_node(&i.spec.node_id))
-            .map(|i| {
-                (
-                    i.id.clone(),
-                    i.spec.runtime,
-                    i.spec.workdir.clone(),
-                    i.last_pid,
-                    i.last_start_time,
-                    i.docker_container.clone(),
-                    i.spec.port,
-                )
-            })
+            .map(|i| i.id.clone())
             .collect()
     };
 
-    for (id, runtime, workdir, mut last_pid, mut start, mut container, port) in snapshot {
+    for id in ids {
+        let Ok(_lifecycle) = state.instance_lifecycle_lock(&id).try_lock_owned() else {
+            continue;
+        };
+        let (runtime, workdir, mut last_pid, mut start, mut container, port) = {
+            let guard = state.instances.read().await;
+            let Some(inst) = guard.get(&id) else { continue };
+            if !is_local_node(&inst.spec.node_id) {
+                continue;
+            }
+            (
+                inst.spec.runtime,
+                inst.spec.workdir.clone(),
+                inst.last_pid,
+                inst.last_start_time,
+                inst.docker_container.clone(),
+                inst.spec.port,
+            )
+        };
         // 已有活句柄：正常情况保持现状；但若进程/容器确认存活而状态仍停在
         // Starting（初始 Running 事件可能因 relay 丢失/乱序未生效），这里直接
         // 收敛为 Running，避免实例永远卡在"启动中"。
@@ -751,6 +940,15 @@ pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
 }
 
 pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<InstanceView> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    stop_instance_locked(state, id).await
+}
+
+/// Caller must hold the instance lifecycle lock.
+pub(crate) async fn stop_instance_locked(
+    state: &AppState,
+    id: &str,
+) -> anyhow::Result<InstanceView> {
     let mut guard = state.instances.write().await;
     let instance = guard
         .get_mut(id)
@@ -792,7 +990,7 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
             .map(|i| i.public_view())
             .ok_or_else(|| anyhow::anyhow!("instance not found after remote stop commit"))?;
         drop(g);
-        let _ = state.persist().await;
+        state.persist().await?;
         util::audit(
             "instance.stop",
             Some(&snap_id),
@@ -813,7 +1011,7 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
         instance.updated_at = Utc::now();
         let view = instance.public_view();
         drop(guard);
-        let _ = state.persist().await;
+        state.persist().await?;
         return Ok(view);
     }
 
@@ -854,7 +1052,7 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
             }
             let view = inst.public_view();
             drop(guard);
-            let _ = state.persist().await;
+            state.persist().await?;
             util::audit(
                 "instance.stop",
                 Some(id),
@@ -866,13 +1064,20 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
         anyhow::bail!("instance not found after stop");
     }
 
+    let last_pid = instance.last_pid;
+    let container = instance.docker_container.clone();
+    drop(guard);
     if process::lookup(id).await?.is_some()
-        || runtime_is_alive(instance.last_pid, instance.docker_container.as_deref()).await?
+        || runtime_is_alive(last_pid, container.as_deref()).await?
     {
         anyhow::bail!(
             "instance is still running; runtime handle must be reattached before stopping"
         );
     }
+    let mut guard = state.instances.write().await;
+    let instance = guard
+        .get_mut(id)
+        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
     instance.status = InstanceStatus::Stopped;
     instance.process = None;
     instance.last_pid = None;
@@ -886,23 +1091,34 @@ pub async fn stop_instance(state: &AppState, id: &str) -> anyhow::Result<Instanc
     });
     let view = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     Ok(view)
 }
 
 pub async fn restart_instance(state: &AppState, id: &str) -> anyhow::Result<InstanceView> {
-    let _ = stop_instance(state, id).await?;
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    restart_instance_locked(state, id).await
+}
+
+/// Keep the same lock through both halves of a restart.
+pub(crate) async fn restart_instance_locked(
+    state: &AppState,
+    id: &str,
+) -> anyhow::Result<InstanceView> {
+    let _ = stop_instance_locked(state, id).await?;
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    start_instance(state, id).await
+    start_instance_locked(state, id).await
 }
 
 pub async fn delete_instance(state: &AppState, id: &str) -> anyhow::Result<()> {
-    stop_instance(state, id).await?;
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    stop_instance_locked(state, id).await?;
+    let _placement = state.placement_lock.lock().await;
     let removed = state.instances.write().await.remove(id);
     if removed.is_none() {
         anyhow::bail!("instance not found");
     }
-    let _ = state.persist().await;
+    state.persist().await?;
     util::audit("instance.delete", Some(id), json!({}), "api");
     Ok(())
 }
@@ -988,14 +1204,14 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
 
     let mut seen = std::collections::HashSet::new();
     for service in services {
-        if let Some((status, _)) = observed.get(&service.instance_id) {
+        if observed.contains_key(&service.instance_id) {
             seen.insert(service.instance_id.clone());
-            reconcile_one(state, &service.instance_id, service.desired_active, *status).await;
+            reconcile_one(state, &service.instance_id).await;
         }
     }
-    for (id, (status, desired)) in observed {
+    for (id, _) in observed {
         if !seen.contains(&id) {
-            reconcile_one(state, &id, desired, status).await;
+            reconcile_one(state, &id).await;
         }
     }
 
@@ -1009,27 +1225,43 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
     crate::jobs::converge_unknown(state).await;
 }
 
-async fn reconcile_one(
-    state: &std::sync::Arc<AppState>,
-    id: &str,
-    desired: bool,
-    status: InstanceStatus,
-) {
+async fn reconcile_one(state: &std::sync::Arc<AppState>, id: &str) {
+    let Ok(_lifecycle) = state.instance_lifecycle_lock(id).try_lock_owned() else {
+        return;
+    };
+    let Some(view) = get_instance(state, id).await else {
+        return;
+    };
+    if !is_local_node(&view.spec.node_id) {
+        return;
+    }
+    let status = view.status;
+    let desired = state
+        .db
+        .try_conn()
+        .ok()
+        .and_then(|conn| {
+            crate::units::get(&conn, &format!("service:{id}"))
+                .ok()
+                .flatten()
+        })
+        .map(|unit| unit.desired == "active")
+        .unwrap_or(view.desired_running);
     if desired
         && matches!(
             status,
             InstanceStatus::Created | InstanceStatus::Stopped | InstanceStatus::Crashed
         )
     {
-        if let Err(e) = start_instance(state, id).await {
+        if let Err(e) = start_instance_locked(state, id).await {
             tracing::warn!(error = %e, %id, "reconcile start failed");
         }
     } else if !desired && matches!(status, InstanceStatus::Running | InstanceStatus::Starting) {
-        if let Err(e) = stop_instance(state, id).await {
+        if let Err(e) = stop_instance_locked(state, id).await {
             tracing::warn!(error = %e, %id, "reconcile stop failed");
         }
     } else if status == InstanceStatus::Stopping {
-        recover_stuck_stopping(state, id).await;
+        recover_stuck_stopping_locked(state, id).await;
     }
 }
 
@@ -1044,7 +1276,9 @@ pub async fn recover_stale_statuses(state: &std::sync::Arc<AppState>) {
             .collect()
     };
     for id in ids {
-        recover_stuck_stopping(state, &id).await;
+        if let Ok(_lifecycle) = state.instance_lifecycle_lock(&id).try_lock_owned() {
+            recover_stuck_stopping_locked(state, &id).await;
+        }
     }
     // A-07 / A-05：把本机 Starting 超时与远端离线实例一并纳入回收范围。
     recover_stale_starting(state).await;
@@ -1055,24 +1289,35 @@ pub async fn recover_stale_statuses(state: &std::sync::Arc<AppState>) {
 async fn recover_stale_starting(state: &AppState) {
     const STARTING_TIMEOUT_SECS: i64 = 180;
     let now = Utc::now();
-    let snapshot: Vec<(String, Option<u32>, Option<String>, bool)> = {
+    let ids: Vec<String> = {
         let guard = state.instances.read().await;
         guard
             .values()
             .filter(|i| is_local_node(&i.spec.node_id))
             .filter(|i| i.status == InstanceStatus::Starting)
             .filter(|i| (now - i.updated_at).num_seconds() >= STARTING_TIMEOUT_SECS)
-            .map(|i| {
-                (
-                    i.id.clone(),
-                    i.process.as_ref().map(|h| h.child_id).or(i.last_pid),
-                    i.docker_container.clone(),
-                    i.spec.desired_running,
-                )
-            })
+            .map(|i| i.id.clone())
             .collect()
     };
-    for (id, pid, container, desired) in snapshot {
+    for id in ids {
+        let Ok(_lifecycle) = state.instance_lifecycle_lock(&id).try_lock_owned() else {
+            continue;
+        };
+        let (pid, container, desired) = {
+            let guard = state.instances.read().await;
+            let Some(inst) = guard.get(&id) else { continue };
+            if inst.status != InstanceStatus::Starting
+                || !is_local_node(&inst.spec.node_id)
+                || (Utc::now() - inst.updated_at).num_seconds() < STARTING_TIMEOUT_SECS
+            {
+                continue;
+            }
+            (
+                inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid),
+                inst.docker_container.clone(),
+                inst.spec.desired_running,
+            )
+        };
         match runtime_is_alive(pid, container.as_deref()).await {
             Ok(false) => {}
             Ok(true) => continue,
@@ -1233,7 +1478,7 @@ async fn runtime_is_alive(pid: Option<u32>, container: Option<&str>) -> anyhow::
     }
 }
 
-async fn recover_stuck_stopping(state: &AppState, id: &str) {
+async fn recover_stuck_stopping_locked(state: &AppState, id: &str) {
     let (pid, container) = {
         let guard = state.instances.read().await;
         let Some(inst) = guard.get(id) else { return };
@@ -1292,6 +1537,8 @@ pub async fn apply_spec_body(
     id: &str,
     body: &str,
 ) -> anyhow::Result<InstanceView> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let placement = state.placement_lock.lock().await;
     let mut manifest = parse_manifest(id, body)?;
     if manifest.id.is_empty() {
         manifest.id = id.to_string();
@@ -1306,11 +1553,23 @@ pub async fn apply_spec_body(
         anyhow::bail!("节点不存在：{}", manifest.spec.node_id);
     }
     ensure_port_free(state, manifest.spec.port, &manifest.spec.node_id, Some(id)).await?;
+    ensure_exclusive_workdir(state, &manifest.spec.workdir, Some(id)).await?;
 
     let mut guard = state.instances.write().await;
     let instance = guard
         .get_mut(id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    let moving = instance.spec.workdir != manifest.spec.workdir
+        || (instance.spec.node_id != manifest.spec.node_id
+            && !(is_local_node(&instance.spec.node_id) && is_local_node(&manifest.spec.node_id)));
+    anyhow::ensure!(
+        !moving
+            || !matches!(
+                instance.status,
+                InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
+            ),
+        "stop the instance before changing its node or workdir"
+    );
     instance.spec = manifest.spec;
     instance.generation = instance.generation.saturating_add(1);
     instance.updated_at = Utc::now();
@@ -1319,7 +1578,8 @@ pub async fn apply_spec_body(
     let snap = ApplyInstance::from(&*instance);
     let view = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
+    drop(placement);
     util::audit(
         "instance.apply",
         Some(id),
@@ -1329,9 +1589,9 @@ pub async fn apply_spec_body(
 
     if is_local_node(&node_id) {
         if desired {
-            start_instance(state, id).await?;
+            start_instance_locked(state, id).await?;
         } else {
-            stop_instance(state, id).await?;
+            stop_instance_locked(state, id).await?;
         }
     } else {
         cluster::send_down(
@@ -1400,6 +1660,7 @@ pub async fn write_file(
     path: &str,
     content: &str,
 ) -> anyhow::Result<FileContent> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
     let workdir = workdir_of(state, id).await?;
     let out = files::write_file(&workdir, path, content).await?;
     util::audit("file.write", Some(id), json!({ "path": path }), "api");
@@ -1412,6 +1673,7 @@ pub async fn write_bytes(
     path: &str,
     bytes: &[u8],
 ) -> anyhow::Result<FileEntry> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
     let workdir = workdir_of(state, id).await?;
     let out = files::write_bytes(&workdir, path, bytes).await?;
     util::audit(
@@ -1424,6 +1686,7 @@ pub async fn write_bytes(
 }
 
 pub async fn delete_file(state: &AppState, id: &str, path: &str) -> anyhow::Result<()> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
     let workdir = workdir_of(state, id).await?;
     files::delete_path(&workdir, path).await?;
     util::audit("file.delete", Some(id), json!({ "path": path }), "api");
@@ -1431,6 +1694,7 @@ pub async fn delete_file(state: &AppState, id: &str, path: &str) -> anyhow::Resu
 }
 
 pub async fn mkdir(state: &AppState, id: &str, path: &str) -> anyhow::Result<FileEntry> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
     let workdir = workdir_of(state, id).await?;
     let out = files::mkdir(&workdir, path).await?;
     util::audit("file.mkdir", Some(id), json!({ "path": path }), "api");
@@ -1438,6 +1702,21 @@ pub async fn mkdir(state: &AppState, id: &str, path: &str) -> anyhow::Result<Fil
 }
 
 pub async fn install_local_jar(
+    state: &crate::state::SharedState,
+    id: &str,
+    jar_path: &str,
+    bytes: Vec<u8>,
+    core: Option<String>,
+    accept_eula: bool,
+) -> anyhow::Result<InstanceView> {
+    let jar_path = jar_path.to_string();
+    run_instance_mutation(state, id, move |state, id| async move {
+        install_local_jar_locked(&state, &id, &jar_path, &bytes, core, accept_eula).await
+    })
+    .await
+}
+
+pub(crate) async fn install_local_jar_locked(
     state: &AppState,
     id: &str,
     jar_path: &str,
@@ -1445,15 +1724,7 @@ pub async fn install_local_jar(
     core: Option<String>,
     accept_eula: bool,
 ) -> anyhow::Result<InstanceView> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before installing a jar");
-    }
+    let view = stopped_local_instance(state, id).await?;
 
     let jar_rel = {
         let p = jar_path.trim().trim_start_matches(['/', '\\']);
@@ -1469,7 +1740,7 @@ pub async fn install_local_jar(
         anyhow::bail!("jar file is empty");
     }
 
-    files::write_bytes(&view.spec.workdir, &jar_rel, bytes).await?;
+    files::write_bytes_stopped(id, &view.spec.workdir, &jar_rel, bytes).await?;
     let (command, args) = util::java_jar_startup(&jar_rel);
 
     let mut guard = state.instances.write().await;
@@ -1488,7 +1759,7 @@ pub async fn install_local_jar(
     instance.updated_at = Utc::now();
     let out = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     util::audit(
         "jar.install",
         Some(id),
@@ -1503,15 +1774,8 @@ pub async fn set_startup_jar(
     id: &str,
     jar_path: &str,
 ) -> anyhow::Result<InstanceView> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before changing startup");
-    }
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let view = stopped_local_instance(state, id).await?;
     let jar_rel = jar_path
         .trim()
         .trim_start_matches(['/', '\\'])
@@ -1535,7 +1799,7 @@ pub async fn set_startup_jar(
     instance.updated_at = Utc::now();
     let out = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     util::audit(
         "jar.set_startup",
         Some(id),
@@ -1590,38 +1854,27 @@ pub async fn delete_backup(state: &AppState, id: &str, backup_id: &str) -> anyho
     Ok(())
 }
 
-pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> anyhow::Result<()> {
+pub async fn restore_backup(
+    state: &crate::state::SharedState,
+    id: &str,
+    backup_id: &str,
+) -> anyhow::Result<()> {
     validate_backup_id(backup_id)?;
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before restore");
-    }
-    // A-03：状态之外再做一次运行时观测，确认确实没有存活进程，
-    // 避免状态滞后时用备份覆盖正在运行的世界。
-    let (pid, container) = {
-        let guard = state.instances.read().await;
-        let inst = guard
-            .get(id)
-            .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-        (
-            inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid),
-            inst.docker_container.clone(),
-        )
-    };
-    match runtime_is_alive(pid, container.as_deref()).await {
-        Ok(true) => {
-            anyhow::bail!("实例仍有存活进程（运行时观测），请先停止实例再恢复备份");
-        }
-        Ok(false) => {}
-        Err(e) => {
-            tracing::warn!(%id, error = %e, "restore: cannot observe runtime; relying on control status");
-        }
-    }
+    let lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let state = std::sync::Arc::clone(state);
+    let id = id.to_string();
+    let backup_id = backup_id.to_string();
+    let actor = crate::util::current_actor("api");
+    // Once restoration starts, retain the lock even if the HTTP client disconnects.
+    tokio::spawn(crate::util::with_actor(actor, async move {
+        let _lifecycle = lifecycle;
+        restore_backup_locked(&state, &id, &backup_id).await
+    }))
+    .await?
+}
+
+async fn restore_backup_locked(state: &AppState, id: &str, backup_id: &str) -> anyhow::Result<()> {
+    let view = stopped_local_instance(state, id).await?;
 
     // A-03：恢复前自动快照（不裁剪保留数），失败则取消恢复，避免不可逆覆盖。
     // 工作目录不存在时没有可覆盖内容，跳过快照直接恢复。
@@ -1666,7 +1919,7 @@ pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> anyh
 
 pub async fn get_properties(state: &AppState, id: &str) -> anyhow::Result<Vec<PropertyEntry>> {
     let workdir = workdir_of(state, id).await?;
-    let path = PathBuf::from(&workdir).join("server.properties");
+    let path = files::resolve_in_workdir(&workdir, "server.properties").await?;
     Ok(util::read_properties(&path)?
         .into_iter()
         .map(|(key, value)| PropertyEntry { key, value })
@@ -1678,24 +1931,43 @@ pub async fn set_properties(
     id: &str,
     entries: &[PropertyEntry],
 ) -> anyhow::Result<Vec<PropertyEntry>> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let _placement = state.placement_lock.lock().await;
     let workdir = workdir_of(state, id).await?;
-    let path = PathBuf::from(&workdir).join("server.properties");
+    let path = files::resolve_in_workdir(&workdir, "server.properties").await?;
     // A-06：修改 server-port 必须与实例端口账本走同一校验，否则会绕过端口唯一约束。
-    let new_port = entries
-        .iter()
-        .find(|e| e.key == "server-port")
-        .and_then(|e| e.value.trim().parse::<u16>().ok());
+    let mut ports = entries.iter().filter(|e| e.key == "server-port");
+    let new_port = ports
+        .next()
+        .map(|entry| entry.value.trim().parse::<u16>())
+        .transpose()?;
+    anyhow::ensure!(
+        ports.next().is_none() && new_port != Some(0),
+        "invalid or duplicate server-port"
+    );
+    anyhow::ensure!(
+        entries.iter().all(|entry| !entry.key.is_empty()
+            && entry
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && !entry.value.contains(['\r', '\n'])),
+        "invalid property key or value"
+    );
+    let current = get_instance(state, id)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
     if let Some(p) = new_port {
-        let node_id = get_instance(state, id)
-            .await
-            .map(|v| v.spec.node_id)
-            .unwrap_or_else(|| "local".into());
-        ensure_port_free(state, p, &node_id, Some(id)).await?;
+        ensure_port_free(state, p, &current.spec.node_id, Some(id)).await?;
     }
-    let pairs: Vec<(String, String)> = entries
+    let mut pairs: Vec<(String, String)> = entries
         .iter()
         .map(|e| (e.key.clone(), e.value.clone()))
         .collect();
+    // Removing the property would silently use Minecraft's default port.
+    if new_port.is_none() {
+        pairs.push(("server-port".into(), current.spec.port.to_string()));
+    }
     util::write_properties(&path, &pairs)?;
     if let Some(p) = new_port {
         let mut guard = state.instances.write().await;
@@ -1704,7 +1976,7 @@ pub async fn set_properties(
             inst.updated_at = Utc::now();
         }
         drop(guard);
-        let _ = state.persist().await;
+        state.persist().await?;
     }
     get_properties(state, id).await
 }
@@ -1937,7 +2209,7 @@ pub async fn create_schedule(
             .ok_or_else(|| anyhow::anyhow!("schedule time out of range"))?,
     };
     state.schedules.write().await.push(schedule.clone());
-    let _ = state.persist().await;
+    state.persist().await?;
     Ok(schedule)
 }
 
@@ -1949,7 +2221,7 @@ pub async fn delete_schedule(state: &AppState, id: &str) -> anyhow::Result<()> {
         anyhow::bail!("schedule not found");
     }
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     Ok(())
 }
 
@@ -1984,7 +2256,10 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
                     }
                     inst.status = *status;
                     inst.updated_at = *at;
-                    if *status == InstanceStatus::Crashed && inst.spec.auto_restart {
+                    if *status == InstanceStatus::Crashed
+                        && inst.spec.auto_restart
+                        && inst.spec.desired_running
+                    {
                         should_restart = true;
                     }
                     if matches!(*status, InstanceStatus::Stopped | InstanceStatus::Crashed) {
@@ -2035,7 +2310,17 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
                 let state = std::sync::Arc::clone(state);
                 tokio::spawn(async move {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                    if let Err(e) = start_instance(&state, &id).await {
+                    let _lifecycle = state.instance_lifecycle_lock(&id).lock_owned().await;
+                    let Some(view) = get_instance(&state, &id).await else {
+                        return;
+                    };
+                    if !view.desired_running
+                        || !view.spec.auto_restart
+                        || view.status != InstanceStatus::Crashed
+                    {
+                        return;
+                    }
+                    if let Err(e) = start_instance_locked(&state, &id).await {
                         tracing::warn!(error = %e, %id, "auto-restart failed");
                     }
                 });
@@ -2075,21 +2360,25 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
 }
 
 pub async fn install_core(
+    state: &crate::state::SharedState,
+    id: &str,
+    req: super::versions::InstallRequest,
+) -> anyhow::Result<InstanceView> {
+    run_instance_mutation(state, id, move |state, id| async move {
+        install_core_locked(&state, &id, req).await
+    })
+    .await
+}
+
+async fn install_core_locked(
     state: &AppState,
     id: &str,
     req: super::versions::InstallRequest,
 ) -> anyhow::Result<InstanceView> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before installing a core");
-    }
+    let view = stopped_local_instance(state, id).await?;
 
     let (command, args) = super::versions::download_and_install(
+        id,
         &view.spec.workdir,
         &req.core,
         &req.version,
@@ -2108,7 +2397,7 @@ pub async fn install_core(
     instance.updated_at = Utc::now();
     let out = instance.public_view();
     drop(guard);
-    let _ = state.persist().await;
+    state.persist().await?;
     util::audit(
         "core.install",
         Some(id),
@@ -2224,15 +2513,8 @@ pub async fn list_worlds(
 }
 
 pub async fn reset_world(state: &AppState, id: &str, world: &str) -> anyhow::Result<()> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before resetting a world");
-    }
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let view = stopped_local_instance(state, id).await?;
     super::worlds::reset_world(&view.spec.workdir, world)?;
     util::audit("world.reset", Some(id), json!({ "world": world }), "api");
     Ok(())
@@ -2251,23 +2533,19 @@ pub async fn export_world(state: &AppState, id: &str, world: &str) -> anyhow::Re
 }
 
 pub async fn import_world(
-    state: &AppState,
+    state: &crate::state::SharedState,
     id: &str,
     world: &str,
-    bytes: &[u8],
+    bytes: Vec<u8>,
 ) -> anyhow::Result<()> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("stop the instance before importing a world");
-    }
-    super::worlds::import_world(&view.spec.workdir, world, bytes).await?;
-    util::audit("world.import", Some(id), json!({ "world": world }), "api");
-    Ok(())
+    let world = world.to_string();
+    run_instance_mutation(state, id, move |state, id| async move {
+        let view = stopped_local_instance(&state, &id).await?;
+        super::worlds::import_world(&view.spec.workdir, &world, &bytes).await?;
+        util::audit("world.import", Some(&id), json!({ "world": world }), "api");
+        Ok(())
+    })
+    .await
 }
 
 async fn workdir_of(state: &AppState, id: &str) -> anyhow::Result<String> {
@@ -2281,7 +2559,66 @@ async fn workdir_of(state: &AppState, id: &str) -> anyhow::Result<String> {
     if !is_local_node(&inst.1) {
         anyhow::bail!("远程节点上的文件/备份请在该节点本机处理；控制面当前仅代理本机工作目录");
     }
+    ensure_exclusive_workdir(state, &inst.0, Some(id)).await?;
     Ok(inst.0)
+}
+
+/// Call with the instance lifecycle lock held. Fail closed when runtime state is unknown.
+pub(crate) async fn stopped_local_instance(
+    state: &AppState,
+    id: &str,
+) -> anyhow::Result<InstanceView> {
+    let (view, pid, container) = {
+        let guard = state.instances.read().await;
+        let inst = guard
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+        (
+            inst.public_view(),
+            inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid),
+            inst.docker_container.clone(),
+        )
+    };
+    anyhow::ensure!(
+        is_local_node(&view.spec.node_id) && files::workdir_within_root(&view.spec.workdir),
+        "local instance workdir required"
+    );
+    ensure_exclusive_workdir(state, &view.spec.workdir, Some(id)).await?;
+    anyhow::ensure!(
+        !matches!(
+            view.status,
+            InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
+        ),
+        "stop the instance before modifying its files"
+    );
+    anyhow::ensure!(
+        !runtime_is_alive(pid, container.as_deref()).await? && process::lookup(id).await?.is_none(),
+        "instance is still managed by runtime; stop the instance first"
+    );
+    Ok(view)
+}
+
+/// A disconnected API caller must not release a lifecycle lock while an
+/// installation or world mutation is still finishing in the runtime.
+pub(crate) async fn run_instance_mutation<T, F, Fut>(
+    state: &crate::state::SharedState,
+    id: &str,
+    op: F,
+) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(crate::state::SharedState, String) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    let lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let state = std::sync::Arc::clone(state);
+    let id = id.to_string();
+    let actor = crate::util::current_actor("api");
+    tokio::spawn(crate::util::with_actor(actor, async move {
+        let _lifecycle = lifecycle;
+        op(state, id).await
+    }))
+    .await?
 }
 
 async fn ensure_port_free(
@@ -2290,6 +2627,7 @@ async fn ensure_port_free(
     node_id: &str,
     except_id: Option<&str>,
 ) -> anyhow::Result<()> {
+    anyhow::ensure!(port != 0, "port must be between 1 and 65535");
     // A-06：本地节点额外做一次真实 bind 探测，发现被非本产品进程占用的情况。
     // - 实例自身正在运行：端口必然被自己占用，跳过探测；
     // - 实例自身已停止但保留该端口（重启场景）：探测只告警不阻断，
@@ -2298,7 +2636,11 @@ async fn ensure_port_free(
     if is_local_node(node_id) && port > 0 {
         let owned = if let Some(id) = except_id {
             let guard = state.instances.read().await;
-            guard.get(id).is_some_and(|inst| inst.spec.port == port)
+            guard.get(id).is_some_and(|inst| {
+                inst.spec.port == port
+                    && (inst.spec.node_id == node_id
+                        || (is_local_node(&inst.spec.node_id) && is_local_node(node_id)))
+            })
         } else {
             false
         };
@@ -2636,10 +2978,16 @@ pub async fn clone_instance(
     id: &str,
     req: CloneInstanceRequest,
 ) -> anyhow::Result<InstanceView> {
+    let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+    let _placement = state.placement_lock.lock().await;
     let src = get_instance(state, id)
         .await
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
     let src_workdir = src.spec.workdir.clone();
+    anyhow::ensure!(
+        files::workdir_within_root(&src_workdir),
+        "source workdir escapes instances root"
+    );
     let new_id = Uuid::new_v4().to_string();
     let name = req
         .name
@@ -2697,7 +3045,7 @@ pub async fn clone_instance(
         status: InstanceStatus::Created,
         at: Utc::now(),
     });
-    let _ = state.persist().await;
+    state.persist().await?;
     let _ = crate::netops::try_apply(state).await;
     util::audit(
         "instance.clone",
@@ -2856,7 +3204,7 @@ pub async fn detect_mc_version(state: &AppState, id: &str) -> anyhow::Result<Opt
             }
         }
         drop(guard);
-        let _ = state.persist().await;
+        state.persist().await?;
     }
     Ok(found)
 }
@@ -2974,6 +3322,11 @@ pub async fn world_download(
     if !is_local_node(&view.spec.node_id) {
         anyhow::bail!("远程节点的世界导出请在该节点本机执行");
     }
+    anyhow::ensure!(
+        files::workdir_within_root(&view.spec.workdir),
+        "instance workdir escapes instances root"
+    );
+    super::worlds::validate_world_target(&view.spec.workdir, world, true)?;
     let safe = world
         .chars()
         .map(|c| {
@@ -3008,7 +3361,7 @@ pub async fn world_download(
 
 /// 世界导出/临时下载文件目录（与备份目录隔离）。
 pub fn exports_dir(instance_id: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from("data")
+    cocktail_shared::paths::data_dir()
         .join("exports")
         .join(instance_id)
 }
@@ -3020,26 +3373,29 @@ async fn cleanup_exports(dir: &std::path::Path) {
 }
 
 pub async fn world_upload(
+    state: &crate::state::SharedState,
+    id: &str,
+    world: &str,
+    bytes: Vec<u8>,
+) -> anyhow::Result<u32> {
+    let world = world.to_string();
+    run_instance_mutation(state, id, move |state, id| async move {
+        world_upload_locked(&state, &id, &world, &bytes).await
+    })
+    .await
+}
+
+async fn world_upload_locked(
     state: &AppState,
     id: &str,
     world: &str,
     bytes: &[u8],
 ) -> anyhow::Result<u32> {
-    let view = get_instance(state, id)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-    if matches!(
-        view.status,
-        InstanceStatus::Running | InstanceStatus::Starting | InstanceStatus::Stopping
-    ) {
-        anyhow::bail!("请先停止实例再导入世界");
-    }
-    if !is_local_node(&view.spec.node_id) {
-        anyhow::bail!("远程节点的世界导入请在该节点本机执行");
-    }
+    let view = stopped_local_instance(state, id).await?;
+    super::worlds::validate_world_target(&view.spec.workdir, world, false)?;
     let workdir = view.spec.workdir.clone();
     let rel = world.to_string();
-    let count = files::extract_zip_into(&workdir, &rel, bytes).await?;
+    let count = files::extract_zip_into(id, &workdir, &rel, bytes).await?;
     util::audit(
         "world.upload",
         Some(id),
@@ -3148,6 +3504,315 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spec_rejects_external_and_other_instance_workdirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        insert(&state, "spec-first", 26654, InstanceStatus::Stopped).await;
+        insert(&state, "spec-second", 26655, InstanceStatus::Stopped).await;
+        let original = super::get_instance(&state, "spec-first").await.unwrap();
+        for path in [
+            tmp.path().to_string_lossy().into_owned(),
+            "data/instances/spec-second".into(),
+        ] {
+            let mut spec = original.spec.clone();
+            spec.workdir = path;
+            assert!(
+                super::apply_spec_body(
+                    &state,
+                    "spec-first",
+                    &serde_json::to_string(&spec).unwrap()
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(
+                super::get_instance(&state, "spec-first")
+                    .await
+                    .unwrap()
+                    .spec
+                    .workdir,
+                original.spec.workdir
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_creates_cannot_share_port_or_workdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |name: &'static str| {
+            let state = state.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                crate::api::handlers::testutil::request(&state, "POST", "/api/v1/instances", None,
+                    Some(serde_json::json!({ "name":name, "port":26656, "workdir":"data/instances/p1-placement" }))).await.0
+            })
+        };
+        let (first, second) = tokio::join!(spawn("Placement-A"), spawn("Placement-B"));
+        let statuses = [first.unwrap(), second.unwrap()];
+        assert_eq!(
+            statuses
+                .iter()
+                .filter(|status| **status == axum::http::StatusCode::CREATED)
+                .count(),
+            1
+        );
+        assert_eq!(state.instances.read().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn node_change_checks_destination_port() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        insert(&state, "moving", 26657, InstanceStatus::Stopped).await;
+        {
+            let conn = state.db.get().unwrap();
+            crate::db::insert_agent_node(&conn, "agent-test", "agent-test", "hash").unwrap();
+        }
+        let mut destination = Instance::with_id(
+            "destination".into(),
+            spec("destination", 26657, "agent-test"),
+        );
+        destination.status = InstanceStatus::Stopped;
+        state
+            .instances
+            .write()
+            .await
+            .insert(destination.id.clone(), destination);
+        let err = super::update_instance(
+            &state,
+            "moving",
+            crate::instance::UpdateInstanceRequest {
+                node_id: Some("agent-test".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("already assigned"));
+        assert_eq!(
+            super::get_instance(&state, "moving")
+                .await
+                .unwrap()
+                .spec
+                .node_id,
+            "local"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_update_keeps_existing_instance_and_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let id = format!("rollback-{}", uuid::Uuid::new_v4());
+        insert(&state, &id, 26668, InstanceStatus::Stopped).await;
+        let original = super::get_instance(&state, &id).await.unwrap();
+        let workdir = std::path::PathBuf::from(&original.spec.workdir);
+        std::fs::create_dir_all(workdir.join("eula.txt")).unwrap();
+        let properties = workdir.join("server.properties");
+        std::fs::write(&properties, b"server-port=26668\n# unchanged\n").unwrap();
+        let original_properties = std::fs::read(&properties).unwrap();
+        let request = || crate::instance::UpdateInstanceRequest {
+            name: Some("renamed".into()),
+            port: Some(26669),
+            eula_accepted: Some(true),
+            ..Default::default()
+        };
+        state.persist().await.unwrap();
+        assert!(
+            super::update_instance(&state, &id, request())
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&properties).unwrap(), original_properties);
+        let unchanged = super::get_instance(&state, &id).await.unwrap();
+        assert_eq!(unchanged.spec.name, original.spec.name);
+        assert_eq!(unchanged.spec.port, original.spec.port);
+        assert_eq!(unchanged.generation, original.generation);
+
+        std::fs::remove_dir(workdir.join("eula.txt")).unwrap();
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute_batch("CREATE TRIGGER reject_updates BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT, 'test write failure'); END;").unwrap();
+        }
+        assert!(
+            super::update_instance(&state, &id, request())
+                .await
+                .is_err()
+        );
+        let unchanged = super::get_instance(&state, &id).await.unwrap();
+        assert_eq!(unchanged.spec.name, original.spec.name);
+        assert_eq!(unchanged.spec.port, original.spec.port);
+        assert_eq!(unchanged.generation, original.generation);
+        assert!(!unchanged.spec.eula_accepted);
+        assert_eq!(std::fs::read(&properties).unwrap(), original_properties);
+        assert!(!workdir.join("eula.txt").exists());
+        {
+            let conn = state.db.get().unwrap();
+            let persisted = crate::db::load_instances(&conn).unwrap();
+            assert_eq!(persisted[0].spec.name, original.spec.name);
+            conn.execute_batch("DROP TRIGGER reject_updates;").unwrap();
+        }
+        let updated = super::update_instance(&state, &id, request())
+            .await
+            .unwrap();
+        assert_eq!(updated.spec.name, "renamed");
+        assert_eq!(updated.spec.port, 26669);
+        assert!(updated.spec.eula_accepted);
+        assert!(
+            std::fs::read_to_string(&properties)
+                .unwrap()
+                .contains("server-port=26669")
+        );
+        assert!(
+            std::fs::read_to_string(workdir.join("eula.txt"))
+                .unwrap()
+                .contains("eula=true")
+        );
+    }
+
+    #[tokio::test]
+    async fn configured_data_root_is_shared_by_control_and_runtime() {
+        const CHILD: &str = "COCKTAIL_DATA_ROOT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path().join("custom root");
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .current_dir(tmp.path())
+                .env(CHILD, "1")
+                .env("COCKTAIL_DATA_DIR", &root)
+                .env("TEMP", tmp.path())
+                .env("TMP", tmp.path())
+                .env_remove("COCKTAIL_MASTER_KEY")
+                .env_remove("COCKTAIL_PLUGIN_TOKEN")
+                .args(["--exact", "instance::registry::tests::configured_data_root_is_shared_by_control_and_runtime", "--nocapture"])
+                .output().unwrap();
+            assert!(
+                output.status.success() && root.join("cocktail.db").is_file(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        let root = cocktail_shared::paths::data_dir();
+        let state = std::sync::Arc::new(crate::state::AppState::new());
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let request =
+            serde_json::from_value(serde_json::json!({"name": "custom-root", "port": port}))
+                .unwrap();
+        let instance = super::create_instance(&state, request).await.unwrap();
+        let workdir = std::path::Path::new(&instance.spec.workdir);
+        assert!(workdir.starts_with(root.join("instances")));
+        assert!(workdir.join("server.properties").is_file());
+        super::files::write_bytes(&instance.spec.workdir, "custom.bin", b"transfer contents")
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(workdir.join("custom.bin")).unwrap(),
+            b"transfer contents"
+        );
+        let backup = super::create_backup(&state, &instance.id).await.unwrap();
+        assert!(
+            root.join("backups")
+                .join(&instance.id)
+                .join(backup.id)
+                .is_file()
+        );
+        let info = crate::init_call("runtime.info", serde_json::Value::Null)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::path::Path::new(info["data_root"].as_str().unwrap()),
+            cocktail_shared::paths::absolute_data_dir()
+        );
+        crate::init_call("secrets.get_master_key", serde_json::Value::Null)
+            .await
+            .unwrap();
+        crate::util::append_instance_log(&instance.id, "test", "message");
+        for file in [
+            "cocktail.db",
+            "state.json",
+            "master.key",
+            ".plugin-token",
+            "audit.jsonl",
+        ] {
+            assert!(root.join(file).is_file(), "missing {file}");
+        }
+        assert!(
+            root.join("logs")
+                .join(format!("{}.log", instance.id))
+                .is_file()
+        );
+        assert!(root.join("tmp/rpc-files").is_dir());
+        assert!(!std::path::Path::new("data").exists());
+    }
+
+    #[tokio::test]
+    async fn persistence_rolls_back_instance_snapshot_when_units_fail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        insert(&state, "before", 26658, InstanceStatus::Stopped).await;
+        state.persist().await.unwrap();
+        {
+            let conn = state.db.get().unwrap();
+            conn.execute_batch("CREATE TRIGGER reject_units BEFORE INSERT ON units BEGIN SELECT RAISE(ABORT, 'unit write failed'); END;").unwrap();
+        }
+        insert(&state, "after", 26659, InstanceStatus::Stopped).await;
+        assert!(state.persist().await.is_err());
+        let conn = state.db.get().unwrap();
+        let saved = crate::db::load_instances(&conn).unwrap();
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].id, "before");
+    }
+
+    #[tokio::test]
+    async fn disconnected_mutation_keeps_lifecycle_lock_until_finished() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (finish, finish_rx) = tokio::sync::oneshot::channel();
+        let task_state = state.clone();
+        let caller = tokio::spawn(async move {
+            super::run_instance_mutation(&task_state, "mutating", |_, _| async move {
+                entered.send(()).unwrap();
+                finish_rx.await.unwrap();
+                Ok(())
+            })
+            .await
+        });
+        entered_rx.await.unwrap();
+        caller.abort();
+        assert!(caller.await.unwrap_err().is_cancelled());
+        assert!(
+            state
+                .instance_lifecycle_lock("mutating")
+                .try_lock_owned()
+                .is_err()
+        );
+        assert!(
+            state
+                .instance_lifecycle_lock("other")
+                .try_lock_owned()
+                .is_ok()
+        );
+        finish.send(()).unwrap();
+        let _guard = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            state.instance_lifecycle_lock("mutating").lock_owned(),
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn port_free_when_no_instances() {
         let tmp = tempfile::tempdir().unwrap();
         let state = test_state(&tmp.path().join("t.db")).await;
@@ -3199,6 +3864,41 @@ mod tests {
         ensure_port_free(&state, 25565, "local", None)
             .await
             .expect("different node, port is free");
+    }
+
+    #[tokio::test]
+    async fn restore_and_lifecycle_operations_share_instance_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let id = "restore-lifecycle-lock";
+        insert(&state, id, 26640, InstanceStatus::Running).await;
+        let lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
+        let restore = restore_backup(&state, id, "existing.zip");
+        let start = super::start_instance(&state, id);
+        let stop = super::stop_instance(&state, id);
+        tokio::pin!(restore, start, stop);
+        let wait = std::time::Duration::from_millis(25);
+        assert!(tokio::time::timeout(wait, &mut restore).await.is_err());
+        assert!(tokio::time::timeout(wait, &mut start).await.is_err());
+        assert!(tokio::time::timeout(wait, &mut stop).await.is_err());
+        assert!(
+            state
+                .instance_lifecycle_lock("other")
+                .try_lock_owned()
+                .is_ok()
+        );
+        drop(lifecycle);
+
+        // The first waiting operation must still see Running and reject the restore.
+        assert!(
+            restore
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("stop the instance")
+        );
+        assert!(start.await.is_err());
+        assert_eq!(stop.await.unwrap().status, InstanceStatus::Stopped);
     }
 
     /// 安全回归：备份 ID 来自 URL 路径参数，axum 会 percent-decode（`%2E%2E%2F`

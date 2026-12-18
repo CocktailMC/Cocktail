@@ -53,14 +53,17 @@ pub fn java_jar_startup(jar_rel: &str) -> (String, Vec<String>) {
 }
 
 pub fn set_property_file(path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
-    let mut lines: Vec<String> = if path.exists() {
+    let before = if path.exists() {
         fs::read_to_string(path)?
-            .lines()
-            .map(|l| l.to_string())
-            .collect()
     } else {
-        Vec::new()
+        String::new()
     };
+    fs::write(path, property_contents(&before, key, value))?;
+    Ok(())
+}
+
+pub(crate) fn property_contents(before: &str, key: &str, value: &str) -> String {
+    let mut lines: Vec<String> = before.lines().map(str::to_string).collect();
 
     let mut found = false;
     for line in &mut lines {
@@ -79,8 +82,7 @@ pub fn set_property_file(path: &Path, key: &str, value: &str) -> anyhow::Result<
     if !found {
         lines.push(format!("{key}={value}"));
     }
-    fs::write(path, lines.join("\n") + "\n")?;
-    Ok(())
+    lines.join("\n") + "\n"
 }
 
 pub fn read_properties(path: &Path) -> anyhow::Result<Vec<(String, String)>> {
@@ -114,16 +116,17 @@ pub fn write_properties(path: &Path, entries: &[(String, String)]) -> anyhow::Re
 
 pub fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
     let path = Path::new(workdir).join("eula.txt");
+    fs::write(path, eula_contents(accepted))?;
+    Ok(())
+}
+
+pub(crate) fn eula_contents(accepted: bool) -> String {
     let val = if accepted { "true" } else { "false" };
-    fs::write(
-        path,
-        format!(
-            "# By changing the setting below to TRUE you are indicating your agreement to Mojang EULA.\n\
+    format!(
+        "# By changing the setting below to TRUE you are indicating your agreement to Mojang EULA.\n\
              # https://aka.ms/MinecraftEULA\n\
              eula={val}\n"
-        ),
-    )?;
-    Ok(())
+    )
 }
 
 pub fn eula_is_accepted(workdir: &str) -> bool {
@@ -192,7 +195,7 @@ pub fn health_report(
 }
 
 pub fn append_instance_log(instance_id: &str, stream: &str, line: &str) {
-    let path = Path::new("data")
+    let path = cocktail_shared::paths::data_dir()
         .join("logs")
         .join(format!("{instance_id}.log"));
     if let Some(parent) = path.parent() {
@@ -224,7 +227,7 @@ fn audit_conn() -> Option<&'static std::sync::Mutex<rusqlite::Connection>> {
 }
 
 pub fn migrate_audit_jsonl() {
-    let path = Path::new("data").join("audit.jsonl");
+    let path = cocktail_shared::paths::data_dir().join("audit.jsonl");
     let Ok(raw) = fs::read_to_string(&path) else {
         return;
     };
@@ -307,7 +310,7 @@ fn legacy_list_audit(
     actor: Option<&str>,
     q: Option<&str>,
 ) -> (Vec<AuditRecord>, usize) {
-    let path = Path::new("data").join("audit.jsonl");
+    let path = cocktail_shared::paths::data_dir().join("audit.jsonl");
     let Ok(raw) = fs::read_to_string(path) else {
         return (Vec::new(), 0);
     };
@@ -394,7 +397,7 @@ pub fn audit(action: &str, instance_id: Option<&str>, detail: serde_json::Value,
         detail: detail.clone(),
         actor: resolved.as_str(),
     };
-    let path = Path::new("data").join("audit.jsonl");
+    let path = cocktail_shared::paths::data_dir().join("audit.jsonl");
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }

@@ -12,10 +12,8 @@ use std::path::PathBuf;
 use rand_core::OsRng;
 use rand_core::RngCore;
 
-const KEY_FILE: &str = "data/master.key";
-
 fn key_path() -> PathBuf {
-    PathBuf::from(KEY_FILE)
+    cocktail_shared::paths::data_dir().join("master.key")
 }
 
 /// hex 编码 32 字节 → 64 字符小写 hex。
@@ -97,7 +95,7 @@ pub fn key_source() -> &'static str {
         .unwrap_or(false)
     {
         "env"
-    } else if std::path::Path::new(KEY_FILE).exists() {
+    } else if key_path().exists() {
         "file"
     } else {
         "generated"

@@ -139,9 +139,12 @@ function closeDetails(el: HTMLElement) {
 
 export default function App() {
   const [instances, setInstances] = useState<Instance[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedId, commitSelectedId] = useState<string | null>(null)
   const selectedIdRef = useRef<string | null>(null)
-  selectedIdRef.current = selectedId
+  const selectionEpoch = useRef(0)
+  const refreshEpoch = useRef(0)
+  const fileReadEpoch = useRef(0)
+  const propsReadEpoch = useRef(0)
   const [logs, setLogs] = useState<LogLine[]>([])
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [view, setView] = useState<'manager' | 'create' | 'eula'>('manager')
@@ -171,10 +174,12 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('console')
   const [cmd, setCmd] = useState('')
 
-  const [filePath, setFilePath] = useState('')
+  const [filePath, commitFilePath] = useState('')
+  const filePathRef = useRef('')
   const [files, setFiles] = useState<FileEntry[]>([])
   const [editPath, setEditPath] = useState<string | null>(null)
   const [editContent, setEditContent] = useState('')
+  const [editOwner, setEditOwner] = useState<string | null>(null)
 
   const [backups, setBackups] = useState<BackupInfo[]>([])
 
@@ -192,6 +197,7 @@ export default function App() {
   const [setBackupHour, setSetBackupHour] = useState<number | ''>('')
   const [setJavaMajor, setSetJavaMajor] = useState(0)
   const [propsEntries, setPropsEntries] = useState<PropertyEntry[]>([])
+  const [propsOwner, setPropsOwner] = useState<string | null>(null)
   const [propsEpoch, setPropsEpoch] = useState(0)
   const [authRequired, setAuthRequired] = useState(false)
   const [gate, setGate] = useState<
@@ -221,6 +227,64 @@ export default function App() {
   const [schedCmd, setSchedCmd] = useState('say scheduled')
   const [importWorldName, setImportWorldName] = useState('world')
 
+  const setFilePath = (path: string) => {
+    if (filePathRef.current !== path) {
+      fileReadEpoch.current += 1
+      setFiles([])
+      setEditPath(null)
+      setEditOwner(null)
+    }
+    filePathRef.current = path
+    commitFilePath(path)
+  }
+
+  const setSelectedId = (id: string | null) => {
+    if (selectedIdRef.current !== id) {
+      selectedIdRef.current = id
+      selectionEpoch.current += 1
+      fileReadEpoch.current += 1
+      propsReadEpoch.current += 1
+      setFilePath('')
+      setFiles([])
+      setEditPath(null)
+      setEditContent('')
+      setEditOwner(null)
+      setPropsEntries([])
+      setPropsOwner(null)
+      setPlayers([])
+      setPlayerHistory([])
+      setDetailPlayer(null)
+      setMetricHistory([])
+      setWorlds([])
+      setPlugins([])
+      setBackups([])
+    }
+    commitSelectedId(id)
+  }
+
+  const isCurrentInstance = (id: string, epoch: number) =>
+    selectedIdRef.current === id && selectionEpoch.current === epoch
+
+  const updateInstanceList = async <T,>(id: string, request: () => Promise<T>, apply: (value: T) => void) => {
+    const epoch = selectionEpoch.current
+    const value = await request()
+    if (isCurrentInstance(id, epoch)) apply(value)
+  }
+
+  const updateFiles = (id: string, path: string) => updateInstanceList(id, () => api.listFiles(id, path), (value) => {
+    if (filePathRef.current === path) setFiles(value)
+  })
+
+  const loadProperties = async (id: string) => {
+    const epoch = selectionEpoch.current
+    const request = ++propsReadEpoch.current
+    const list = await api.getProperties(id)
+    if (!isCurrentInstance(id, epoch) || request !== propsReadEpoch.current) return
+    setPropsEntries(list)
+    setPropsOwner(id)
+    setPropsEpoch((n) => n + 1)
+  }
+
   const selected = useMemo(
     () => instances.find((i) => i.id === selectedId) ?? null,
     [instances, selectedId],
@@ -239,19 +303,21 @@ export default function App() {
   }, [players, selected?.last_players])
 
   const refresh = async () => {
+    const request = ++refreshEpoch.current
+    const selectedAtRequest = selectedIdRef.current
     const [list, summary, events] = await Promise.all([
       api.listInstances(),
       api.fleetSummary(),
       api.listEvents().catch(() => [] as PanelEvent[]),
     ])
+    if (refreshEpoch.current !== request) return
     setInstances(list)
     setFleet(summary)
     setPanelEvents(events)
     setSelectedIds((prev) => prev.filter((id) => list.some((i) => i.id === id)))
-    setSelectedId((prev) => {
-      if (prev && list.some((i) => i.id === prev)) return prev
-      return null
-    })
+    if (selectedIdRef.current && selectedIdRef.current === selectedAtRequest && !list.some((i) => i.id === selectedIdRef.current)) {
+      setSelectedId(null)
+    }
   }
 
   const boot = async () => {
@@ -553,13 +619,11 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId || tab !== 'properties') return
-    api
-      .getProperties(selectedId)
-      .then((list) => {
-        setPropsEntries(list)
-        setPropsEpoch((n) => n + 1)
-      })
-      .catch((e: Error) => setError(e.message))
+    const epoch = selectionEpoch.current
+    loadProperties(selectedId).catch((e: Error) => {
+      if (isCurrentInstance(selectedId, epoch)) setError(e.message)
+    })
+    return () => { propsReadEpoch.current += 1 }
   }, [selectedId, tab])
 
   useEffect(() => {
@@ -607,40 +671,33 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId || (tab !== 'network' && tab !== 'dashboard')) return
-    api
-      .listMetrics(selectedId)
-      .then(setMetricHistory)
-      .catch(() => setMetricHistory([]))
+    const epoch = selectionEpoch.current
+    updateInstanceList(selectedId, () => api.listMetrics(selectedId), setMetricHistory)
+      .catch(() => { if (isCurrentInstance(selectedId, epoch)) setMetricHistory([]) })
   }, [selectedId, tab])
 
   useEffect(() => {
     if (!selectedId || (tab !== 'players' && tab !== 'dashboard')) return
-    api
-      .listPlayers(selectedId)
-      .then(setPlayers)
-      .catch((e: Error) => setError(e.message))
+    const epoch = selectionEpoch.current
+    const report = (e: Error) => { if (isCurrentInstance(selectedId, epoch)) setError(e.message) }
+    updateInstanceList(selectedId, () => api.listPlayers(selectedId), setPlayers).catch(report)
     if (tab === 'players') {
-      api
-        .listPlayerHistory(selectedId)
-        .then(setPlayerHistory)
-        .catch((e: Error) => setError(e.message))
+      updateInstanceList(selectedId, () => api.listPlayerHistory(selectedId), setPlayerHistory).catch(report)
     }
   }, [selectedId, tab])
 
   useEffect(() => {
     if (!selectedId || tab !== 'worlds') return
-    api
-      .listWorlds(selectedId)
-      .then(setWorlds)
-      .catch((e: Error) => setError(e.message))
+    const epoch = selectionEpoch.current
+    updateInstanceList(selectedId, () => api.listWorlds(selectedId), setWorlds)
+      .catch((e: Error) => { if (isCurrentInstance(selectedId, epoch)) setError(e.message) })
   }, [selectedId, tab])
 
   useEffect(() => {
     if (!selectedId || tab !== 'plugins') return
-    api
-      .listPlugins(selectedId)
-      .then(setPlugins)
-      .catch((e: Error) => setError(e.message))
+    const epoch = selectionEpoch.current
+    updateInstanceList(selectedId, () => api.listPlugins(selectedId), setPlugins)
+      .catch((e: Error) => { if (isCurrentInstance(selectedId, epoch)) setError(e.message) })
   }, [selectedId, tab])
 
   useEffect(() => {
@@ -653,18 +710,21 @@ export default function App() {
 
   useEffect(() => {
     if (!selectedId || tab !== 'files') return
+    const epoch = selectionEpoch.current
+    let cancelled = false
+    setFiles([])
     api
       .listFiles(selectedId, filePath)
-      .then(setFiles)
-      .catch((e: Error) => setError(e.message))
+      .then((value) => { if (!cancelled && isCurrentInstance(selectedId, epoch)) setFiles(value) })
+      .catch((e: Error) => { if (!cancelled && isCurrentInstance(selectedId, epoch)) setError(e.message) })
+    return () => { cancelled = true }
   }, [selectedId, tab, filePath])
 
   useEffect(() => {
     if (!selectedId || tab !== 'backups') return
-    api
-      .listBackups(selectedId)
-      .then(setBackups)
-      .catch((e: Error) => setError(e.message))
+    const epoch = selectionEpoch.current
+    updateInstanceList(selectedId, () => api.listBackups(selectedId), setBackups)
+      .catch((e: Error) => { if (isCurrentInstance(selectedId, epoch)) setError(e.message) })
   }, [selectedId, tab])
 
   const beginBusy = (label = '处理中…') => {
@@ -705,6 +765,10 @@ export default function App() {
 
   const openFile = async (path: string, isDir: boolean) => {
     if (!selectedId) return
+    const id = selectedId
+    const epoch = selectionEpoch.current
+    const request = ++fileReadEpoch.current
+    setEditOwner(null)
     if (isDir) {
       setFilePath(path)
       setEditPath(null)
@@ -723,9 +787,11 @@ export default function App() {
     }
     beginBusy('读取文件…')
     try {
-      const file = await api.readFile(selectedId, path)
+      const file = await api.readFile(id, path)
+      if (!isCurrentInstance(id, epoch) || request !== fileReadEpoch.current) return
       setEditPath(file.path)
       setEditContent(file.content)
+      setEditOwner(id)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -742,7 +808,7 @@ export default function App() {
   }
 
   const saveFile = async () => {
-    if (!selectedId || !editPath) return
+    if (!selectedId || !editPath || editOwner !== selectedId || selectedIdRef.current !== selectedId) return
     await run(() => api.writeFile(selectedId, editPath, editContent))
   }
 
@@ -2068,7 +2134,7 @@ export default function App() {
                                 importWorldName,
                                 file,
                               )
-                              setWorlds(await api.listWorlds(selected.id))
+                              await updateInstanceList(selected.id, () => api.listWorlds(selected.id), setWorlds)
                             })
                             e.target.value = ''
                           }}
@@ -2135,7 +2201,7 @@ export default function App() {
                                       w.name,
                                       file,
                                     )
-                                    setWorlds(await api.listWorlds(selected.id))
+                                    await updateInstanceList(selected.id, () => api.listWorlds(selected.id), setWorlds)
                                     setNotice(
                                       `已导入 ${res.files} 个文件到 ${w.name}`,
                                     )
@@ -2161,7 +2227,7 @@ export default function App() {
                                 }
                                 run(async () => {
                                   await api.resetWorld(selected.id, w.name)
-                                  setWorlds(await api.listWorlds(selected.id))
+                                  await updateInstanceList(selected.id, () => api.listWorlds(selected.id), setWorlds)
                                 })
                               }}
                             >
@@ -2226,7 +2292,7 @@ export default function App() {
                                   `plugins/${file.name}`,
                                   file,
                                 )
-                                setPlugins(await api.listPlugins(selected.id))
+                                await updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
                               }, `上传插件 ${file.name}…`)
                               e.target.value = ''
                             }}
@@ -2247,7 +2313,7 @@ export default function App() {
                                   `mods/${file.name}`,
                                   file,
                                 )
-                                setPlugins(await api.listPlugins(selected.id))
+                                await updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
                               }, `上传模组 ${file.name}…`)
                               e.target.value = ''
                             }}
@@ -2285,7 +2351,7 @@ export default function App() {
                                   } else {
                                     await api.enablePlugin(selected.id, p.name)
                                   }
-                                  setPlugins(await api.listPlugins(selected.id))
+                                  await updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
                                 })
                               }
                             >
@@ -2459,9 +2525,7 @@ export default function App() {
                                   await api.setStartupJar(selectedId, dest)
                                 }
                               }
-                              setFiles(
-                                await api.listFiles(selectedId, filePath),
-                              )
+                              await updateFiles(selectedId, filePath)
                             }, `上传 ${file.name}…`)
                             e.target.value = ''
                           }}
@@ -2486,7 +2550,7 @@ export default function App() {
                           run(async () => {
                             await api.mkdir(selectedId, dest)
                             setMkdirName('')
-                            setFiles(await api.listFiles(selectedId, filePath))
+                            await updateFiles(selectedId, filePath)
                           })
                         }}
                       >
@@ -2558,13 +2622,8 @@ export default function App() {
                                     return
                                   run(async () => {
                                     await api.deleteFile(selected.id, f.path)
-                                    if (editPath === f.path) setEditPath(null)
-                                    setFiles(
-                                      await api.listFiles(
-                                        selected.id,
-                                        filePath,
-                                      ),
-                                    )
+                                    if (selectedIdRef.current === selected.id && editPath === f.path) setEditPath(null)
+                                    await updateFiles(selected.id, filePath)
                                   })
                                 }}
                               >
@@ -2575,7 +2634,7 @@ export default function App() {
                         ))}
                       </ul>
                       <div className="editor">
-                        {editPath ? (
+                        {editPath && editOwner === selected.id ? (
                           <>
                             <div className="editor-head">
                               <span>{editPath}</span>
@@ -2634,7 +2693,7 @@ export default function App() {
                         onClick={() =>
                           run(async () => {
                             await api.createBackup(selected.id)
-                            setBackups(await api.listBackups(selected.id))
+                            await updateInstanceList(selected.id, () => api.listBackups(selected.id), setBackups)
                           })
                         }
                       >
@@ -2711,9 +2770,7 @@ export default function App() {
                                 }
                                 run(async () => {
                                   await api.deleteBackup(selected.id, b.id)
-                                  setBackups(
-                                    await api.listBackups(selected.id),
-                                  )
+                                  await updateInstanceList(selected.id, () => api.listBackups(selected.id), setBackups)
                                 })
                               }}
                             >
@@ -2742,30 +2799,31 @@ export default function App() {
                     编辑 <code>server.properties</code>
                     。常用项已分组；也可切换「全部键值」或添加自定义项。
                   </p>
-                  <PropertiesPanel
+                  {propsOwner === selected.id ? <PropertiesPanel
+                    key={selected.id}
                     entries={propsEntries}
                     onChange={setPropsEntries}
                     busy={busy}
                     running={selected.status === 'running'}
                     cleanEpoch={propsEpoch}
                     onReload={() =>
-                      run(async () => {
-                        const list = await api.getProperties(selected.id)
-                        setPropsEntries(list)
-                        setPropsEpoch((n) => n + 1)
-                      }, '加载配置…')
+                      run(() => loadProperties(selected.id), '加载配置…')
                     }
                     onSave={() =>
                       run(async () => {
+                        if (propsOwner !== selected.id || selectedIdRef.current !== selected.id) return
+                        const epoch = selectionEpoch.current
+                        const request = ++propsReadEpoch.current
                         const list = await api.setProperties(
                           selected.id,
                           propsEntries,
                         )
+                        if (!isCurrentInstance(selected.id, epoch) || request !== propsReadEpoch.current) return
                         setPropsEntries(list)
                         setPropsEpoch((n) => n + 1)
                       }, '保存 server.properties…')
                     }
-                  />
+                  /> : <button type="button" className="btn" disabled={busy} onClick={() => run(() => loadProperties(selected.id), '加载配置…')}>加载当前实例配置</button>}
                 </>
               )}
 

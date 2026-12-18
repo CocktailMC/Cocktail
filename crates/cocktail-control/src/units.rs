@@ -300,6 +300,16 @@ pub fn sync_snapshot(
     schedules: &[Schedule],
 ) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
+    sync_snapshot_in(&tx, instances, schedules)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn sync_snapshot_in(
+    tx: &rusqlite::Transaction<'_>,
+    instances: &[Instance],
+    schedules: &[Schedule],
+) -> anyhow::Result<()> {
     let now = Utc::now().to_rfc3339();
     let mut keep = BTreeSet::new();
 
@@ -400,7 +410,6 @@ pub fn sync_snapshot(
         }
     }
 
-    tx.commit()?;
     Ok(())
 }
 

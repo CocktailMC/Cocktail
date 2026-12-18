@@ -111,7 +111,8 @@ sudo tar -C /var/lib -czf cocktail-data-$(date +%F).tar.gz cocktail
 sudo systemctl start cocktail-runtime cocktail-control
 ```
 
-- 目录根可通过 `COCKTAIL_DATA_DIR` 改到其他路径；打包与 systemd 默认值不一定同步，改前先确认服务单元。
+- 目录根可通过 `COCKTAIL_DATA_DIR` 改到其他路径。control、runtime 和插件宿主应使用相同的目录；systemd 的两个服务均读取 `/etc/cocktail/cocktail.env`。
+- 从旧版已设置 `COCKTAIL_DATA_DIR` 的部署升级时，数据库、状态、密钥、备份、日志等可能仍在默认 `data/`。先停止两个服务并备份，再将原数据合并到配置的目录，保留现有实例文件及数据库中的工作目录路径。确认旧数据迁移完成后再启动服务。
 - 迁移 / 备份必须包含 `data/state.json`：计划任务（`schedules` / `next_run` / `enabled`）只存于此，缺失或损坏会丢计划任务；`data/master.key` 同样必须随数据迁移。
 - **未验证**：跨版本 SQLite schema 迁移脚本（`db.rs` 启动时建表，未见显式 migration 框架）。
 

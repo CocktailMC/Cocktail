@@ -57,6 +57,7 @@ pub async fn list_loaders(core: &str, version: &str) -> anyhow::Result<Vec<CoreL
 
 /// 下载并落地服务端 jar / 跑 modloader 安装器。返回 (command, args) 启动命令。
 pub async fn download_and_install(
+    instance_id: &str,
     workdir: &str,
     core: &str,
     version: &str,
@@ -70,6 +71,7 @@ pub async fn download_and_install(
     let v = crate::init_call(
         "versions.download_and_install",
         serde_json::json!({
+            "instance_id": instance_id,
             "workdir": workdir,
             "core": core,
             "version": version,

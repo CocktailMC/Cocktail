@@ -80,7 +80,7 @@ pub fn socket_path() -> PathBuf {
             "XDG_RUNTIME_DIR not writable; falling back to data/runtime.sock"
         );
     }
-    PathBuf::from("data").join("runtime.sock")
+    cocktail_shared::paths::data_dir().join("runtime.sock")
 }
 
 /// 同一台机器上的部署隔离键：cwd + COCKTAIL_DATA_DIR。
@@ -168,6 +168,23 @@ async fn adopt(client: Arc<InitClient>) -> anyhow::Result<()> {
         .call("runtime.info", serde_json::Value::Null)
         .await
         .map_err(|e| anyhow::anyhow!("runtime.info failed: {e}"))?;
+    let expected = cocktail_shared::paths::absolute_data_dir();
+    if let Some(root) = info.get("data_root").and_then(serde_json::Value::as_str) {
+        anyhow::ensure!(
+            Path::new(root) == expected,
+            "runtime data directory {} differs from control data directory {}",
+            root,
+            expected.display()
+        );
+    } else {
+        let default = std::env::current_dir()?.join("data");
+        let default = std::fs::canonicalize(&default).unwrap_or(default);
+        anyhow::ensure!(
+            expected == default,
+            "runtime does not report its data directory; update and restart it to use {}",
+            expected.display()
+        );
+    }
     let version = info
         .get("version")
         .and_then(serde_json::Value::as_str)
@@ -274,7 +291,7 @@ fn spawn_manager(socket: &Path) -> anyhow::Result<()> {
         )
     })?;
 
-    let log_dir = PathBuf::from("data").join("logs");
+    let log_dir = cocktail_shared::paths::data_dir().join("logs");
     std::fs::create_dir_all(&log_dir)?;
     let log_path = log_dir.join("runtime.log");
     let log = std::fs::OpenOptions::new()

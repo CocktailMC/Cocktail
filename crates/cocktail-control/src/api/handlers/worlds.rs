@@ -53,7 +53,7 @@ pub async fn import_world(
         );
     }
     let bytes = bytes.ok_or_else(|| bad_request("missing file"))?;
-    match instance::import_world(&state, &id, &world, &bytes).await {
+    match instance::import_world(&state, &id, &world, bytes).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(e) => Err(bad_request(e.to_string())),
     }
@@ -101,7 +101,7 @@ pub async fn world_upload(
         }
     }
     let bytes = bytes.ok_or_else(|| bad_request("missing file field"))?;
-    match instance::world_upload(&state, &id, &world, &bytes).await {
+    match instance::world_upload(&state, &id, &world, bytes).await {
         Ok(files) => Ok(Json(serde_json::json!({ "ok": true, "files": files }))),
         Err(e) => Err(bad_request(e.to_string())),
     }

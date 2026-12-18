@@ -150,23 +150,56 @@ cd admin && npm install && npm run dev # 管理端 http://127.0.0.1:5173，代�
 
 首次打开管理端进入初始化向导，创建最高管理员；之后用该账号登录。本地调试建议显式设置 `COCKTAIL_BIND=127.0.0.1:11011`。
 
-### 生产安装
+### 自动安装
 
-Linux（deb / rpm）：
+安装器需要 Python 3.11+。默认自动选择最新已发布版本（包含预发布版本）的匹配制品，校验 SHA-256 后安装。若没有当前操作系统或架构的制品，则编译源码。
+
+Linux / macOS：
 
 ```bash
-python3 scripts/package_linux.py
-sudo dpkg -i dist/cocktail_<version>_amd64.deb
-sudo systemctl start cocktail-control
+sh scripts/install.sh                         # 自动选择安装方式
+sh scripts/install.sh --mode download --start # 下载并启动
+sh scripts/install.sh --mode source           # 编译当前工作树并安装
+sh scripts/install.sh --system --start        # Linux deb/rpm，启用并启动 systemd 服务
 ```
 
-Windows（便携 zip）：
+Windows（PowerShell）：
 
 ```powershell
-.\scripts\package-windows.ps1   # 生成 dist\cocktail-<version>-windows-x64.zip，解压后双击 Start-Cocktail.cmd
+.\scripts\install.ps1
+.\scripts\install.ps1 --mode download --start
+.\scripts\install.ps1 --mode source
 ```
 
-便携包数据在 exe 旁的 `data\`；安装后由 systemd / 启动脚本决定工作目录与 `COCKTAIL_DATA_DIR`。安装路径、升级回滚、日志排查与排障见 [docs/operations.md](docs/operations.md)。MSI 为可选产物，需要 WiX 工具链。
+也可以只获取安装器，无需先下载整个源码仓库：
+
+```bash
+curl -fLo install.py https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.py
+python3 install.py --mode auto
+```
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.py -OutFile install.py
+py -3 install.py --mode auto
+```
+
+源码编译需要 Rust/Cargo（支持 edition 2024）、Node.js 22+、npm、平台的 C/C++ 编译工具，以及获取远端源码时的 Git。Windows 使用 Visual Studio C++ Build Tools，Linux 使用基本构建工具，macOS 使用 Xcode Command Line Tools。当前正式构建矩阵提供 Linux x86_64 和 Windows x86_64 下载包；Linux ARM64 和 macOS 等平台可尝试源码构建，macOS 尚未纳入项目验收。
+
+常用参数：
+
+| 参数 | 用途 |
+|---|---|
+| `--mode auto\|download\|source` | 自动选择、仅下载、仅源码编译 |
+| `--version v26Q4.08.AT-D.01` | 选择特定发布版本（默认最新已发布版本） |
+| `--source-dir /path/to/Cocktail` | 编译指定本地源码目录 |
+| `--archive /path/to/package.tar.gz --sha256 <hash>` | 安装本地制品并校验指定 SHA-256 |
+| `--install-dir /path/to/cocktail` | 自定义便携安装根目录 |
+| `--system` | Linux 使用 apt/dnf/yum/zypper 安装系统软件包 |
+| `--start` | 安装后启动（便携版前台运行，系统版启动服务） |
+
+便携安装默认位于 Linux/macOS 的 `~/.local/opt/cocktail` 或 Windows 的 `%LOCALAPPDATA%\Cocktail`。程序位于 `app/`，数据默认写入同级 `data/`，也可通过 `COCKTAIL_DATA_DIR` 指定。启动 `app/start-cocktail.sh` 或 `app\Start-Cocktail.cmd` 后访问 <http://127.0.0.1:11011>。升级前先停止运行中的 Cocktail，再使用相同安装目录运行安装器，它会替换 `app/` 并保留外部数据。Linux 系统安装使用现有服务和 `/var/lib/cocktail`，详细操作见 [docs/operations.md](docs/operations.md)。
+
+现有手动打包入口仍为 `python3 scripts/package_linux.py` 和 `.\scripts\package-windows.ps1`，MSI 为可选产物，需要 WiX 工具链。
 
 ---
 

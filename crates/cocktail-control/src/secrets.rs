@@ -1,10 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use crate::crypto;
 
-const KEY_FILE: &str = "data/master.key";
-const SALT_FILE: &str = "data/master.salt";
 const PREFIX: &str = "enc:v1:";
 
 static MASTER: OnceLock<Vec<u8>> = OnceLock::new();
@@ -19,11 +17,11 @@ pub fn set_init_key(key: Vec<u8>) {
 }
 
 fn key_path() -> PathBuf {
-    PathBuf::from(KEY_FILE)
+    cocktail_shared::paths::data_dir().join("master.key")
 }
 
 fn salt_path() -> PathBuf {
-    PathBuf::from(SALT_FILE)
+    cocktail_shared::paths::data_dir().join("master.salt")
 }
 
 /// 读取或创建每部署独立的 passphrase 盐。
@@ -114,7 +112,7 @@ pub fn key_source() -> &'static str {
         .unwrap_or(false)
     {
         "env"
-    } else if Path::new(KEY_FILE).exists() {
+    } else if key_path().exists() {
         "file"
     } else {
         "generated"

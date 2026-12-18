@@ -6,10 +6,14 @@ internal static class HostPaths
     {
         get
         {
-            var env = Environment.GetEnvironmentVariable("COCKTAIL_DATA");
+            var env = Environment.GetEnvironmentVariable("COCKTAIL_DATA_DIR");
+            if (string.IsNullOrWhiteSpace(env))
+            {
+                env = Environment.GetEnvironmentVariable("COCKTAIL_DATA");
+            }
             if (!string.IsNullOrWhiteSpace(env))
             {
-                return env;
+                return Path.GetFullPath(env.Trim());
             }
 
             return Path.GetFullPath("data");

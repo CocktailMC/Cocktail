@@ -190,10 +190,15 @@ impl InitClient {
             params: Some(params),
         };
 
+        let body = serde_json::to_vec(&req).unwrap();
+        if body.len() > MAX_FRAME_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "RPC request exceeds frame limit",
+            ));
+        }
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().await.insert(id, tx);
-
-        let body = serde_json::to_vec(&req).unwrap();
         let frame = frame_bytes(&body);
         let write_result: io::Result<()> = async {
             let mut guard = self.inner.stdin.lock().await;
@@ -215,29 +220,44 @@ impl InitClient {
             | "container.unit_spawn"
             | "container.pull"
             | "http.download_to_path"
+            | "files.read_to_transfer"
+            | "files.write_from_transfer"
             | "archive.extract_pack" => 1800,
             _ => 30,
         };
-        let resp =
-            match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await {
-                Ok(Ok(r)) => r,
-                Ok(Err(_)) => {
-                    self.inner.pending.lock().await.remove(&id);
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "init reader dropped response sender",
-                    ));
-                }
-                Err(_) => {
-                    self.inner.pending.lock().await.remove(&id);
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!(
-                            "init RPC timed out after {timeout_secs}s; execution outcome is unknown"
-                        ),
-                    ));
-                }
-            };
+        // A restore may take arbitrarily long on large worlds. Releasing the
+        // caller's lifecycle lock on a timeout while init is still replacing
+        // the world would allow a new launch into partially restored data.
+        let response = if matches!(
+            method,
+            "files.restore_backup"
+                | "files.extract_zip_from_transfer"
+                | "versions.download_and_install"
+                | "archive.extract_pack"
+        ) {
+            Ok(rx.await)
+        } else {
+            tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await
+        };
+        let resp = match response {
+            Ok(Ok(r)) => r,
+            Ok(Err(_)) => {
+                self.inner.pending.lock().await.remove(&id);
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "init reader dropped response sender",
+                ));
+            }
+            Err(_) => {
+                self.inner.pending.lock().await.remove(&id);
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "init RPC timed out after {timeout_secs}s; execution outcome is unknown"
+                    ),
+                ));
+            }
+        };
 
         if let Some(err) = resp.error {
             return Err(io::Error::new(
@@ -368,15 +388,16 @@ where
 }
 
 /// 读一帧：4 字节 big-endian length + body。
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 async fn read_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> io::Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     reader.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;
-    const MAX_FRAME: usize = 64 * 1024 * 1024;
-    if len > MAX_FRAME {
+    if len > MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("frame length {len} exceeds max {MAX_FRAME}"),
+            format!("frame length {len} exceeds max {MAX_FRAME_BYTES}"),
         ));
     }
     let mut buf = vec![0u8; len];

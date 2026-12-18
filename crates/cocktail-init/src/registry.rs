@@ -61,7 +61,7 @@ pub struct Registry {
     pending: std::sync::Mutex<HashMap<String, String>>,
 }
 
-struct Reservation {
+pub(crate) struct Reservation {
     registry: Arc<Registry>,
     instance_id: String,
 }
@@ -86,6 +86,30 @@ impl Registry {
 
     pub fn subscribe(&self) -> broadcast::Receiver<RuntimeEvent> {
         self.events.subscribe()
+    }
+
+    /// Reserve a stopped instance until its files have been replaced. This
+    /// protects the runtime even if the control connection is lost mid-restore.
+    pub(crate) async fn reserve_restore(
+        self: &Arc<Self>,
+        instance_id: &str,
+    ) -> anyhow::Result<Reservation> {
+        let entries = self.entries.lock().await;
+        anyhow::ensure!(
+            !entries.contains_key(instance_id),
+            "instance is still managed by runtime"
+        );
+        let mut pending = self.pending.lock().unwrap();
+        anyhow::ensure!(
+            !pending.contains_key(instance_id),
+            "instance launch or restore in progress"
+        );
+        // Launch tokens are nonempty. An empty token represents a restore.
+        pending.insert(instance_id.to_string(), String::new());
+        Ok(Reservation {
+            registry: Arc::clone(self),
+            instance_id: instance_id.to_string(),
+        })
     }
 
     pub async fn launch(self: &Arc<Self>, request: LaunchRequest) -> anyhow::Result<HandleInfo> {
@@ -130,7 +154,7 @@ impl Registry {
             let mut pending = self.pending.lock().unwrap();
             anyhow::ensure!(
                 !pending.contains_key(&instance_id),
-                "instance launch in progress"
+                "instance launch or restore in progress"
             );
             anyhow::ensure!(
                 !pending.values().any(|t| t == &token),
@@ -467,6 +491,35 @@ mod tests {
                 memory_mib: 512,
             },
         }
+    }
+
+    #[tokio::test]
+    async fn restoring_instance_rejects_launch_until_reservation_is_released() {
+        let registry = Registry::new();
+        let dir = tempfile::tempdir().unwrap();
+        let restoring = registry.reserve_restore("restoring").await.unwrap();
+        let err = registry
+            .launch(demo("restoring", dir.path()))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("restore in progress"));
+        assert!(registry.reserve_restore("restoring").await.is_err());
+        assert!(registry.reserve_restore("unrelated").await.is_ok());
+        drop(restoring);
+
+        let running = registry
+            .launch(demo("restoring", dir.path()))
+            .await
+            .unwrap();
+        assert!(registry.reserve_restore("restoring").await.is_err());
+        registry
+            .stop(StopRequest {
+                token: running.token,
+                mode: StopMode::Force,
+            })
+            .await
+            .unwrap();
+        assert!(registry.reserve_restore("restoring").await.is_ok());
     }
 
     #[tokio::test]

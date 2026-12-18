@@ -10,7 +10,8 @@ use axum::response::IntoResponse;
 use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
 
 #[derive(Deserialize)]
 pub struct AgentWsQuery {
@@ -44,6 +45,63 @@ struct NodeAuth {
     id: String,
 }
 
+pub(crate) struct AgentConnection {
+    id: Uuid,
+    sender: mpsc::UnboundedSender<AgentDown>,
+    close: watch::Sender<bool>,
+}
+
+async fn register_connection(
+    state: &SharedState,
+    node_id: &str,
+) -> (
+    Uuid,
+    mpsc::UnboundedReceiver<AgentDown>,
+    watch::Receiver<bool>,
+) {
+    let _node = state
+        .lifecycle_lock(&format!("agent:{node_id}"))
+        .lock_owned()
+        .await;
+    let id = Uuid::new_v4();
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let (close, closed) = watch::channel(false);
+    let mut agents = state.agents.lock().await;
+    if let Some(previous) =
+        agents.insert(node_id.to_string(), AgentConnection { id, sender, close })
+    {
+        previous.close.send_replace(true);
+    }
+    (id, receiver, closed)
+}
+
+async fn remove_connection(state: &SharedState, node_id: &str, id: Uuid) {
+    let mut agents = state.agents.lock().await;
+    if agents
+        .get(node_id)
+        .is_some_and(|connection| connection.id == id)
+    {
+        agents.remove(node_id);
+        tracing::info!(%node_id, "agent disconnected");
+    }
+}
+
+async fn handle_current_up(state: &SharedState, node_id: &str, id: Uuid, up: AgentUp) {
+    let _node = state
+        .lifecycle_lock(&format!("agent:{node_id}"))
+        .lock_owned()
+        .await;
+    let current = state
+        .agents
+        .lock()
+        .await
+        .get(node_id)
+        .is_some_and(|connection| connection.id == id);
+    if current {
+        handle_up(state, node_id, up).await;
+    }
+}
+
 fn find_agent_node(conn: &rusqlite::Connection, token: &str) -> anyhow::Result<Option<NodeAuth>> {
     for row in db::list_nodes(conn)? {
         if row.kind != "agent" {
@@ -61,11 +119,7 @@ fn find_agent_node(conn: &rusqlite::Connection, token: &str) -> anyhow::Result<O
 
 async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<AgentDown>();
-    {
-        let mut agents = state.agents.lock().await;
-        agents.insert(node_id.clone(), tx);
-    }
+    let (connection_id, mut rx, mut closed) = register_connection(&state, &node_id).await;
     tracing::info!(%node_id, "agent connected");
 
     let snapshot: Vec<ApplyInstance> = {
@@ -89,15 +143,17 @@ async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
         .await
         .is_err()
     {
-        let mut agents = state.agents.lock().await;
-        agents.remove(&node_id);
+        remove_connection(&state, &node_id, connection_id).await;
         return;
     }
 
     let mut out_seq: u64 = 0;
     loop {
         tokio::select! {
-            Some(down) = rx.recv() => {
+            biased;
+            _ = closed.changed() => break,
+            down = rx.recv() => {
+                let Some(down) = down else { break };
                 out_seq += 1;
                 let down = down.with_seq(out_seq);
                 let Ok(text) = serde_json::to_string(&down) else { continue };
@@ -109,7 +165,7 @@ async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
                 match incoming {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(up) = serde_json::from_str::<AgentUp>(text.as_str()) {
-                            handle_up(&state, &node_id, up).await;
+                            handle_current_up(&state, &node_id, connection_id, up).await;
                         }
                     }
                     Some(Ok(Message::Ping(p))) => {
@@ -123,9 +179,7 @@ async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
         }
     }
 
-    let mut agents = state.agents.lock().await;
-    agents.remove(&node_id);
-    tracing::info!(%node_id, "agent disconnected");
+    remove_connection(&state, &node_id, connection_id).await;
 }
 
 async fn handle_up(state: &SharedState, node_id: &str, up: AgentUp) {
@@ -242,7 +296,8 @@ pub async fn send_down(
     let tx = agents
         .get(node_id)
         .ok_or_else(|| anyhow::anyhow!("节点 {node_id} 离线：请在该机器上运行 cocktail-agent"))?;
-    tx.send(msg)
+    tx.sender
+        .send(msg)
         .map_err(|_| anyhow::anyhow!("节点通道已关闭"))?;
     Ok(())
 }
@@ -310,6 +365,7 @@ pub async fn create_node(
 }
 
 pub async fn delete_node(state: &crate::state::AppState, id: &str) -> anyhow::Result<()> {
+    let _placement = state.placement_lock.lock().await;
     if crate::instance::is_local_node(id) {
         anyhow::bail!("不能删除本机节点");
     }
@@ -332,7 +388,53 @@ pub async fn node_exists(state: &crate::state::AppState, id: &str) -> bool {
         return true;
     }
     let Ok(conn) = state.db.try_conn() else {
-        return true;
+        return false;
     };
     db::get_node(&conn, id).ok().flatten().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn replaced_connection_cannot_remove_new_session_or_update_node() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(&tmp.path().join("cluster.db")).await;
+        let node_id = "reconnect-test";
+        let (old_id, mut old_recv, old_close) = register_connection(&state, node_id).await;
+        let (new_id, mut new_recv, new_close) = register_connection(&state, node_id).await;
+        assert!(*old_close.borrow());
+        assert!(!*new_close.borrow());
+        remove_connection(&state, node_id, old_id).await;
+        handle_current_up(
+            &state,
+            node_id,
+            new_id,
+            AgentUp::Hello {
+                hostname: "new".into(),
+                os: "test".into(),
+                arch: "test".into(),
+                protocol_version: 2,
+            },
+        )
+        .await;
+        handle_current_up(&state, node_id, new_id, AgentUp::Ack { seq: 9 }).await;
+        handle_current_up(&state, node_id, old_id, AgentUp::Ack { seq: 1 }).await;
+        assert_eq!(state.node_live.read().await[node_id].last_ack_seq, 9);
+        send_down(
+            &state,
+            node_id,
+            AgentDown::Stop {
+                instance_id: "test".into(),
+                seq: 3,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(old_recv.recv().await.is_none());
+        assert_eq!(new_recv.recv().await.unwrap().seq(), 3);
+        remove_connection(&state, node_id, new_id).await;
+        assert!(!state.agents.lock().await.contains_key(node_id));
+    }
 }

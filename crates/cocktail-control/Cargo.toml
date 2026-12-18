@@ -41,11 +41,11 @@ tokio-tungstenite.workspace = true
 extism = "1.10"
 r2d2 = "0.8"
 r2d2_sqlite = "0.25"
+tempfile = "3"
 cocktail-shared = { path = "../cocktail-shared" }
 cocktail-unit = { path = "../cocktail-unit" }
 
 [dev-dependencies]
-tempfile = "3"
 http-body-util = "0.1"
 # 测试环境无 init 子进程：init_call 退化为进程内直接 dispatch 同一份 handler。
 cocktail-init = { path = "../cocktail-init" }

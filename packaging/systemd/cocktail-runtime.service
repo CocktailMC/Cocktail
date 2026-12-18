@@ -7,6 +7,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=COCKTAIL_RUNTIME_SOCKET=/run/cocktail/runtime.sock
+EnvironmentFile=-/etc/cocktail/cocktail.env
 RuntimeDirectory=cocktail
 RuntimeDirectoryMode=0700
 WorkingDirectory=/var/lib/cocktail

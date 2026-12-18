@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 
 pub use cocktail_shared::sevenz::is_supported_name;
 
-const RUNTIME_DIR: &str = "data/runtime/7z";
-
 /// 当前平台是否内置 7z 二进制。`pub` 供 RPC handler 上报给 control。
 #[cfg(all(windows, target_arch = "aarch64"))]
 pub const EMBEDDED: Option<(&[u8], &str)> = Some((
@@ -50,8 +48,10 @@ pub struct EnsureBinResult {
 /// 并以临时文件 + rename 原子替换，等待方看到目标已就绪即复用。
 pub fn ensure_bin() -> anyhow::Result<PathBuf> {
     if let Some((bytes, name)) = EMBEDDED {
-        let dir = PathBuf::from(RUNTIME_DIR);
-        fs::create_dir_all(&dir).with_context(|| format!("create {RUNTIME_DIR}"))?;
+        let dir = cocktail_shared::paths::data_dir()
+            .join("runtime")
+            .join("7z");
+        fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let dest = dir.join(name);
         let valid = |p: &Path| {
             fs::metadata(p)

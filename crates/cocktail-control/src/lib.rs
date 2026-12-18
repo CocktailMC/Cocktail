@@ -517,6 +517,7 @@ pub async fn run_plane() -> anyhow::Result<()> {
         )
         .init();
 
+    crate::db::check_legacy_data_layout()?;
     let state = Arc::new(AppState::new());
     crate::util::migrate_audit_jsonl();
 
@@ -760,6 +761,10 @@ fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
         }
         if path.contains("/files") {
             return if read { "files.read" } else { "files.write" };
+        }
+        // server.properties includes RCON credentials and is a file read.
+        if path.ends_with("/properties") && read {
+            return "files.read";
         }
         if path.contains("/plugins") {
             return if read { "plugins.read" } else { "plugins" };
@@ -1189,6 +1194,18 @@ mod progress_event_tests {
 #[cfg(test)]
 mod security_tests {
     use super::*;
+
+    #[test]
+    fn properties_read_requires_file_permission() {
+        let perm = required_perm(
+            &axum::http::Method::GET,
+            "/api/v1/instances/test/properties",
+        );
+        assert_eq!(perm, "files.read");
+        assert!(!crate::auth::can("observer", perm));
+        assert!(!crate::auth::can("support", perm));
+        assert!(crate::auth::can("developer", perm));
+    }
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;

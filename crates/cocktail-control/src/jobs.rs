@@ -10,6 +10,7 @@
 //! 有完整记录。未来 Scheduler/Allocator 会替换 [`run`] 的派发部分，
 //! 状态机与表结构不变。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +19,7 @@ use chrono::{DateTime, Utc};
 use cocktail_unit::{Job, JobAction, JobState, idempotency_key};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 use crate::db::TryConn;
@@ -347,8 +349,8 @@ pub struct JobSpec<'a> {
 
 impl JobSpec<'_> {
     fn key(&self) -> String {
-        let trigger = match self.client_key {
-            Some(raw) => format!("client:{}", raw.trim()),
+        let trigger = match self.client_column() {
+            Some(raw) => format!("client:{raw}"),
             None => format!("{}#{}", self.trigger, Uuid::new_v4()),
         };
         idempotency_key(self.action, self.unit, self.generation, &trigger)
@@ -359,41 +361,46 @@ impl JobSpec<'_> {
     }
 
     fn previous_client_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
-        let (Some(client), Some(id)) = (self.client_column(), self.unit.strip_prefix("service:"))
-        else {
+        let Some(client) = self.client_column() else {
             return Ok(None);
         };
-        if !matches!(
-            self.action,
-            JobAction::Activate | JobAction::Deactivate | JobAction::Restart
-        ) {
-            return Ok(None);
-        }
+        // Pre-Unit instance jobs used the raw instance ID as their unit_id.
+        let legacy_unit = self.unit.strip_prefix("service:");
+        // A client request is identified by unit, action and key, irrespective
+        // of subsequent generation changes or its previous terminal state.
         let sql = format!(
             "SELECT {JOB_COLUMNS} FROM jobs
-             WHERE unit_id = ?1 AND action = ?2 AND client_key = ?3
+             WHERE (unit_id = ?1 OR unit_id = ?4) AND action = ?2 AND client_key = ?3
              ORDER BY rowid DESC LIMIT 1"
         );
         let job = conn
             .query_row(
                 &sql,
-                params![self.unit, self.action.as_str(), client],
+                params![self.unit, self.action.as_str(), client, legacy_unit],
                 read_job,
             )
             .optional()?;
-        let Some(job) = job else {
-            return Ok(None);
-        };
-        if job.state.is_active() {
+        if let Some(job) = job {
             return Ok(Some(job));
         }
-        if job.state == JobState::Succeeded {
-            let view: crate::instance::InstanceView = serde_json::from_str(
-                job.result
-                    .as_deref()
-                    .context("stored instance result is missing")?,
-            )?;
-            if view.id == id && view.generation == self.generation {
+        // Older databases can contain folded keys whose original client value
+        // cannot be backfilled. Compare their historical generation on retry.
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE (unit_id = ?1 OR unit_id = ?3) AND action = ?2 AND client_key IS NULL
+             ORDER BY rowid DESC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(
+            params![self.unit, self.action.as_str(), legacy_unit],
+            read_job,
+        )?;
+        let trigger = format!("client:{client}");
+        for row in rows {
+            let job = row?;
+            if job.idempotency_key
+                == idempotency_key(self.action, &job.unit, job.generation, &trigger)
+            {
                 return Ok(Some(job));
             }
         }
@@ -401,16 +408,69 @@ impl JobSpec<'_> {
     }
 }
 
+/// Replays an existing client request before waiting on a lifecycle lock. The
+/// transaction in run_with_lifecycle repeats the lookup before inserting.
+fn replay_existing<T: Serialize + DeserializeOwned>(
+    state: &SharedState,
+    unit: &str,
+    action: JobAction,
+    client_key: Option<&str>,
+) -> anyhow::Result<Option<T>> {
+    if !enabled() || client_key.is_none_or(|key| key.trim().is_empty()) {
+        return Ok(None);
+    }
+    let spec = JobSpec {
+        unit,
+        action,
+        generation: 0,
+        trigger: "",
+        client_key,
+    };
+    let conn = state.db.try_conn()?;
+    match spec.previous_client_job(&conn)? {
+        Some(job) => replay(Some(job), &spec.key()).map(Some),
+        None => Ok(None),
+    }
+}
+
 /// 执行一次操作并记录 Job。`T` 必须可序列化（落库）且可反序列化
 /// （幂等重放）。
 ///
-/// B-06：外层 watchdog 负责 deadline → `TimedOut` 与运行中取消；超时/取消
-/// 时会丢弃 op future（HTTP 侧不再等待），并 best-effort 向 runtime 下发停止。
+/// B-06：watchdog 负责 deadline → `TimedOut` 与运行中取消。
 pub async fn run<T, F, Fut>(state: &SharedState, spec: JobSpec<'_>, op: F) -> anyhow::Result<T>
 where
-    T: Serialize + DeserializeOwned,
+    T: Serialize + DeserializeOwned + Send + 'static,
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = anyhow::Result<T>>,
+    Fut: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    run_with_lifecycle(state, spec, op, None).await
+}
+
+tokio::task_local! {
+    static JOB_INTERRUPTED: Arc<AtomicBool>;
+}
+
+/// Check before a new runtime side effect, including after Java preparation.
+pub(crate) fn ensure_not_interrupted() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !JOB_INTERRUPTED
+            .try_with(|flag| flag.load(Ordering::Acquire))
+            .unwrap_or(false),
+        "job interrupted before runtime dispatch"
+    );
+    Ok(())
+}
+
+async fn run_with_lifecycle<T, F, Fut>(
+    state: &SharedState,
+    spec: JobSpec<'_>,
+    op: F,
+    lifecycle: Option<OwnedMutexGuard<()>>,
+) -> anyhow::Result<T>
+where
+    T: Serialize + DeserializeOwned + Send + 'static,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
 {
     if !enabled() {
         return op().await;
@@ -447,25 +507,31 @@ where
 
     let job_id = job.id.clone();
     let unit = spec.unit.to_string();
-    claim_run_owner(&unit, &job_id).await;
     let action = spec.action;
 
-    let mut op_future = Box::pin(op());
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let mut op_future = Box::pin(JOB_INTERRUPTED.scope(Arc::clone(&interrupted), op()));
     let outcome = tokio::select! {
         biased;
         result = &mut op_future => Outcome::Finished(result),
         interrupt = wait_interrupt(&job_id, deadline) => Outcome::Interrupted(interrupt),
     };
-    drop(op_future);
-
     let result = match outcome {
         Outcome::Interrupted(interrupt) => {
+            interrupted.store(true, Ordering::Release);
             let err = finish_interrupted(state, &job_id, interrupt);
-            abort_runtime(state, &job_id, &unit, action, job.generation);
+            if let Some(lifecycle) = lifecycle {
+                // A runtime RPC may already be in flight. Let it settle before
+                // stopping, while retaining this instance's lifecycle lock.
+                schedule_cleanup(state, unit, action, job.generation, lifecycle, async move {
+                    let _ = op_future.await;
+                });
+            }
             return Err(err);
         }
         Outcome::Finished(result) => result,
     };
+    drop(op_future);
     let result = result.and_then(|value| {
         let raw = serde_json::to_string(&value)
             .context("operation completed but result could not be serialized")?;
@@ -500,19 +566,20 @@ where
         Ok(_) => format!("job {job_id} completed but its result was not saved"),
         Err(err) => format!("job {job_id} failed ({err}) and its error was not saved"),
     });
-    let saved = match saved {
-        Ok(saved) => saved,
-        Err(err) => {
-            release_run_owner(&unit, &job_id).await;
-            return Err(err);
-        }
-    };
-    if !saved {
+    if !saved? {
         let err = finish_interrupted(state, &job_id, Interrupt::Cancelled);
-        abort_runtime(state, &job_id, &unit, action, job.generation);
+        if let Some(lifecycle) = lifecycle {
+            schedule_cleanup(
+                state,
+                unit,
+                action,
+                job.generation,
+                lifecycle,
+                std::future::ready(()),
+            );
+        }
         return Err(err);
     }
-    release_run_owner(&unit, &job_id).await;
     result
 }
 
@@ -603,33 +670,8 @@ fn persist_interrupt(
     Ok(detail)
 }
 
-static RUN_OWNERS: std::sync::LazyLock<
-    tokio::sync::Mutex<std::collections::HashMap<String, String>>,
-> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
-
-async fn claim_run_owner(unit: &str, job_id: &str) {
-    let mut owners = RUN_OWNERS.lock().await;
-    owners.insert(unit.to_string(), job_id.to_string());
-}
-
-async fn release_run_owner(unit: &str, job_id: &str) {
-    let mut owners = RUN_OWNERS.lock().await;
-    if owners.get(unit).is_some_and(|owner| owner == job_id) {
-        owners.remove(unit);
-    }
-}
-
-async fn abort_runtime_owned(
-    state: &SharedState,
-    job_id: &str,
-    unit: &str,
-    action: JobAction,
-    generation: u64,
-) {
-    let mut owners = RUN_OWNERS.lock().await;
-    if owners.get(unit).map(String::as_str) != Some(job_id) {
-        return;
-    }
+/// Best-effort cleanup while holding this unit's lifecycle lock.
+async fn abort_runtime_locked(state: &SharedState, unit: &str, action: JobAction, generation: u64) {
     if crate::units::is_generic(unit) {
         crate::unit_driver::abort_after_timeout(state, unit, generation).await;
     } else if matches!(
@@ -637,27 +679,28 @@ async fn abort_runtime_owned(
         JobAction::Activate | JobAction::Restart | JobAction::Deactivate
     ) {
         let instance_id = instance_from_unit(unit);
-        if let Err(err) = crate::instance::stop_instance(state, instance_id).await {
+        if let Err(err) = crate::instance::stop_instance_locked(state, instance_id).await {
             tracing::warn!(error = %err, %instance_id, "best-effort stop after job interrupt failed");
         }
     }
-    owners.remove(unit);
 }
 
-/// 超时/取消后 best-effort 停止 runtime 侧执行体；失败只记 warn。
-fn abort_runtime(
+/// Transfer the lock to cleanup before returning an interruption to the caller.
+fn schedule_cleanup(
     state: &SharedState,
-    job_id: &str,
-    unit: &str,
+    unit: String,
     action: JobAction,
     generation: u64,
+    lifecycle: OwnedMutexGuard<()>,
+    settle: impl std::future::Future<Output = ()> + Send + 'static,
 ) {
     let state = Arc::clone(state);
-    let job_id = job_id.to_string();
-    let unit = unit.to_string();
-    tokio::spawn(async move {
-        abort_runtime_owned(&state, &job_id, &unit, action, generation).await;
-    });
+    let actor = crate::util::current_actor("api");
+    tokio::spawn(crate::util::with_actor(actor, async move {
+        let _lifecycle = lifecycle;
+        settle.await;
+        abort_runtime_locked(&state, &unit, action, generation).await;
+    }));
 }
 
 fn replay<T>(existing: Option<Job>, key: &str) -> anyhow::Result<T>
@@ -722,20 +765,7 @@ pub async fn start_instance(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
-    let generation = unit_generation(state, id).await;
-    let unit = instance_unit(id);
-    run(
-        state,
-        JobSpec {
-            unit: &unit,
-            action: JobAction::Activate,
-            generation,
-            trigger,
-            client_key,
-        },
-        || crate::instance::start_instance(state, id),
-    )
-    .await
+    run_instance_lifecycle(state, id, JobAction::Activate, trigger, client_key).await
 }
 
 pub async fn stop_instance(
@@ -744,20 +774,7 @@ pub async fn stop_instance(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
-    let generation = unit_generation(state, id).await;
-    let unit = instance_unit(id);
-    run(
-        state,
-        JobSpec {
-            unit: &unit,
-            action: JobAction::Deactivate,
-            generation,
-            trigger,
-            client_key,
-        },
-        || crate::instance::stop_instance(state, id),
-    )
-    .await
+    run_instance_lifecycle(state, id, JobAction::Deactivate, trigger, client_key).await
 }
 
 pub async fn restart_instance(
@@ -766,20 +783,58 @@ pub async fn restart_instance(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<crate::instance::InstanceView> {
-    let generation = unit_generation(state, id).await;
+    run_instance_lifecycle(state, id, JobAction::Restart, trigger, client_key).await
+}
+
+async fn run_instance_lifecycle(
+    state: &SharedState,
+    id: &str,
+    action: JobAction,
+    trigger: &str,
+    client_key: Option<&str>,
+) -> anyhow::Result<crate::instance::InstanceView> {
     let unit = instance_unit(id);
-    run(
-        state,
-        JobSpec {
-            unit: &unit,
-            action: JobAction::Restart,
-            generation,
-            trigger,
-            client_key,
-        },
-        || crate::instance::restart_instance(state, id),
-    )
-    .await
+    if let Some(value) = replay_existing(state, &unit, action, client_key)? {
+        return Ok(value);
+    }
+    let lifecycle = state.lifecycle_lock(&unit).lock_owned().await;
+    let state = Arc::clone(state);
+    let id = id.to_string();
+    let trigger = trigger.to_string();
+    let client_key = client_key.map(str::to_string);
+    let actor = crate::util::current_actor("api");
+    // Keep the operation and cleanup alive if the HTTP request is disconnected.
+    tokio::spawn(crate::util::with_actor(actor, async move {
+        let generation = unit_generation(&state, &id).await;
+        let op_state = Arc::clone(&state);
+        run_with_lifecycle(
+            &state,
+            JobSpec {
+                unit: &unit,
+                action,
+                generation,
+                trigger: &trigger,
+                client_key: client_key.as_deref(),
+            },
+            || async move {
+                match action {
+                    JobAction::Activate => {
+                        crate::instance::start_instance_locked(&op_state, &id).await
+                    }
+                    JobAction::Deactivate => {
+                        crate::instance::stop_instance_locked(&op_state, &id).await
+                    }
+                    JobAction::Restart => {
+                        crate::instance::restart_instance_locked(&op_state, &id).await
+                    }
+                    _ => unreachable!("instance lifecycle action"),
+                }
+            },
+            Some(lifecycle),
+        )
+        .await
+    }))
+    .await?
 }
 
 pub async fn create_backup(
@@ -790,6 +845,8 @@ pub async fn create_backup(
 ) -> anyhow::Result<crate::instance::BackupInfo> {
     let generation = unit_generation(state, id).await;
     let unit = instance_unit(id);
+    let op_state = Arc::clone(state);
+    let id = id.to_string();
     run(
         state,
         JobSpec {
@@ -799,7 +856,7 @@ pub async fn create_backup(
             trigger,
             client_key,
         },
-        || crate::instance::create_backup(state, id),
+        || async move { crate::instance::create_backup(&op_state, &id).await },
     )
     .await
 }
@@ -1079,14 +1136,14 @@ mod tests {
         let runs = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let key = Some("same-key");
 
-        for _ in 0..2 {
+        for generation in [2, 9] {
             let runs = runs.clone();
             let value: serde_json::Value = run(
                 &state,
                 JobSpec {
                     unit: "unit-b",
                     action: JobAction::Backup,
-                    generation: 2,
+                    generation,
                     trigger: "test",
                     client_key: key,
                 },
@@ -1111,6 +1168,86 @@ mod tests {
         )
         .unwrap();
         assert_eq!(jobs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn legacy_folded_client_key_replays_after_generation_changes() {
+        let (_tmp, state) = state().await;
+        let client = "x".repeat(400);
+        let unit = "service:legacy-backup";
+        let legacy_unit = "legacy-backup";
+        let mut job = Job::new(
+            "old-folded-key",
+            legacy_unit,
+            JobAction::Backup,
+            1,
+            idempotency_key(
+                JobAction::Backup,
+                legacy_unit,
+                1,
+                &format!("client:{client}"),
+            ),
+            None,
+        );
+        job.start().unwrap();
+        job.finish(JobState::Succeeded, Some("42".into()), None)
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &job).unwrap();
+        }
+        let result: u64 = run(
+            &state,
+            JobSpec {
+                unit,
+                action: JobAction::Backup,
+                generation: 8,
+                trigger: "test",
+                client_key: Some(&client),
+            },
+            || async { panic!("replayed job must not dispatch") },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, 42);
+    }
+
+    #[tokio::test]
+    async fn unknown_client_key_cannot_be_reused_after_generation_changes() {
+        let (_tmp, state) = state().await;
+        let unit = "service:unknown-retry";
+        let mut job = Job::new(
+            "unknown-client-job",
+            unit,
+            JobAction::Activate,
+            1,
+            idempotency_key(JobAction::Activate, unit, 1, "client:unknown"),
+            None,
+        );
+        job.start().unwrap();
+        job.finish(JobState::Unknown, None, None).unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert_with_client(&conn, &job, Some("unknown")).unwrap();
+        }
+        let error = run::<(), _, _>(
+            &state,
+            JobSpec {
+                unit,
+                action: JobAction::Activate,
+                generation: 3,
+                trigger: "test",
+                client_key: Some("unknown"),
+            },
+            || async { panic!("unknown job must not dispatch again") },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("retry with a new Idempotency-Key")
+        );
     }
 
     #[tokio::test]
@@ -1285,7 +1422,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn instance_retry_uses_the_generation_returned_by_stop() {
+    async fn instance_retry_replays_original_stop_after_generation_changes() {
         let (_tmp, state) = state().await;
         let (status, body) = crate::api::handlers::testutil::request(
             &state,
@@ -1313,7 +1450,13 @@ mod tests {
         let next = stop_instance(&state, id, "test", Some("stop-once"))
             .await
             .unwrap();
-        assert!(next.generation > replayed.generation);
+        assert_eq!(next.generation, first.generation);
+        assert_eq!(unit_generation(&state, id).await, first.generation + 1);
+
+        let fresh = stop_instance(&state, id, "test", Some("stop-again"))
+            .await
+            .unwrap();
+        assert_eq!(fresh.generation, first.generation + 2);
     }
 
     #[tokio::test]
@@ -1429,13 +1572,15 @@ mod tests {
             client_key: Some("cancel-on-return"),
         };
         let key = spec.key();
-        let failure = run(&state, spec, || async {
+        let op_state = Arc::clone(&state);
+        let op_key = key.clone();
+        let failure = run(&state, spec, || async move {
             let id = {
-                let conn = state.db.try_conn()?;
-                by_key(&conn, &key)?.unwrap().id
+                let conn = op_state.db.try_conn()?;
+                by_key(&conn, &op_key)?.unwrap().id
             };
-            cancel(&state, &id)?;
-            cancel(&state, &id)?;
+            cancel(&op_state, &id)?;
+            cancel(&op_state, &id)?;
             Ok(())
         })
         .await
@@ -1746,7 +1891,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stale_job_cleanup_skips_unit_owned_by_newer_job() {
+    async fn interrupted_lifecycle_keeps_its_lock_without_blocking_backup_or_other_units() {
         let (_tmp, state) = state().await;
         let (status, body) = crate::api::handlers::testutil::request(
             &state,
@@ -1762,29 +1907,79 @@ mod tests {
         let source = crate::instance::get_instance(&state, instance_id)
             .await
             .unwrap();
-        claim_run_owner(&unit, "job-a").await;
-        claim_run_owner(&unit, "job-b").await;
-        abort_runtime_owned(
-            &state,
-            "job-a",
-            &unit,
-            JobAction::Activate,
-            source.generation,
-        )
-        .await;
-        let untouched = crate::instance::get_instance(&state, instance_id)
+        let generation = source.generation;
+        let (entered, entered_rx) = tokio::sync::oneshot::channel();
+        let (settled, settled_rx) = tokio::sync::oneshot::channel();
+        let job_state = Arc::clone(&state);
+        let job_unit = unit.clone();
+        let task = tokio::spawn(async move {
+            let lifecycle = job_state.lifecycle_lock(&job_unit).lock_owned().await;
+            run_with_lifecycle(
+                &job_state,
+                JobSpec {
+                    unit: &job_unit,
+                    action: JobAction::Activate,
+                    generation,
+                    trigger: "test",
+                    client_key: Some("interrupted"),
+                },
+                || async move {
+                    entered.send(()).unwrap();
+                    settled_rx.await.unwrap();
+                    Ok(())
+                },
+                Some(lifecycle),
+            )
             .await
-            .unwrap();
-        assert_eq!(untouched.generation, source.generation);
-        assert!(untouched.status == crate::instance::InstanceStatus::Created);
-        abort_runtime_owned(
+        });
+        entered_rx.await.unwrap();
+        let job_id = {
+            let conn = state.db.try_conn().unwrap();
+            by_key(
+                &conn,
+                &idempotency_key(JobAction::Activate, &unit, generation, "client:interrupted"),
+            )
+            .unwrap()
+            .unwrap()
+            .id
+        };
+        cancel(&state, &job_id).unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(3), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        assert!(state.lifecycle_lock(&unit).try_lock_owned().is_err());
+        assert!(
+            state
+                .lifecycle_lock("unrelated-unit")
+                .try_lock_owned()
+                .is_ok()
+        );
+
+        // A backup Job can finish while lifecycle cleanup is waiting.
+        run(
             &state,
-            "job-b",
-            &unit,
-            JobAction::Activate,
-            source.generation,
+            JobSpec {
+                unit: &unit,
+                action: JobAction::Backup,
+                generation,
+                trigger: "test",
+                client_key: None,
+            },
+            || async { Ok(()) },
         )
-        .await;
+        .await
+        .unwrap();
+        assert!(state.lifecycle_lock(&unit).try_lock_owned().is_err());
+        settled.send(()).unwrap();
+        let _lifecycle = tokio::time::timeout(
+            Duration::from_secs(3),
+            state.lifecycle_lock(&unit).lock_owned(),
+        )
+        .await
+        .unwrap();
         let stopped = crate::instance::get_instance(&state, instance_id)
             .await
             .unwrap();
@@ -1881,18 +2076,12 @@ pub async fn activate_generic_unit(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    let desired = cocktail_unit::DesiredState::Active;
-    let generation = generic_generation(state, id, desired)?;
-    run(
+    run_generic_lifecycle(
         state,
-        JobSpec {
-            unit: id,
-            action: JobAction::Activate,
-            generation,
-            trigger,
-            client_key,
-        },
-        || crate::unit_driver::apply_desired(state, id, desired, Some(generation)),
+        id,
+        cocktail_unit::DesiredState::Active,
+        trigger,
+        client_key,
     )
     .await
 }
@@ -1903,18 +2092,61 @@ pub async fn deactivate_generic_unit(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    let desired = cocktail_unit::DesiredState::Inactive;
-    let generation = generic_generation(state, id, desired)?;
-    run(
+    run_generic_lifecycle(
         state,
-        JobSpec {
-            unit: id,
-            action: JobAction::Deactivate,
-            generation,
-            trigger,
-            client_key,
-        },
-        || crate::unit_driver::apply_desired(state, id, desired, Some(generation)),
+        id,
+        cocktail_unit::DesiredState::Inactive,
+        trigger,
+        client_key,
     )
     .await
+}
+
+async fn run_generic_lifecycle(
+    state: &SharedState,
+    id: &str,
+    desired: cocktail_unit::DesiredState,
+    trigger: &str,
+    client_key: Option<&str>,
+) -> anyhow::Result<()> {
+    let action = match desired {
+        cocktail_unit::DesiredState::Active => JobAction::Activate,
+        cocktail_unit::DesiredState::Inactive => JobAction::Deactivate,
+    };
+    if let Some(value) = replay_existing(state, id, action, client_key)? {
+        return Ok(value);
+    }
+    let lifecycle = state.lifecycle_lock(id).lock_owned().await;
+    let state = Arc::clone(state);
+    let id = id.to_string();
+    let trigger = trigger.to_string();
+    let client_key = client_key.map(str::to_string);
+    let actor = crate::util::current_actor("api");
+    tokio::spawn(crate::util::with_actor(actor, async move {
+        let generation = generic_generation(&state, &id, desired)?;
+        let op_state = Arc::clone(&state);
+        let op_id = id.clone();
+        run_with_lifecycle(
+            &state,
+            JobSpec {
+                unit: &id,
+                action,
+                generation,
+                trigger: &trigger,
+                client_key: client_key.as_deref(),
+            },
+            || async move {
+                crate::unit_driver::apply_desired_locked(
+                    &op_state,
+                    &op_id,
+                    desired,
+                    Some(generation),
+                )
+                .await
+            },
+            Some(lifecycle),
+        )
+        .await
+    }))
+    .await?
 }

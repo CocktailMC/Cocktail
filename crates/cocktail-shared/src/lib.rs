@@ -11,6 +11,7 @@ pub mod java;
 pub mod logfmt;
 pub mod logging;
 pub mod model;
+pub mod paths;
 pub mod proto;
 pub mod sevenz;
 pub mod versions;

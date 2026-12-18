@@ -142,11 +142,15 @@ pub async fn setup(
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
 
-    let conn = match db_conn(&state) {
+    let mut conn = match db_conn(&state) {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    match crate::auth::setup_required(&conn) {
+    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return bad_request(e.to_string()).into_response(),
+    };
+    match crate::auth::setup_required(&tx) {
         Ok(true) => {}
         Ok(false) => {
             return (
@@ -161,23 +165,26 @@ pub async fn setup(
     }
 
     if let Some(name) = body.panel_name.as_deref() {
-        if let Err(e) = crate::db::update_panel(&conn, Some(name), None) {
+        if let Err(e) = crate::db::update_panel(&tx, Some(name), None) {
             return bad_request(e.to_string()).into_response();
         }
     }
 
     let now = chrono::Utc::now().to_rfc3339();
-    let admin = match crate::db::insert_superadmin(&conn, &username, &hash, &now) {
+    let admin = match crate::db::insert_superadmin(&tx, &username, &hash, &now) {
         Ok(a) => a,
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
-    let (token, csrf) = match crate::auth::create_session(&conn, &admin) {
+    let (token, csrf) = match crate::auth::create_session(&tx, &admin) {
         Ok(t) => t,
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
     let expires_at =
         (chrono::Utc::now() + chrono::Duration::hours(crate::auth::SESSION_TTL_HOURS)).to_rfc3339();
-    let panel_name = panel_name_of(&conn);
+    let panel_name = panel_name_of(&tx);
+    if let Err(e) = tx.commit() {
+        return bad_request(e.to_string()).into_response();
+    }
     crate::util::audit(
         "auth.setup",
         None,
@@ -224,9 +231,20 @@ pub async fn login(
         )
             .into_response();
     }
-    if !crate::auth::login_allowed(&rate_key)
-        || crate::db::login_locked(&conn, &username).unwrap_or(false)
-    {
+    let locked = match crate::db::login_locked(&conn, &username) {
+        Ok(locked) => locked,
+        Err(e) => {
+            tracing::error!(error = %e, "cannot read account login lock");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "无法验证登录状态，请稍后重试".into(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    if !crate::auth::login_allowed(&rate_key) || locked {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             Json(ErrorBody {
@@ -265,17 +283,40 @@ pub async fn login(
             .into_response();
     }
     let admin = found.expect("checked");
-    state.login_limiter.reset(&rate_key);
-    let totp_enabled = crate::db::admin_2fa_enabled(&conn, admin.id).unwrap_or(false);
-    let totp_secret = crate::db::admin_totp_secret(&conn, admin.id)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
-    if totp_enabled && !totp_secret.is_empty() {
+    let (totp_enabled, totp_secret) = match crate::db::admin_totp_state(&conn, admin.id) {
+        Ok(state) => state,
+        Err(e) => {
+            tracing::error!(error = %e, admin_id = admin.id, "cannot read 2FA state");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "无法验证 2FA 状态，请稍后重试".into(),
+                }),
+            )
+                .into_response();
+        }
+    };
+    if totp_enabled {
+        let Some(totp_secret) = totp_secret.filter(|secret| !secret.trim().is_empty()) else {
+            tracing::error!(admin_id = admin.id, "2FA enabled but secret missing");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "2FA 配置异常，无法登录".into(),
+                }),
+            )
+                .into_response();
+        };
         match body.totp_code {
             Some(code) if crate::totp::verify_code(&totp_secret, code) => {}
             Some(_) => {
                 crate::auth::login_failed(&rate_key);
+                let _ = crate::db::record_login_failure(
+                    &conn,
+                    &username,
+                    crate::auth::LOGIN_WINDOW.as_secs() as i64,
+                    crate::auth::LOGIN_LOCK.as_secs() as i64,
+                );
                 return (
                     StatusCode::UNAUTHORIZED,
                     Json(ErrorBody {
@@ -296,6 +337,7 @@ pub async fn login(
             }
         }
     }
+    state.login_limiter.reset(&rate_key);
     let _ = crate::db::clear_login_failures(&conn, &admin.username);
     crate::auth::login_succeeded(&rate_key);
     let (token, csrf) = match crate::auth::create_session(&conn, &admin) {
@@ -661,6 +703,89 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let state = test_state(&tmp.path().join("t.db")).await;
         (tmp, state)
+    }
+
+    #[tokio::test]
+    async fn enabled_totp_with_missing_or_invalid_database_secret_blocks_login() {
+        let (_tmp, state) = setup_state().await;
+        let credentials =
+            serde_json::json!({"username":"totp-broken-owner", "password":"initial-password-123"});
+        let (status, _) = request(
+            &state,
+            "POST",
+            "/api/v1/setup",
+            None,
+            Some(credentials.clone()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        for secret in [
+            rusqlite::types::Value::Null,
+            rusqlite::types::Value::Blob(vec![1, 2, 3]),
+        ] {
+            {
+                let conn = state.db.get().unwrap();
+                conn.execute(
+                    "UPDATE admins SET totp_enabled = 1, totp_secret = ?1",
+                    [secret],
+                )
+                .unwrap();
+            }
+            let (status, body) = request(
+                &state,
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(credentials.clone()),
+            )
+            .await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+            assert!(body.get("token").is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_setup_creates_only_one_admin_and_own_session() {
+        let (_tmp, state) = setup_state().await;
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let spawn = |username: &'static str| {
+            let state = state.clone();
+            let barrier = barrier.clone();
+            tokio::spawn(async move {
+                barrier.wait().await;
+                let response = request(&state, "POST", "/api/v1/setup", None,
+                    Some(serde_json::json!({ "username": username, "password": "initial-password-123" }))).await;
+                (username, response)
+            })
+        };
+        let first = spawn("first-owner");
+        let second = spawn("second-owner");
+        let (first, second) = tokio::join!(first, second);
+        let responses = [first.unwrap(), second.unwrap()];
+        assert_eq!(
+            responses
+                .iter()
+                .filter(|(_, (status, _))| *status == StatusCode::OK)
+                .count(),
+            1
+        );
+        assert_eq!(
+            responses
+                .iter()
+                .filter(|(_, (status, _))| *status == StatusCode::CONFLICT)
+                .count(),
+            1
+        );
+        let (username, (_, body)) = responses
+            .iter()
+            .find(|(_, (status, _))| *status == StatusCode::OK)
+            .unwrap();
+        let conn = state.db.get().unwrap();
+        assert_eq!(crate::db::list_admins(&conn).unwrap().len(), 1);
+        let session = crate::db::session_lookup(&conn, body["token"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(session.admin.username, *username);
     }
 
     /// 现有 `testutil::request` 只返回 `(status, json)`；Cookie 断言需要响应头，

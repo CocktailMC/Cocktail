@@ -30,7 +30,6 @@ use cocktail_shared::java::{
 };
 
 const USER_AGENT: &str = "Cocktail-Manager/0.1 (Adoptium runtime manager)";
-const ROOT: &str = "data/java";
 const LTS_FALLBACK: &[u32] = &[8, 11, 17, 21, 25];
 
 /// init 进程内单例锁：install 串行化，避免并发下载同一份 Temurin。
@@ -108,7 +107,7 @@ fn java_exe() -> &'static str {
 }
 
 fn root_dir() -> PathBuf {
-    PathBuf::from(ROOT)
+    cocktail_shared::paths::data_dir().join("java")
 }
 
 fn runtime_dir(id: &str) -> PathBuf {

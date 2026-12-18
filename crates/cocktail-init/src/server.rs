@@ -13,6 +13,8 @@ use tokio::sync::{Mutex, broadcast};
 
 use crate::proto::{Error, Event, Request, Response, RpcResult};
 
+const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 /// 异步 RPC handler：吃 params，吐 RpcResult。
 type Handler = Arc<
     dyn Fn(
@@ -136,7 +138,16 @@ impl Server {
                     Ok(v) => Response::success(req.id, v),
                     Err(e) => Response::error(req.id, e),
                 };
-                write_frame(&writer, &serde_json::to_vec(&resp)?).await
+                let body = serde_json::to_vec(&resp)?;
+                if body.len() > MAX_FRAME_BYTES {
+                    let error = Response::error(
+                        req.id,
+                        Error::internal("RPC response exceeds frame limit"),
+                    );
+                    write_frame(&writer, &serde_json::to_vec(&error)?).await
+                } else {
+                    write_frame(&writer, &body).await
+                }
             });
         }
 
@@ -162,11 +173,10 @@ where
     reader.read_exact(&mut len_buf).await?;
     let len = u32::from_be_bytes(len_buf) as usize;
     // 防止恶意帧长度爆内存：单帧上限 64 MiB（足以容纳大文件 chunk + 元数据）
-    const MAX_FRAME: usize = 64 * 1024 * 1024;
-    if len > MAX_FRAME {
+    if len > MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!("frame length {len} exceeds max {MAX_FRAME}"),
+            format!("frame length {len} exceeds max {MAX_FRAME_BYTES}"),
         ));
     }
     let mut buf = vec![0u8; len];
@@ -179,6 +189,12 @@ pub async fn write_frame<W>(writer: &Arc<Mutex<BufWriter<W>>>, body: &[u8]) -> i
 where
     W: tokio::io::AsyncWrite + Unpin,
 {
+    if body.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "RPC frame exceeds limit",
+        ));
+    }
     let len = body.len() as u32;
     let mut w = writer.lock().await;
     w.write_all(&len.to_be_bytes()).await?;

@@ -63,6 +63,15 @@ struct WriteBytesParams {
     bytes: Vec<u8>,
 }
 
+#[derive(Debug, Deserialize)]
+struct FileTransferParams {
+    workdir: String,
+    relative: String,
+    transfer: std::path::PathBuf,
+    #[serde(default)]
+    instance_id: Option<String>,
+}
+
 /// ensure_seed_files 参数。
 #[derive(Debug, Deserialize)]
 struct EnsureSeedParams {
@@ -211,6 +220,8 @@ struct VersionsCoreVerParams {
 /// versions.download_and_install 参数。
 #[derive(Debug, Deserialize)]
 struct VersionsInstallParams {
+    #[serde(default)]
+    instance_id: Option<String>,
     workdir: String,
     core: String,
     version: String,
@@ -221,6 +232,8 @@ struct VersionsInstallParams {
 /// archive.extract_pack 参数。
 #[derive(Debug, Deserialize)]
 struct ArchiveExtractPackParams {
+    #[serde(default)]
+    instance_id: Option<String>,
     #[serde(default)]
     progress: Option<cocktail_shared::progress::TransferContext>,
     archive_path: String,
@@ -266,6 +279,7 @@ pub fn build_server() -> Server {
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "protocol_version": 1,
+            "data_root": cocktail_shared::paths::absolute_data_dir().to_string_lossy(),
         }))
     });
 
@@ -389,6 +403,13 @@ pub fn build_server() -> Server {
         }
     });
 
+    server.register("files.read_to_transfer", |params| async move {
+        let p: FileTransferParams = crate::server::parse_params(params)?;
+        files::read_to_transfer(&p.workdir, &p.relative, &p.transfer)
+            .map(serde_json::Value::String)
+            .map_err(|e| proto::Error::internal(format!("{e:#}")))
+    });
+
     // files.write_file：写入文本文件。
     server.register("files.write_file", |params| async move {
         let p: WriteFileParams = match serde_json::from_value(params) {
@@ -411,6 +432,22 @@ pub fn build_server() -> Server {
             Ok(v) => Ok(serde_json::to_value(&v).unwrap_or(serde_json::Value::Null)),
             Err(e) => Err(proto::Error::internal(format!("{e}"))),
         }
+    });
+
+    server.register("files.write_from_transfer", |params| async move {
+        let p: FileTransferParams = crate::server::parse_params(params)?;
+        let _reservation = match p.instance_id.as_deref() {
+            Some(id) => Some(
+                crate::registry::registry()
+                    .reserve_restore(id)
+                    .await
+                    .map_err(|e| proto::Error::internal(format!("{e:#}")))?,
+            ),
+            None => None,
+        };
+        let value = files::write_from_transfer(&p.workdir, &p.relative, &p.transfer)
+            .map_err(|e| proto::Error::internal(format!("{e:#}")))?;
+        serde_json::to_value(value).map_err(|e| proto::Error::internal(e.to_string()))
     });
 
     // files.delete_path：删除 workdir 内的相对路径。
@@ -578,6 +615,10 @@ pub fn build_server() -> Server {
             Ok(v) => v,
             Err(e) => return Err(proto::Error::invalid_params(format!("{e}"))),
         };
+        let _reservation = crate::registry::registry()
+            .reserve_restore(&p.instance_id)
+            .await
+            .map_err(|e| proto::Error::internal(format!("{e:#}")))?;
         match files::restore_backup(&p.instance_id, &p.backup_id, &p.workdir) {
             Ok(()) => Ok(serde_json::Value::Null),
             Err(e) => Err(proto::Error::internal(format!("{e}"))),
@@ -630,6 +671,21 @@ pub fn build_server() -> Server {
             Ok(n) => Ok(serde_json::json!({ "files": n })),
             Err(e) => Err(proto::Error::internal(format!("{e}"))),
         }
+    });
+
+    server.register("files.extract_zip_from_transfer", |params| async move {
+        let p: FileTransferParams = crate::server::parse_params(params)?;
+        let instance_id = p
+            .instance_id
+            .as_deref()
+            .ok_or_else(|| proto::Error::invalid_params("instance_id required"))?;
+        let _reservation = crate::registry::registry()
+            .reserve_restore(instance_id)
+            .await
+            .map_err(|e| proto::Error::internal(format!("{e:#}")))?;
+        files::extract_zip_from_transfer(&p.workdir, &p.relative, &p.transfer)
+            .map(|n| serde_json::json!({ "files": n }))
+            .map_err(|e| proto::Error::internal(format!("{e:#}")))
     });
 
     // files.guess_mc_version：根据 properties/jars/logs 推断 MC 版本。
@@ -803,9 +859,17 @@ pub fn build_server() -> Server {
             Ok(v) => v,
             Err(e) => return Err(proto::Error::invalid_params(format!("{e}"))),
         };
-        match versions::download_and_install(&p.workdir, &p.core, &p.version, p.loader.as_deref())
-            .await
-        {
+        let result = tokio::spawn(async move {
+            let _reservation = match p.instance_id.as_deref() {
+                Some(id) => Some(crate::registry::registry().reserve_restore(id).await?),
+                None => None,
+            };
+            versions::download_and_install(&p.workdir, &p.core, &p.version, p.loader.as_deref())
+                .await
+        })
+        .await
+        .map_err(|e| proto::Error::internal(e.to_string()))?;
+        match result {
             Ok((command, args)) => Ok(serde_json::json!({ "command": command, "args": args })),
             Err(e) => Err(proto::Error::internal(format!("{e}"))),
         }
@@ -819,14 +883,22 @@ pub fn build_server() -> Server {
             Ok(v) => v,
             Err(e) => return Err(proto::Error::invalid_params(format!("{e}"))),
         };
-        match archive::extract_pack_with_progress(
-            Path::new(&p.archive_path),
-            Path::new(&p.workdir),
-            &p.filename,
-            p.progress,
-        )
+        let result = tokio::spawn(async move {
+            let _reservation = match p.instance_id.as_deref() {
+                Some(id) => Some(crate::registry::registry().reserve_restore(id).await?),
+                None => None,
+            };
+            archive::extract_pack_with_progress(
+                Path::new(&p.archive_path),
+                Path::new(&p.workdir),
+                &p.filename,
+                p.progress,
+            )
+            .await
+        })
         .await
-        {
+        .map_err(|e| proto::Error::internal(e.to_string()))?;
+        match result {
             Ok(out) => Ok(serde_json::to_value(&out).unwrap_or(serde_json::Value::Null)),
             Err(e) => Err(proto::Error::internal(format!("{e}"))),
         }

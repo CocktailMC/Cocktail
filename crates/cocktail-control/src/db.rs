@@ -1,11 +1,36 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{Connection, OptionalExtension, params};
 
-pub const DB_PATH: &str = "data/cocktail.db";
+pub fn db_path() -> PathBuf {
+    cocktail_shared::paths::data_dir().join("cocktail.db")
+}
+
+/// Older releases kept metadata in the default directory even when instances
+/// lived under a custom root. Avoid creating an empty database for that layout.
+pub fn check_legacy_data_layout() -> anyhow::Result<()> {
+    let legacy = Path::new("data").join("cocktail.db");
+    let target = db_path();
+    if target.exists() || !legacy.exists() {
+        return Ok(());
+    }
+    let conn = Connection::open_with_flags(&legacy, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let instances = load_instances(&conn)?;
+    anyhow::ensure!(
+        !instances.iter().any(
+            |instance| crate::instance::is_local_node(&instance.spec.node_id)
+                && crate::instance::files::workdir_within_root(&instance.spec.workdir)
+        ),
+        "existing instances use COCKTAIL_DATA_DIR but their database is in {}; stop both services and migrate the database, state, keys and other data into {} before starting",
+        legacy.display(),
+        cocktail_shared::paths::data_dir().display()
+    );
+    tracing::warn!(legacy = %legacy.display(), target = %target.display(), "creating a new database under COCKTAIL_DATA_DIR; existing default database remains separate");
+    Ok(())
+}
 
 pub type DbPool = r2d2::Pool<SqliteConnectionManager>;
 
@@ -35,9 +60,12 @@ impl TryConn for DbPool {
 }
 
 pub fn open() -> anyhow::Result<Connection> {
-    fs::create_dir_all("data")?;
-    let conn = Connection::open(DB_PATH)?;
-    restrict_db_files(Path::new(DB_PATH));
+    let path = db_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let conn = Connection::open(&path)?;
+    restrict_db_files(&path);
     init_connection(&conn)?;
     Ok(conn)
 }
@@ -70,7 +98,7 @@ fn restrict_db_files(path: &Path) {
 /// Opens a pooled SQLite connection set. `journal_mode=WAL`, `foreign_keys`,
 /// `busy_timeout` and the schema migration run on every pooled connection.
 pub fn pool() -> anyhow::Result<DbPool> {
-    pool_at(Path::new(DB_PATH))
+    pool_at(&db_path())
 }
 
 pub fn pool_at(path: &Path) -> anyhow::Result<DbPool> {
@@ -629,6 +657,15 @@ pub fn replace_instances(
     instances: &[crate::instance::Instance],
 ) -> anyhow::Result<()> {
     let tx = conn.unchecked_transaction()?;
+    replace_instances_in(&tx, instances)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn replace_instances_in(
+    tx: &rusqlite::Transaction<'_>,
+    instances: &[crate::instance::Instance],
+) -> anyhow::Result<()> {
     tx.execute("DELETE FROM instances", [])?;
     {
         let mut stmt =
@@ -643,7 +680,6 @@ pub fn replace_instances(
             stmt.execute(params![inst.id, node_id, payload])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -846,11 +882,14 @@ pub fn insert_superadmin(
     password_hash: &str,
     created_at: &str,
 ) -> anyhow::Result<AdminRow> {
-    conn.execute(
-        "INSERT INTO admins (username, password_hash, role, created_at) VALUES (?1, ?2, 'superadmin', ?3)",
+    let inserted = conn.execute(
+        "INSERT INTO admins (username, password_hash, role, created_at)
+         SELECT ?1, ?2, 'superadmin', ?3 WHERE NOT EXISTS (SELECT 1 FROM admins)",
         params![username, password_hash, created_at],
     )?;
-    Ok(superadmin(conn)?.expect("just inserted"))
+    anyhow::ensure!(inserted == 1, "highest administrator already initialized");
+    admin_by_id(conn, conn.last_insert_rowid())?
+        .ok_or_else(|| anyhow::anyhow!("inserted administrator missing"))
 }
 
 pub fn update_admin(
@@ -1509,6 +1548,16 @@ pub fn admin_2fa_enabled(conn: &Connection, id: i64) -> anyhow::Result<bool> {
     )
     .optional()
     .map(|v| v.unwrap_or(false))
+    .map_err(Into::into)
+}
+
+/// Read the 2FA decision and its secret from the same database snapshot.
+pub fn admin_totp_state(conn: &Connection, id: i64) -> anyhow::Result<(bool, Option<String>)> {
+    conn.query_row(
+        "SELECT totp_enabled, totp_secret FROM admins WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get::<_, i64>(0)? != 0, r.get(1)?)),
+    )
     .map_err(Into::into)
 }
 

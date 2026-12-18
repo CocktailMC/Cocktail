@@ -27,19 +27,11 @@ pub fn list_worlds(workdir: &str) -> anyhow::Result<Vec<WorldInfo>> {
         }
         let name = ent.file_name().to_string_lossy().into_owned();
 
-        if matches!(
-            name.as_str(),
-            "plugins" | "mods" | "libraries" | "versions" | "logs" | "cache" | "config"
-        ) {
+        if validate_world_name(&name).is_err() {
             continue;
         }
         let path = ent.path();
-        let is_world = path.join("level.dat").exists()
-            || path.join("region").exists()
-            || path.join("DIM-1").exists()
-            || name == "world"
-            || name.starts_with("world_");
-        if !is_world {
+        if !is_world_directory(&path, &name) {
             continue;
         }
         out.push(WorldInfo {
@@ -65,6 +57,22 @@ fn validate_world_name(world: &str) -> anyhow::Result<()> {
         || world.contains('/')
         || world.contains('\\')
         || world.contains(':')
+        || world.starts_with('.')
+        || world.ends_with(['.', ' '])
+        || matches!(
+            world.to_ascii_lowercase().as_str(),
+            "plugins"
+                | "mods"
+                | "libraries"
+                | "versions"
+                | "logs"
+                | "cache"
+                | "config"
+                | "runtime"
+                | "crash-reports"
+                | "backups"
+                | "exports"
+        )
     {
         anyhow::bail!("invalid world name");
     }
@@ -96,8 +104,47 @@ fn validate_world_name(world: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn reset_world(workdir: &str, world: &str) -> anyhow::Result<()> {
+fn has_world_data(path: &Path) -> bool {
+    path.join("level.dat").is_file()
+        || path.join("region").is_dir()
+        || path.join("DIM-1").is_dir()
+        || path.join("DIM1").is_dir()
+}
+
+fn is_world_directory(path: &Path, name: &str) -> bool {
+    has_world_data(path) || name == "world" || name.starts_with("world_")
+}
+
+/// A world endpoint may only modify a world directory, never another instance folder.
+pub(crate) fn validate_world_target(
+    workdir: &str,
+    world: &str,
+    must_exist: bool,
+) -> anyhow::Result<()> {
     validate_world_name(world)?;
+    let path = PathBuf::from(workdir).join(world);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) => {
+            anyhow::ensure!(
+                meta.is_dir() && !meta.file_type().is_symlink() && is_world_directory(&path, world),
+                "not a world directory"
+            );
+            let root = fs::canonicalize(workdir)?;
+            let canonical = fs::canonicalize(&path)?;
+            anyhow::ensure!(
+                canonical.parent() == Some(root.as_path()),
+                "world directory escapes workdir"
+            );
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !must_exist => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => anyhow::bail!("world not found"),
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
+pub fn reset_world(workdir: &str, world: &str) -> anyhow::Result<()> {
+    validate_world_target(workdir, world, true)?;
     let path = PathBuf::from(workdir).join(world);
     if !path.exists() {
         anyhow::bail!("world not found");
@@ -116,7 +163,7 @@ pub async fn export_world(
     world: &str,
     exports_dir: &Path,
 ) -> anyhow::Result<BackupInfo> {
-    validate_world_name(world)?;
+    validate_world_target(workdir, world, true)?;
     let src = PathBuf::from(workdir).join(world);
     if !src.is_dir() {
         anyhow::bail!("world not found");
@@ -170,11 +217,11 @@ pub fn prune_old_exports(dir: &Path, ttl: std::time::Duration) {
 }
 
 pub async fn import_world(workdir: &str, world: &str, zip_bytes: &[u8]) -> anyhow::Result<()> {
-    validate_world_name(world)?;
+    validate_world_target(workdir, world, false)?;
     let work = PathBuf::from(workdir);
     let dest = work.join(world);
     let nonce = uuid::Uuid::new_v4();
-    let tmp_root = work.join(".cocktail").join("tmp");
+    let tmp_root = files::resolve_in_workdir(workdir, ".cocktail/tmp").await?;
     fs::create_dir_all(&tmp_root)?;
     let tmp_zip = tmp_root.join(format!("import-{nonce}.zip"));
     let extract_to = tmp_root.join(format!("import-world-{nonce}"));
@@ -207,6 +254,13 @@ pub async fn import_world(workdir: &str, world: &str, zip_bytes: &[u8]) -> anyho
     } else {
         extract_to.clone()
     };
+    if !has_world_data(&staged) {
+        return Err(finish_err(
+            &tmp_zip,
+            &extract_to,
+            anyhow::anyhow!("archive does not contain world data"),
+        ));
+    }
 
     // 2) 原子替换：旧世界先改名为 pre-import 快照；换入失败则回滚，旧世界仍在。
     let old = work.join(format!(".{world}-pre-import-{nonce}"));
@@ -257,6 +311,22 @@ fn dir_size(path: &Path) -> anyhow::Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn world_endpoints_reject_non_world_and_protected_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["plugins", "config", "runtime", "ordinary-directory"] {
+            let path = tmp.path().join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("keep.txt"), b"keep").unwrap();
+            assert!(reset_world(tmp.path().to_str().unwrap(), name).is_err());
+            assert!(validate_world_target(tmp.path().to_str().unwrap(), name, false).is_err());
+            assert_eq!(fs::read(path.join("keep.txt")).unwrap(), b"keep");
+        }
+        assert!(
+            validate_world_target(tmp.path().to_str().unwrap(), "new-custom-world", false).is_ok()
+        );
+    }
     use std::io::Write;
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {
