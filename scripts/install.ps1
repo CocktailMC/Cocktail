@@ -1,18 +1,40 @@
 # Windows entry point for the cross-platform installer.
 $ErrorActionPreference = 'Stop'
-$installer = Join-Path $PSScriptRoot 'install.py'
-$pythonLauncher = Get-Command py.exe -ErrorAction SilentlyContinue
-if ($pythonLauncher) {
-    & $pythonLauncher.Source -3 $installer @args
-    exit $LASTEXITCODE
+$python = $null
+foreach ($name in 'py.exe', 'python.exe', 'python3.exe') {
+    $candidate = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $candidate) { continue }
+    $options = @()
+    if ($name -eq 'py.exe') { $options = @('-3') }
+    & $candidate.Source @options -c 'import sys; sys.exit(sys.version_info < (3, 11))'
+    if ($LASTEXITCODE -eq 0) {
+        $python = $candidate.Source
+        break
+    }
 }
-$python = Get-Command python.exe -ErrorAction SilentlyContinue
 if (-not $python) {
-    $python = Get-Command python3.exe -ErrorAction SilentlyContinue
+    throw 'Python 3.11+ is required. Run winget install -e --id Python.Python.3.12 and reopen PowerShell.'
 }
-if (-not $python) {
-    Write-Error 'Python 3.11+ is required. Install Python from python.org or with winget install -e --id Python.Python.3.12.'
-    exit 1
+
+$installer = $null
+$temporary = $null
+try {
+    if ($PSCommandPath) {
+        $installer = Join-Path $PSScriptRoot 'install.py'
+    }
+    if (-not $installer -or -not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+        $temporary = [System.IO.Path]::GetTempFileName()
+        $installer = $temporary
+        $url = 'https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.py'
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $installer -TimeoutSec 90
+        if ((Get-Item -LiteralPath $installer).Length -eq 0) {
+            throw 'GitHub returned an empty installer.'
+        }
+    }
+    & $python @options $installer @args
+    $result = $LASTEXITCODE
+} finally {
+    if ($temporary) { Remove-Item -LiteralPath $temporary -Force }
 }
-& $python.Source $installer @args
-exit $LASTEXITCODE
+if ($PSCommandPath) { exit $result }
+if ($result -ne 0) { throw "Cocktail installer exited with code $result." }

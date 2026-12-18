@@ -181,11 +181,24 @@ def archive_path(root: Path, name: str) -> Path:
     return target
 
 
+MAX_ARCHIVE_ENTRIES = 100_000
+MAX_EXTRACTED_BYTES = 4 * 1024**3
+
+
 def extract_archive(archive: Path, destination: Path) -> None:
+    remaining = MAX_EXTRACTED_BYTES
+
+    def reserve(index: int, size: int) -> None:
+        nonlocal remaining
+        if index >= MAX_ARCHIVE_ENTRIES or not 0 <= size <= remaining:
+            raise InstallError("Archive exceeds installation limits")
+        remaining -= size
+
     destination.mkdir()
     if archive.name.lower().endswith(".zip"):
         with zipfile.ZipFile(archive) as bundle:
-            for member in bundle.infolist():
+            for index, member in enumerate(bundle.infolist()):
+                reserve(index, member.file_size)
                 target = archive_path(destination, member.filename)
                 kind = stat.S_IFMT(member.external_attr >> 16)
                 if kind not in (0, stat.S_IFREG, stat.S_IFDIR):
@@ -198,7 +211,8 @@ def extract_archive(archive: Path, destination: Path) -> None:
                         shutil.copyfileobj(source, output)
     elif archive.name.lower().endswith(".tar.gz"):
         with tarfile.open(archive, "r:gz") as bundle:
-            for member in bundle:
+            for index, member in enumerate(bundle):
+                reserve(index, member.size)
                 target = archive_path(destination, member.name)
                 if member.isdir():
                     target.mkdir(parents=True, exist_ok=True)
@@ -254,6 +268,95 @@ def checkout_source(args: argparse.Namespace, temporary: Path, release_tag: str 
     if not (root / "Cargo.toml").is_file() or not (root / "admin" / "package-lock.json").is_file():
         raise InstallError(f"Not a Cocktail source checkout: {root}")
     return root
+
+
+def add_tool_dir(directory: Path) -> None:
+    if directory.is_dir():
+        os.environ["PATH"] = str(directory) + os.pathsep + os.environ.get("PATH", "")
+
+
+def tool_version(name: str) -> tuple[int, ...]:
+    try:
+        output = subprocess.check_output([tool(name), "--version"], text=True,
+                                         stderr=subprocess.DEVNULL, timeout=30)
+    except (InstallError, OSError, subprocess.SubprocessError):
+        return ()
+    match = re.search(r"(\d+)\.(\d+)\.(\d+)", output)
+    return tuple(map(int, match.groups())) if match else ()
+
+
+def rust_ready() -> bool:
+    return tool_version("rustc") >= (1, 85) and tool_version("cargo") >= (1, 85)
+
+
+def node_ready() -> bool:
+    version = tool_version("node")
+    return (version >= (22, 12) or (20, 19) <= version < (21,)) and bool(tool_version("npm"))
+
+
+def ensure_rust(system: str, arch: str, temporary: Path) -> None:
+    if rust_ready():
+        return
+    cargo_bin = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo") / "bin"
+    add_tool_dir(cargo_bin)
+    if rust_ready():
+        return
+    if rustup := shutil.which("rustup"):
+        run([rustup, "toolchain", "install", "stable", "--profile", "minimal"])
+        os.environ["RUSTUP_TOOLCHAIN"] = "stable"
+    else:
+        if system == "windows":
+            url = f"https://static.rust-lang.org/rustup/dist/{arch}-pc-windows-msvc/rustup-init.exe"
+            installer = temporary / "rustup-init.exe"
+            download_asset({"browser_download_url": url}, installer)
+            with request(url + ".sha256") as response:
+                checksum = response.read(1024).decode("ascii").split()
+            verify_sha256(installer, checksum[0] if checksum else "")
+            command = [str(installer)]
+        else:
+            installer = temporary / "rustup-init.sh"
+            run([tool("curl"), "--proto", "=https", "--tlsv1.2", "-sSf",
+                 "https://sh.rustup.rs", "-o", str(installer)])
+            command = [tool("sh"), str(installer)]
+        run([*command, "-y", "--profile", "minimal", "--default-toolchain", "stable"])
+        add_tool_dir(cargo_bin)
+    if not rust_ready():
+        raise InstallError("Rust installation incomplete. Check rustc --version and cargo --version (1.85+).")
+
+
+def ensure_node(system: str, arch: str, temporary: Path) -> None:
+    if node_ready():
+        return
+    if system == "windows":
+        node_dir = Path(os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles", r"C:\Program Files")) / "nodejs"
+        add_tool_dir(node_dir)
+        if node_ready():
+            return
+        run([tool("winget"), "install", "--id", "OpenJS.NodeJS.LTS", "--exact",
+             "--source", "winget", "--silent", "--accept-package-agreements", "--accept-source-agreements"])
+        add_tool_dir(node_dir)
+    else:
+        # Use the official Node distribution for this build only, without changing system packages.
+        base = "https://nodejs.org/dist/latest-v22.x"
+        cpu = {"x86_64": "x64", "aarch64": "arm64"}[arch]
+        with request(f"{base}/SHASUMS256.txt") as response:
+            sums = response.read(1024 * 1024).decode("ascii")
+        match = re.search(rf"^([0-9a-f]{{64}}) +((?:node-v22\.\d+\.\d+)-{system}-{cpu})\.tar\.gz$", sums, re.M)
+        if not match:
+            raise InstallError(f"No official Node.js 22 archive for {system}/{arch}")
+        digest, folder = match.groups()
+        archive = temporary / f"{folder}.tar.gz"
+        version = folder.split("-")[1]
+        run([tool("curl"), "--proto", "=https", "--tlsv1.2", "-fsS", "--retry", "2",
+             "-o", str(archive), f"https://nodejs.org/dist/{version}/{archive.name}"])
+        verify_sha256(archive, digest)
+        if not hasattr(tarfile, "data_filter"):
+            raise InstallError("Update Python to 3.11.4+ for safe Node.js extraction.")
+        with tarfile.open(archive, "r:gz") as bundle:
+            bundle.extractall(temporary / "node", filter="data")
+        add_tool_dir(temporary / "node" / folder / "bin")
+    if not node_ready():
+        raise InstallError("Node.js installation incomplete. Check node --version and npm --version (Node.js 22.12+ recommended).")
 
 
 def build_source(root: Path, stage: Path, system: str) -> None:
@@ -390,6 +493,10 @@ def start_portable(app: Path, system: str) -> None:
 
 
 def install(args: argparse.Namespace) -> None:
+    def stage_title(message: str) -> None:
+        if getattr(args, "tui", False):
+            print(f"\n  ▸ {message}", flush=True)
+
     system, arch = host_platform()
     if args.system and system != "linux":
         raise InstallError("--system is available only on Linux; use the portable install on this platform.")
@@ -400,11 +507,13 @@ def install(args: argparse.Namespace) -> None:
         archive = args.archive.resolve() if args.archive else None
         release_tag = None
         if archive:
+            stage_title("检查本地安装包")
             if not archive.is_file() or not archive.name.lower().endswith(f".{extension}"):
                 raise InstallError(f"Expected a local .{extension} archive: {archive}")
             if args.sha256:
                 verify_sha256(archive, args.sha256)
         elif args.mode != "source":
+            stage_title("查询 GitHub 发布版本")
             try:
                 release = get_release(args.repo, args.version)
                 release_tag = release["tag_name"]
@@ -414,10 +523,18 @@ def install(args: argparse.Namespace) -> None:
                     raise
                 print(f"{error}; building from source instead.", flush=True)
             else:
+                stage_title("下载并校验安装包")
                 archive = download_release(release, asset, temporary)
+        if not archive:
+            stage_title("准备源码和编译工具")
+            root = checkout_source(args, temporary, release_tag)
+            ensure_rust(system, arch, temporary)
+            ensure_node(system, arch, temporary)
         if args.system:
             if not archive:
-                archive = build_system_package(checkout_source(args, temporary, release_tag), extension)
+                stage_title("编译系统包")
+                archive = build_system_package(root, extension)
+            stage_title("安装系统包")
             run(privileged([*manager, str(archive)]))
             if args.start:
                 systemctl = tool("systemctl")
@@ -430,9 +547,12 @@ def install(args: argparse.Namespace) -> None:
         stage = temporary / "app"
         stage.mkdir()
         if archive:
+            stage_title("解压并检查程序文件")
             stage_archive(archive, temporary, stage, system)
         else:
-            build_source(checkout_source(args, temporary, release_tag), stage, system)
+            stage_title("编译 Rust 服务与管理端")
+            build_source(root, stage, system)
+        stage_title("写入启动脚本并部署程序")
         write_launcher(stage, system)
         (stage / INSTALL_MARKER).write_text(json.dumps({
             "platform": system, "arch": arch, "version": release_tag or args.version,
@@ -446,6 +566,112 @@ def install(args: argparse.Namespace) -> None:
         start_portable(app, system)
 
 
+def installation_menu(args: argparse.Namespace) -> None:
+    system, arch = host_platform()
+    modes = {"auto": "自动选择", "download": "下载发布包", "source": "源码编译", "archive": "本地安装包"}
+    mode = "archive" if args.archive else args.mode
+    color = sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.getenv("TERM") != "dumb"
+    if system == "windows" and not os.getenv("WT_SESSION"):
+        color = False
+
+    def heading(text: str) -> None:
+        print(f"\033[1;36m{text}\033[0m" if color else text)
+
+    def ask(prompt: str) -> str:
+        answer = input(prompt).strip()
+        if answer.lower() == "q":
+            print("已取消安装。")
+            raise SystemExit(0)
+        return answer
+
+    def path_input(label: str) -> Path | None:
+        value = ask(label).strip('"')
+        return Path(value).expanduser() if value else None
+
+    message = ""
+    while True:
+        if color:
+            print("\033[2J\033[H", end="")
+        heading(f"\n  Cocktail Manager    /    安装向导    /    {system} · {arch}")
+        print("  " + "─" * 52)
+        print(f"  1   安装方式    {modes[mode]}")
+        if mode == "archive":
+            print(f"  2   安装包      {args.archive or '请选择文件'}")
+            print(f"      SHA-256     {args.sha256 or '未指定'}")
+        elif mode == "source":
+            local = Path(__file__).resolve().parents[1]
+            default_source = local if (local / "Cargo.toml").is_file() and (local / "admin/package.json").is_file() else "GitHub · main"
+            print(f"  2   源码目录    {args.source_dir or default_source}")
+        else:
+            print(f"  2   发布版本    {args.version or '最新发布（含预发布）'}")
+        if system == "linux":
+            print(f"  3   部署类型    {'系统包 · systemd' if args.system else '便携版'}")
+        if not args.system:
+            prefix = (args.install_dir or default_install_dir(system)).expanduser().resolve()
+            print(f"  {'4' if system == 'linux' else '3'}   安装目录    {prefix}")
+            if (prefix / 'app').exists():
+                print("      检测到已有 app 目录，升级前请先停止服务并备份数据。")
+        start_key = "5" if system == "linux" and not args.system else "4"
+        print(f"  {start_key}   安装后启动  {'是' if args.start else '否'}")
+        print("  " + "─" * 52)
+        if mode in ("auto", "source"):
+            print("  编译时自动准备 Rust、Node.js 和 npm。")
+        if args.system:
+            print("  系统包安装可能需要 sudo 权限。")
+        heading("  [Enter] 确认配置    [数字] 修改    [Q] 退出")
+        if message:
+            print(f"  ! {message}")
+            message = ""
+        choice = ask("  选择 > ")
+        if choice == "1":
+            for index, label in enumerate(modes.values(), 1):
+                print(f"  {index}   {label}")
+            selected = ask("  安装方式 [1-4]，回车返回 > ")
+            if selected in ("1", "2", "3", "4"):
+                mode = list(modes)[int(selected) - 1]
+                args.mode = "auto" if mode == "archive" else mode
+                args.archive = args.sha256 = args.version = args.source_dir = None
+        elif choice == "2":
+            if mode == "archive":
+                archive = path_input("  ZIP / TAR.GZ / 系统包路径 > ")
+                if not archive or not archive.is_file():
+                    message = "找不到安装包。"
+                    continue
+                digest = ask("  SHA-256（留空跳过）> ")
+                if digest and not re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+                    message = "校验值应为 64 位十六进制。"
+                    continue
+                args.archive, args.sha256 = archive, digest or None
+            elif mode == "source":
+                source = path_input("  本地源码目录（留空使用默认来源）> ")
+                if source and not (source / "Cargo.toml").is_file():
+                    message = "目录中缺少 Cargo.toml。"
+                    continue
+                args.source_dir, args.version = source, None
+            else:
+                tag = ask("  发布标签（留空使用最新发布）> ")
+                if tag and not re.fullmatch(r"v?[A-Za-z0-9][A-Za-z0-9._+-]*", tag):
+                    message = "发布标签格式无效。"
+                    continue
+                args.version = tag or None
+        elif choice == "3" and system == "linux":
+            args.system = not args.system
+        elif choice == start_key:
+            args.start = not args.start
+        elif choice in ("3", "4") and not args.system:
+            args.install_dir = path_input("  安装根目录（留空恢复默认）> ")
+        elif not choice:
+            if mode == "archive" and not args.archive:
+                message = "请先按 2 选择安装包。"
+                continue
+            if ask("  开始安装？[y/N] > ").lower() in ("y", "yes"):
+                if args.system:
+                    args.install_dir = None
+                return
+        else:
+            message = "请选择菜单中显示的数字。"
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("auto", "download", "source"), default="auto", help="auto: download if available, otherwise build native source")
@@ -457,7 +683,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--install-dir", type=Path, help="portable installation root (app/ and data/)")
     parser.add_argument("--system", action="store_true", help="Linux: install native deb/rpm package with systemd services")
     parser.add_argument("--start", action="store_true", help="start after installation (portable: foreground; system: services)")
+    parser.add_argument("--tui", action="store_true", help="open the interactive installation menu")
     args = parser.parse_args()
+    if args.tui and len(sys.argv) > 2:
+        parser.error("use --tui alone or pass installation options directly")
+    if args.tui or (len(sys.argv) == 1 and sys.stdin.isatty() and sys.stdout.isatty()):
+        args.tui = True
+        installation_menu(args)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         parser.error("--repo must be GitHub OWNER/REPO")
     if args.version and not args.version.startswith("v"):
@@ -484,7 +716,7 @@ if __name__ == "__main__":
         if sys.version_info < (3, 11):
             raise InstallError("Python 3.11 or newer is required")
         install(parse_args())
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         raise SystemExit(130)
     except (InstallError, OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError, zipfile.BadZipFile, urllib.error.URLError) as error:
         print(f"Install failed: {error}", file=sys.stderr)

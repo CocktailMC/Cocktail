@@ -49,6 +49,48 @@ def make_archive(path, system, content=b"test binary"):
 
 
 class InstallerTests(unittest.TestCase):
+    def test_tui_linux_package_and_version(self):
+        responses = ["1", "2", "2", "1.2.3", "3", "4", "", "y"]
+        with patch.object(install.sys, "argv", ["install.py", "--tui"]), \
+                patch.object(install, "host_platform", return_value=("linux", "x86_64")), \
+                patch("builtins.input", side_effect=responses), patch("builtins.print"):
+            args = install.parse_args()
+        self.assertEqual((args.mode, args.version), ("download", "v1.2.3"))
+        self.assertTrue(args.system and args.start)
+        self.assertIsNone(args.install_dir)
+
+    def test_tui_windows_archive_and_confirmation(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            archive = root / "test package.zip"
+            make_archive(archive, "windows")
+            prefix = root / "install path"
+            responses = ["1", "4", "2", str(archive), install.sha256_file(archive),
+                         "3", str(prefix), "", "n", "", "y"]
+            with patch.object(install.sys, "argv", ["install.py", "--tui"]), \
+                    patch.object(install, "host_platform", return_value=("windows", "x86_64")), \
+                    patch("builtins.input", side_effect=responses), patch("builtins.print"):
+                install.install(install.parse_args())
+            self.assertTrue((prefix / "app" / "Start-Cocktail.cmd").is_file())
+
+    def test_tui_cancel_before_install(self):
+        with patch.object(install.sys, "argv", ["install.py", "--tui"]), \
+                patch("builtins.input", return_value="q"), patch("builtins.print"), \
+                self.assertRaises(SystemExit) as result:
+            install.parse_args()
+        self.assertEqual(result.exception.code, 0)
+
+    def test_archive_limits_are_cumulative(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for system, suffix in (("windows", "zip"), ("linux", "tar.gz")):
+                archive = root / f"release.{suffix}"
+                make_archive(archive, system, b"x" * 32)
+                for setting, limit in (("MAX_ARCHIVE_ENTRIES", 1), ("MAX_EXTRACTED_BYTES", 32)):
+                    with self.subTest(system=system, setting=setting), patch.object(install, setting, limit):
+                        with self.assertRaisesRegex(install.InstallError, "exceeds installation limits"):
+                            install.extract_archive(archive, root / f"{system}-{setting}")
+
     def test_selects_actual_release_assets(self):
         release = release_fixture()
         self.assertTrue(install.release_asset(release, "windows", "x86_64", "zip")["name"].endswith("Windows.x86_64.zip"))
@@ -211,6 +253,60 @@ class InstallerTests(unittest.TestCase):
             self.assertTrue((stage / "cocktail-control").is_file())
             self.assertTrue((stage / "web" / "index.html").is_file())
 
+    def test_windows_rust_downloads_verified_native_installer(self):
+        for arch in ("x86_64", "aarch64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as temp, \
+                    patch.object(install, "rust_ready", side_effect=[False, False, True]), \
+                    patch.object(install.shutil, "which", return_value=None), \
+                    patch.object(install, "add_tool_dir"), patch.object(install, "run") as run, \
+                    patch.object(install, "request", side_effect=[
+                        io.BytesIO(b"installer"), io.BytesIO(hashlib.sha256(b"installer").hexdigest().encode())
+                    ]) as request:
+                install.ensure_rust("windows", arch, Path(temp))
+                url = f"https://static.rust-lang.org/rustup/dist/{arch}-pc-windows-msvc/rustup-init.exe"
+                self.assertEqual([call.args[0] for call in request.call_args_list], [url, url + ".sha256"])
+                self.assertEqual(run.call_args.args[0][0], str(Path(temp) / "rustup-init.exe"))
+
+    def test_unix_node_pins_version_and_rejects_corrupt_archive(self):
+        filename = "node-v22.12.0-darwin-arm64.tar.gz"
+        sums = f"{'0' * 64}  {filename}\n".encode()
+
+        def download(command):
+            self.assertEqual(command[-1], f"https://nodejs.org/dist/v22.12.0/{filename}")
+            Path(command[-2]).write_bytes(b"partial download")
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(install, "node_ready", return_value=False), \
+                patch.object(install, "request", return_value=io.BytesIO(sums)), \
+                patch.object(install, "tool", return_value="curl"), patch.object(install, "run", side_effect=download):
+            with self.assertRaisesRegex(install.InstallError, "SHA-256 verification failed"):
+                install.ensure_node("darwin", "aarch64", Path(temp))
+
+    def test_windows_node_uses_winget_and_checks_result(self):
+        with patch.object(install, "node_ready", side_effect=[False, False, False]), \
+                patch.object(install, "add_tool_dir"), patch.object(install, "tool", return_value="winget"), \
+                patch.object(install, "run") as run:
+            with self.assertRaisesRegex(install.InstallError, "Node.js installation incomplete"):
+                install.ensure_node("windows", "x86_64", Path("."))
+            self.assertEqual(run.call_args.args[0][:4], ["winget", "install", "--id", "OpenJS.NodeJS.LTS"])
+
+    def test_available_tools_skip_installers(self):
+        with patch.object(install, "tool_version", return_value=(22, 12, 0)), \
+                patch.object(install, "run") as run, patch.object(install, "request") as request:
+            install.ensure_rust("windows", "aarch64", Path("."))
+            install.ensure_node("linux", "x86_64", Path("."))
+            run.assert_not_called()
+            request.assert_not_called()
+
+    def test_unix_rust_uses_https_and_noninteractive_setup(self):
+        with patch.object(install, "rust_ready", side_effect=[False, False, True]), \
+                patch.object(install.shutil, "which", return_value=None), \
+                patch.object(install, "tool", side_effect=lambda name: name), \
+                patch.object(install, "add_tool_dir"), patch.object(install, "run") as run:
+            install.ensure_rust("linux", "x86_64", Path("."))
+            self.assertEqual(run.call_args_list[0].args[0][:6],
+                             ["curl", "--proto", "=https", "--tlsv1.2", "-sSf", "https://sh.rustup.rs"])
+            self.assertIn("-y", run.call_args_list[1].args[0])
+
     def test_auto_falls_back_only_when_asset_unavailable(self):
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp) / "installed"
@@ -226,17 +322,23 @@ class InstallerTests(unittest.TestCase):
             with patch.object(install, "host_platform", return_value=("linux", "aarch64")), \
                     patch.object(install, "get_release", return_value=release_fixture()), \
                     patch.object(install, "checkout_source", return_value=Path(temp)) as checkout, \
+                    patch.object(install, "ensure_rust") as rust, patch.object(install, "ensure_node") as node, \
                     patch.object(install, "build_source", side_effect=build):
                 install.install(args)
+                rust.assert_called_once()
+                node.assert_called_once()
                 self.assertEqual(checkout.call_args.args[2], release_fixture()["tag_name"])
             self.assertTrue((prefix / "app" / "cocktail-control").is_file())
             with patch.object(install, "host_platform", return_value=("linux", "x86_64")), \
                     patch.object(install, "get_release", return_value=release_fixture()), \
                     patch.object(install, "download_release", side_effect=install.InstallError("corrupt")), \
+                    patch.object(install, "ensure_rust") as rust, patch.object(install, "ensure_node") as node, \
                     patch.object(install, "build_source") as build_source:
                 with self.assertRaisesRegex(install.InstallError, "corrupt"):
                     install.install(args)
                 build_source.assert_not_called()
+                rust.assert_not_called()
+                node.assert_not_called()
 
 
 if __name__ == "__main__":
