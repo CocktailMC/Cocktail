@@ -889,11 +889,15 @@ async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
     } else {
         InstanceStatus::Stopped
     };
-    if view.generation != job.generation
-        || view.desired_running != active
-        || view.status != expected
-        || view.updated_at < job.started_at.unwrap_or(job.created_at)
-    {
+    let started_at = job.started_at.unwrap_or(job.created_at);
+    let generation_matches = if active {
+        view.generation == job.generation
+            || (view.generation == job.generation.saturating_add(1)
+                && view.updated_at >= started_at)
+    } else {
+        view.generation == job.generation.saturating_add(1) && view.updated_at >= started_at
+    };
+    if !generation_matches || view.desired_running != active || view.status != expected {
         return Ok(());
     }
     job.finish(
@@ -1379,6 +1383,127 @@ mod tests {
                 None
             )
             .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn instance_unknown_jobs_follow_generation_bumps() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "RecoverJob", "port": 26631})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let instance_id = body["id"].as_str().unwrap();
+        let source = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        let mut activate = Job::new(
+            "unknown-instance-activate",
+            instance_unit(instance_id),
+            JobAction::Activate,
+            source.generation,
+            "activate:instance:unknown",
+            None,
+        );
+        activate.start().unwrap();
+        activate
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &activate).unwrap();
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = true;
+            instance.generation += 1;
+            instance.status = crate::instance::InstanceStatus::Running;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let recovered = get(&conn, &activate.id).unwrap().unwrap();
+        assert_eq!(recovered.state, JobState::Succeeded);
+        let view: crate::instance::InstanceView =
+            serde_json::from_str(recovered.result.as_deref().unwrap()).unwrap();
+        assert_eq!(view.id, instance_id);
+        assert_eq!(view.generation, source.generation + 1);
+        assert!(view.status == crate::instance::InstanceStatus::Running);
+        replay::<crate::instance::InstanceView>(Some(recovered), "test").unwrap();
+        drop(conn);
+
+        let mut deactivate = Job::new(
+            "unknown-instance-deactivate",
+            instance_unit(instance_id),
+            JobAction::Deactivate,
+            view.generation,
+            "deactivate:instance:unknown",
+            None,
+        );
+        deactivate.start().unwrap();
+        deactivate
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &deactivate).unwrap();
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = false;
+            instance.generation += 1;
+            instance.status = crate::instance::InstanceStatus::Stopped;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let recovered = get(&conn, &deactivate.id).unwrap().unwrap();
+        assert_eq!(recovered.state, JobState::Succeeded);
+        let view: crate::instance::InstanceView =
+            serde_json::from_str(recovered.result.as_deref().unwrap()).unwrap();
+        assert_eq!(view.generation, source.generation + 2);
+        drop(conn);
+
+        let mut stale = Job::new(
+            "unknown-instance-stale",
+            instance_unit(instance_id),
+            JobAction::Deactivate,
+            view.generation,
+            "deactivate:instance:stale",
+            None,
+        );
+        stale.start().unwrap();
+        stale
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &stale).unwrap();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        assert_eq!(
+            get(&conn, &stale.id).unwrap().unwrap().state,
+            JobState::Unknown
         );
     }
 }
