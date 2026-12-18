@@ -271,6 +271,7 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             node_id         TEXT,
             allocation_id   TEXT,
             idempotency_key TEXT NOT NULL,
+            client_key      TEXT,
             attempts        INTEGER NOT NULL DEFAULT 0,
             max_attempts    INTEGER NOT NULL DEFAULT 3,
             deadline_at     TEXT,
@@ -394,6 +395,41 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         ensure_column(conn, "nodes", name, decl)?;
     }
+    ensure_column(conn, "jobs", "client_key", "TEXT")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, action, unit_id, generation, idempotency_key FROM jobs
+         WHERE client_key IS NULL AND unit_id IS NOT NULL AND idempotency_key LIKE '%:client:%'",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut backfill = Vec::new();
+    for row in rows {
+        let (id, action, unit, generation, key) = row?;
+        let prefix = format!("{action}:{unit}:{generation}:client:");
+        if let Some(client) = key.strip_prefix(&prefix) {
+            if !client.is_empty() {
+                backfill.push((id, client.to_string()));
+            }
+        }
+    }
+    drop(stmt);
+    for (id, client) in backfill {
+        conn.execute(
+            "UPDATE jobs SET client_key = ?1 WHERE id = ?2",
+            params![client, id],
+        )?;
+    }
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_jobs_client ON jobs(unit_id, action, client_key)",
+        [],
+    )?;
     let _ = conn.execute("DELETE FROM sessions WHERE expires_at IS NULL", []);
     Ok(())
 }

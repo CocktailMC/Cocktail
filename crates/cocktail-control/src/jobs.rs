@@ -164,14 +164,23 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 }
 
 /// 插入 Job。返回 `true` 表示新行；`false` 表示幂等键已存在。
+#[cfg(test)]
 pub fn insert(conn: &Connection, job: &Job) -> anyhow::Result<bool> {
+    insert_with_client(conn, job, None)
+}
+
+fn insert_with_client(
+    conn: &Connection,
+    job: &Job,
+    client_key: Option<&str>,
+) -> anyhow::Result<bool> {
     let changed = conn.execute(
         "INSERT INTO jobs (
             id, unit_id, action, generation, parent_id, replica, state, blocked_reason,
             priority, node_id, allocation_id, idempotency_key, attempts, max_attempts,
-            created_at, started_at, finished_at, error, result, actor, actor_role
+            created_at, started_at, finished_at, error, result, actor, actor_role, client_key
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                   ?16, ?17, ?18, ?19, ?20, ?21) ON CONFLICT(idempotency_key) DO NOTHING",
+                   ?16, ?17, ?18, ?19, ?20, ?21, ?22) ON CONFLICT(idempotency_key) DO NOTHING",
         params![
             &job.id,
             job.unit.as_str(),
@@ -194,6 +203,7 @@ pub fn insert(conn: &Connection, job: &Job) -> anyhow::Result<bool> {
             job.result.as_deref(),
             job.actor.as_deref(),
             job.actor_role.as_deref(),
+            client_key,
         ],
     )?;
     Ok(changed == 1)
@@ -344,39 +354,47 @@ impl JobSpec<'_> {
         idempotency_key(self.action, self.unit, self.generation, &trigger)
     }
 
-    fn previous_instance_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
-        let (Some(client), Some(id)) = (self.client_key, self.unit.strip_prefix("service:")) else {
+    fn client_column(&self) -> Option<&str> {
+        self.client_key.map(str::trim).filter(|raw| !raw.is_empty())
+    }
+
+    fn previous_client_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
+        let (Some(client), Some(id)) = (self.client_column(), self.unit.strip_prefix("service:"))
+        else {
             return Ok(None);
         };
-        let steps = match self.action {
-            JobAction::Activate | JobAction::Deactivate => 1,
-            JobAction::Restart => 2,
-            _ => return Ok(None),
+        if !matches!(
+            self.action,
+            JobAction::Activate | JobAction::Deactivate | JobAction::Restart
+        ) {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE unit_id = ?1 AND action = ?2 AND client_key = ?3
+             ORDER BY rowid DESC LIMIT 1"
+        );
+        let job = conn
+            .query_row(
+                &sql,
+                params![self.unit, self.action.as_str(), client],
+                read_job,
+            )
+            .optional()?;
+        let Some(job) = job else {
+            return Ok(None);
         };
-        let trigger = format!("client:{}", client.trim());
-        for delta in 1..=steps {
-            let Some(generation) = self.generation.checked_sub(delta) else {
-                break;
-            };
-            let key = idempotency_key(self.action, self.unit, generation, &trigger);
-            let Some(job) = by_key(conn, &key)? else {
-                continue;
-            };
-            if job.unit != self.unit || job.action != self.action {
-                continue;
-            }
-            if job.state.is_active() {
+        if job.state.is_active() {
+            return Ok(Some(job));
+        }
+        if job.state == JobState::Succeeded {
+            let view: crate::instance::InstanceView = serde_json::from_str(
+                job.result
+                    .as_deref()
+                    .context("stored instance result is missing")?,
+            )?;
+            if view.id == id && view.generation == self.generation {
                 return Ok(Some(job));
-            }
-            if job.state == JobState::Succeeded {
-                let view: crate::instance::InstanceView = serde_json::from_str(
-                    job.result
-                        .as_deref()
-                        .context("stored instance result is missing")?,
-                )?;
-                if view.id == id && view.generation == self.generation {
-                    return Ok(Some(job));
-                }
             }
         }
         Ok(None)
@@ -415,10 +433,10 @@ where
     {
         let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(existing) = spec.previous_instance_job(&tx)? {
+        if let Some(existing) = spec.previous_client_job(&tx)? {
             return replay(Some(existing), &key);
         }
-        if !insert(&tx, &job)? {
+        if !insert_with_client(&tx, &job, spec.client_column())? {
             return replay(by_key(&tx, &key)?, &key);
         }
         set_deadline(&tx, &job.id, deadline)?;
@@ -1296,6 +1314,64 @@ mod tests {
             .await
             .unwrap();
         assert!(next.generation > replayed.generation);
+    }
+
+    #[tokio::test]
+    async fn client_key_replay_finds_job_independently_of_generation_distance() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "FarReplay", "port": 26634})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let id = body["id"].as_str().unwrap();
+        let unit = instance_unit(id);
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(id).unwrap();
+            instance.generation = 5;
+            instance.status = crate::instance::InstanceStatus::Stopped;
+            instance.updated_at = Utc::now();
+        }
+        let view = crate::instance::get_instance(&state, id).await.unwrap();
+        let mut job = Job::new(
+            "far-replay-job",
+            &unit,
+            JobAction::Deactivate,
+            1,
+            idempotency_key(JobAction::Deactivate, &unit, 1, "client:far-key"),
+            None,
+        );
+        job.start().unwrap();
+        job.finish(
+            JobState::Succeeded,
+            Some(serde_json::to_string(&view).unwrap()),
+            None,
+        )
+        .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert_with_client(&conn, &job, Some("far-key")).unwrap();
+        }
+        let replayed = stop_instance(&state, id, "test", Some("far-key"))
+            .await
+            .unwrap();
+        assert_eq!(replayed.generation, 5);
+        assert_eq!(replayed.updated_at, view.updated_at);
+        let conn = state.db.try_conn().unwrap();
+        let jobs = list(
+            &conn,
+            &JobFilter {
+                unit: Some(unit.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(jobs.len(), 1);
     }
 
     #[tokio::test]
