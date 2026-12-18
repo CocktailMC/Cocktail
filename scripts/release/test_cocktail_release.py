@@ -3,12 +3,46 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import shutil
 import tempfile
 import unittest
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 import cocktail_release as rel
+
+
+@contextlib.contextmanager
+def temp_dir() -> Iterator[Path]:
+    """临时目录：不用 tempfile.mkdtemp，因为它在 Windows 上以 0o700 创建，
+    受 DSH 沙箱限制时目录内的写入会被拒绝；普通 mkdir 继承可写 ACL。"""
+    path = Path(tempfile.gettempdir()) / f"cocktail-release-{uuid.uuid4().hex}"
+    path.mkdir(parents=True)
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+
+FIXTURES = Path(__file__).with_name("fixtures")
+ATD_NOTES = """# Cocktail Manager 26Q4.08.AT-D.01
+
+## Changes
+- 进入 AT-D 开发者验收测试。
+
+## Known issues
+- 待验收反馈。
+
+## Upgrade notes
+- 无数据迁移。
+
+## Approval
+2026-12-17 维护者批准功能冻结并进入 AT-D。
+"""
 
 
 def rules() -> rel.Rules:
@@ -132,6 +166,21 @@ class DecisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             rel.decide_manual([], NOW, "B3", rules(), "GA", "minor", 1)
 
+    def test_manual_atd_major_bump(self) -> None:
+        decision = rel.decide_manual(
+            ["v26Q4.07.DT.01"], NOW, "B1842", rules(), "AT-D", "major", 1
+        )
+        assert decision.version is not None
+        self.assertEqual(decision.version.base(rules()), "26Q4.08.AT-D.01")
+        self.assertEqual(decision.version.tag(rules()), "v26Q4.08.AT-D.01")
+
+    def test_manual_atd_minor_bump_keeps_stage_and_major(self) -> None:
+        decision = rel.decide_manual(
+            ["v26Q4.08.AT-D.01"], NOW, "B3", rules(), "AT-D", "minor", 1
+        )
+        assert decision.version is not None
+        self.assertEqual(decision.version.base(rules()), "26Q4.08.AT-D.02")
+
     def test_asset_name(self) -> None:
         version = rel.parse_version("26Q4.01.DT.01")
         version = rel.Version(version.yy, version.quarter, version.major, version.stage, version.minor, "B12")
@@ -142,7 +191,7 @@ class DecisionTests(unittest.TestCase):
 
     def test_rename_dist(self) -> None:
         version = rel.Version(26, 4, 1, "DT", 1, "B12")
-        with tempfile.TemporaryDirectory() as tmp:
+        with temp_dir() as tmp:
             dist = Path(tmp)
             (dist / "cocktail_26Q4.01.DT.01_amd64.deb").write_text("deb", encoding="utf-8")
             (dist / "cocktail.rpm").write_text("rpm", encoding="utf-8")
@@ -157,6 +206,306 @@ class DecisionTests(unittest.TestCase):
                     "Cocktail.26Q4.01.DT.01+B12.Linux.x86_64.tar.gz",
                 ],
             )
+
+
+def make_version_root(root: Path) -> None:
+    """最小的版本源夹具：Cargo.toml、Cargo.lock、admin/package*.json。"""
+    (root / "Cargo.toml").write_text(
+        """[workspace]
+members = ["crates/cocktail-control", "crates/cocktail-unit"]
+
+[workspace.package]
+version = "26.4.11-DP"
+edition = "2024"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+""",
+        encoding="utf-8",
+    )
+    (root / "Cargo.lock").write_text(
+        """version = 4
+
+[[package]]
+name = "cocktail-control"
+version = "26.4.11-DP"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "cocktail-unit"
+version = "26.4.11-DP"
+
+[[package]]
+name = "serde"
+version = "1.0.228"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+""",
+        encoding="utf-8",
+    )
+    admin = root / "admin"
+    admin.mkdir()
+    (admin / "package.json").write_text(
+        """{
+  "name": "cocktail-admin",
+  "private": true,
+  "version": "26.4.11-DP",
+  "license": "Apache-2.0"
+}
+""",
+        encoding="utf-8",
+    )
+    (admin / "package-lock.json").write_text(
+        """{
+  "name": "cocktail-admin",
+  "version": "26.4.11-DP",
+  "lockfileVersion": 3,
+  "packages": {
+    "": {
+      "name": "cocktail-admin",
+      "version": "26.4.11-DP"
+    },
+    "node_modules/react": {
+      "version": "19.2.8"
+    }
+  }
+}
+""",
+        encoding="utf-8",
+    )
+
+
+class SetVersionTests(unittest.TestCase):
+    def test_to_semver_keeps_stage_and_minor(self) -> None:
+        version = rel.parse_version("26Q4.08.AT-D.01")
+        self.assertEqual(rel.to_semver(version), "26.4.8-AT-D-01")
+        self.assertEqual(rel.to_semver(version, "B1842"), "26.4.8-AT-D-01+B1842")
+        dp = rel.parse_version("26Q4.11.DP.01")
+        self.assertEqual(rel.to_semver(dp), "26.4.11-DP-01")
+
+    def test_set_version_updates_all_version_sources(self) -> None:
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            make_version_root(root)
+            rel.set_version(root, rel.parse_version("26Q4.08.AT-D.01"), "B1842")
+            semver = "26.4.8-AT-D-01+B1842"
+
+            cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn(f'version = "{semver}"', cargo)
+            self.assertIn('serde = { version = "1.0"', cargo)
+
+            lock = (root / "Cargo.lock").read_text(encoding="utf-8")
+            self.assertIn(
+                f'name = "cocktail-control"\nversion = "{semver}"', lock
+            )
+            self.assertIn(f'name = "cocktail-unit"\nversion = "{semver}"', lock)
+            self.assertIn('name = "serde"\nversion = "1.0.228"', lock)
+
+            admin = root / "admin"
+            package = json.loads((admin / "package.json").read_text(encoding="utf-8"))
+            self.assertEqual(package["version"], semver)
+            package_lock = json.loads(
+                (admin / "package-lock.json").read_text(encoding="utf-8")
+            )
+            self.assertEqual(package_lock["version"], semver)
+            self.assertEqual(package_lock["packages"][""]["version"], semver)
+            self.assertEqual(package_lock["packages"]["node_modules/react"]["version"], "19.2.8")
+
+    def test_set_version_cli_outputs_semver(self) -> None:
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            make_version_root(root)
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                code = rel.main(
+                    [
+                        "set-version",
+                        "--version",
+                        "26Q4.08.AT-D.01",
+                        "--build",
+                        "1842",
+                        "--root",
+                        str(root),
+                    ]
+                )
+            self.assertEqual(code, 0)
+            self.assertIn("set-version: 26.4.8-AT-D-01+B1842", stdout.getvalue())
+            cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            self.assertIn('version = "26.4.8-AT-D-01+B1842"', cargo)
+
+
+class ReleaseNotesTests(unittest.TestCase):
+    def run_atd_plan(
+        self, root: Path, *extra: str
+    ) -> tuple[int, str, str]:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        argv = [
+            "plan",
+            "--mode",
+            "manual",
+            "--stage",
+            "AT-D",
+            "--bump",
+            "major",
+            "--minor",
+            "01",
+            "--build-id",
+            "1842",
+            "--now",
+            "2026-12-17T00:00:00Z",
+            "--fixture",
+            str(FIXTURES / "at-d-manual.json"),
+            "--root",
+            str(root),
+            *extra,
+        ]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            code = rel.main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_validate_accepts_contract_and_chinese_aliases(self) -> None:
+        rel.validate_release_notes(ATD_NOTES, "notes.md")
+        aliases = (
+            "# Cocktail Manager 26Q4.08.AT-D.01\n\n"
+            "## 变更\n- a\n\n## 已知问题\n- b\n\n## 升级注意\n- c\n"
+        )
+        rel.validate_release_notes(aliases, "notes.md")
+
+    def test_validate_rejects_missing_headings(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Known issues"):
+            rel.validate_release_notes(
+                "# Cocktail Manager 26Q4.08.AT-D.01\n\n## Changes\n- a\n\n## Upgrade notes\n- c\n",
+                "notes.md",
+            )
+        with self.assertRaisesRegex(ValueError, "一级标题"):
+            rel.validate_release_notes("## Changes\n- a\n", "notes.md")
+        with self.assertRaisesRegex(ValueError, "一级标题"):
+            rel.validate_release_notes("", "notes.md")
+        with self.assertRaisesRegex(ValueError, "Changes"):
+            rel.validate_release_notes(
+                "# Cocktail Manager 26Q4.08.AT-D.01\n\n## Known issues\n- b\n\n## Upgrade notes\n- c\n",
+                "notes.md",
+            )
+
+    def test_atd_manual_plan_uses_checked_in_notes(self) -> None:
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            notes = root / "docs" / "releases" / "26Q4.08.AT-D.01.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text(ATD_NOTES, encoding="utf-8")
+            output = root / "dist" / "notes.md"
+            code, stdout, stderr = self.run_atd_plan(root, "--notes-file", str(output))
+            self.assertEqual(code, 0, stderr)
+            payload = json.loads(stdout)
+            self.assertEqual(payload["version"], "26Q4.08.AT-D.01")
+            self.assertEqual(payload["full"], "26Q4.08.AT-D.01+B1842")
+            self.assertEqual(payload["tag"], "v26Q4.08.AT-D.01")
+            self.assertEqual(payload["build"], "B1842")
+            self.assertEqual(payload["prerelease"], "true")
+            self.assertEqual(payload["title"], "Cocktail Manager 26Q4.08.AT-D.01")
+            self.assertEqual(payload["notes_source"], "docs/releases/26Q4.08.AT-D.01.md")
+            self.assertEqual(output.read_text(encoding="utf-8"), ATD_NOTES)
+
+    def test_non_dt_plan_without_notes_fails(self) -> None:
+        with temp_dir() as tmp:
+            code, stdout, stderr = self.run_atd_plan(Path(tmp))
+            self.assertEqual(code, 1)
+            self.assertEqual(stdout, "")
+            self.assertIn("docs/releases/26Q4.08.AT-D.01.md", stderr)
+            self.assertIn("AT-D", stderr)
+
+    def test_non_dt_plan_with_incomplete_notes_fails(self) -> None:
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            notes = root / "docs" / "releases" / "26Q4.08.AT-D.01.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text(
+                "# Cocktail Manager 26Q4.08.AT-D.01\n\n## Changes\n- a\n\n## Upgrade notes\n- c\n",
+                encoding="utf-8",
+            )
+            code, _, stderr = self.run_atd_plan(root)
+            self.assertEqual(code, 1)
+            self.assertIn("Known issues", stderr)
+            self.assertIn("docs/releases/26Q4.08.AT-D.01.md", stderr)
+
+    def test_auto_dt_without_notes_keeps_generated_notes(self) -> None:
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            fixture = root / "auto.json"
+            fixture.write_text(
+                json.dumps(
+                    {
+                        "since": None,
+                        "tags": [
+                            {
+                                "name": "v26Q4.07.DT.01",
+                                "committed_at": "2026-12-01T00:00:00Z",
+                            }
+                        ],
+                        "prs": [
+                            {
+                                "number": 101,
+                                "title": "fix control",
+                                "merged_at": "2026-12-02T00:00:00Z",
+                                "labels": [],
+                                "files": ["crates/cocktail-control/src/lib.rs"],
+                            },
+                            {
+                                "number": 102,
+                                "title": "fix admin",
+                                "merged_at": "2026-12-03T00:00:00Z",
+                                "labels": [],
+                                "files": ["admin/src/App.tsx"],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            output = root / "dist" / "notes.md"
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = rel.main(
+                    [
+                        "plan",
+                        "--mode",
+                        "auto",
+                        "--build-id",
+                        "1842",
+                        "--now",
+                        "2026-12-17T00:00:00Z",
+                        "--fixture",
+                        str(fixture),
+                        "--root",
+                        str(root),
+                        "--notes-file",
+                        str(output),
+                    ]
+                )
+            self.assertEqual(code, 0, stderr.getvalue())
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["release"], "true")
+            self.assertEqual(payload["version"], "26Q4.08.DT.01")
+            self.assertEqual(payload["tag"], "v26Q4.08.DT.01")
+            self.assertEqual(payload["notes_source"], "generated")
+            body = output.read_text(encoding="utf-8")
+            self.assertIn("版本 `26Q4.08.DT.01`", body)
+            self.assertIn("#101", body)
+            self.assertIn("#102", body)
+
+    def test_dt_uses_checked_in_notes_when_present(self) -> None:
+        decision = rel.Decision(True, "人工发布 DT", rel.Version(26, 4, 8, "DT", 1, "B1842"))
+        with temp_dir() as tmp:
+            root = Path(tmp)
+            notes = root / "docs" / "releases" / "26Q4.08.DT.01.md"
+            notes.parent.mkdir(parents=True)
+            notes.write_text(
+                ATD_NOTES.replace("26Q4.08.AT-D.01", "26Q4.08.DT.01"), encoding="utf-8"
+            )
+            body, source = rel.resolve_release_notes(decision, rules(), "abc123", root)
+            self.assertEqual(source, "docs/releases/26Q4.08.DT.01.md")
+            self.assertTrue(body.startswith("# Cocktail Manager 26Q4.08.DT.01"))
 
 
 if __name__ == "__main__":

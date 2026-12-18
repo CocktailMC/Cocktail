@@ -9,7 +9,7 @@ use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
-use crate::api::handlers::{ErrorBody, bad_request, map_result, not_found};
+use crate::api::handlers::{ErrorBody, bad_request, current_admin, map_result, not_found};
 use crate::instance::{
     self, BulkActionRequest, CommandRequest, CreateInstanceRequest, EulaRequest, InstanceEvent,
     InstanceStatus, PropertiesUpdate, UpdateInstanceRequest,
@@ -185,9 +185,27 @@ pub async fn rescan_version(
 
 pub async fn bulk_action(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Json(req): Json<BulkActionRequest>,
-) -> impl IntoResponse {
-    Json(instance::bulk_action(&state, req).await)
+) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    // 批量操作的动作在请求体里，中间件只能按路径判断权限（当前为 stop）。
+    // 删除实例还需要 settings（与 DELETE /instances/{id} 一致）；否则 support /
+    // developer 可以借批量接口绕过单实例删除权限。这里按动作再做一次权限校验。
+    if req.action == "delete" {
+        let admin = current_admin(&state, &headers).await?;
+        if !crate::auth::can(&admin.role, "settings") {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: format!(
+                        "权限不足：批量删除需要 settings 权限（当前角色 {}）",
+                        admin.role
+                    ),
+                }),
+            ));
+        }
+    }
+    Ok(Json(instance::bulk_action(&state, req).await))
 }
 
 pub async fn docker_status() -> impl IntoResponse {
@@ -508,7 +526,7 @@ mod tests {
             Some(serde_json::json!({ "name": name, "port": 25599 })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED, "create {name}");
+        assert_eq!(status, StatusCode::CREATED, "create {name}: {v}");
         v["id"].as_str().expect("id").to_string()
     }
 

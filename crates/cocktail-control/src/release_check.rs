@@ -15,6 +15,8 @@ pub struct CocktailVersion {
     pub major: u32,
     pub stage: String,
     pub stage_rank: usize,
+    /// 小版本号；旧格式（`26Q4.11.DP`、`26.4.11-DP`）没有小版本时为 None。
+    pub minor: Option<u32>,
     pub build: u32,
 }
 
@@ -26,48 +28,74 @@ impl CocktailVersion {
             .unwrap_or(0)
     }
 
+    /// 解析产品版本、Git tag 或 Cargo/npm semver：
+    /// - 产品/tag：`26Q4.08.AT-D.01`、`v26Q4.08.AT-D.01+B1842`
+    /// - semver：`26.4.8-AT-D-01`、`26.4.8-AT-D-01+B1842`
+    /// - 旧格式：`26Q4.11.DP`（无小版本）、`26.4.11-DP`
     pub fn parse(raw: &str) -> Option<Self> {
         let text = raw.trim();
         let text = text.strip_prefix('v').unwrap_or(text);
-        let (with_build, build) = match text.split_once('+') {
+        let (body, build) = match text.split_once('+') {
             Some((b, n)) => {
                 let clean = n.trim_start_matches('B').trim_start_matches('b');
                 (b, clean.parse::<u32>().unwrap_or(0))
             }
             None => (text, 0),
         };
-        let (body, suffix) = match with_build.split_once('-') {
-            Some((h, s)) => (h, Some(s)),
-            None => (with_build, None),
-        };
-        let parts: Vec<&str> = body.split('.').collect();
-        if parts.len() < 2 {
-            return None;
-        }
-        let head = parts[0];
-        let compact = head.find(['Q', 'q']).is_some();
-        let (year, quarter, major_idx) = if compact {
-            let qpos = head.find(['Q', 'q'])?;
-            let year = head[..qpos].parse::<u32>().ok()?;
-            let quarter = head[qpos + 1..].parse::<u32>().ok()?;
-            (year, quarter, 1)
+        let (year, quarter, major, stage, minor) = if body.contains(['Q', 'q']) {
+            Self::parse_compact(body)?
         } else {
-            let year = head.parse::<u32>().ok()?;
-            let quarter = parts.get(1)?.parse::<u32>().ok()?;
-            (year, quarter, 2)
+            Self::parse_semver(body)?
         };
-        let major = parts.get(major_idx)?.parse::<u32>().ok()?;
-        let stage_idx = major_idx + 1;
-        let stage_raw = parts.get(stage_idx).copied().or(suffix).unwrap_or("DT");
-        let stage = stage_raw.to_ascii_uppercase();
+        let stage = stage.to_ascii_uppercase();
         Some(Self {
             year,
             quarter,
             major,
             stage_rank: Self::stage_rank(&stage),
             stage,
+            minor,
             build,
         })
+    }
+
+    /// 产品版本形态：`26Q4.08.AT-D.01`；旧格式 `26Q4.11.DP` 没有小版本。
+    fn parse_compact(body: &str) -> Option<(u32, u32, u32, String, Option<u32>)> {
+        let parts: Vec<&str> = body.split('.').collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let head = parts[0];
+        let qpos = head.find(['Q', 'q'])?;
+        let year = head[..qpos].parse::<u32>().ok()?;
+        let quarter = head[qpos + 1..].parse::<u32>().ok()?;
+        let major = parts.get(1)?.parse::<u32>().ok()?;
+        let stage = parts.get(2).copied().unwrap_or("DT").to_string();
+        let minor = match parts.get(3) {
+            Some(raw_minor) => Some(raw_minor.parse::<u32>().ok()?),
+            None => None,
+        };
+        Some((year, quarter, major, stage, minor))
+    }
+
+    /// semver 形态：`26.4.8-AT-D-01`；旧格式 `26.4.11-DP` 没有小版本。
+    fn parse_semver(body: &str) -> Option<(u32, u32, u32, String, Option<u32>)> {
+        let (core, pre) = match body.split_once('-') {
+            Some((core, pre)) => (core, Some(pre)),
+            None => (body, None),
+        };
+        let parts: Vec<&str> = core.split('.').collect();
+        if parts.len() < 3 {
+            return None;
+        }
+        let year = parts[0].parse::<u32>().ok()?;
+        let quarter = parts[1].parse::<u32>().ok()?;
+        let major = parts[2].parse::<u32>().ok()?;
+        let (stage, minor) = match pre {
+            Some(pre) if !pre.is_empty() => split_stage_minor(pre),
+            _ => ("DT".to_string(), None),
+        };
+        Some((year, quarter, major, stage, minor))
     }
 
     pub fn is_newer_than(&self, other: &Self) -> bool {
@@ -76,12 +104,14 @@ impl CocktailVersion {
             self.quarter,
             self.major,
             self.stage_rank,
+            self.minor.unwrap_or(0),
             self.build,
         ) > (
             other.year,
             other.quarter,
             other.major,
             other.stage_rank,
+            other.minor.unwrap_or(0),
             other.build,
         )
     }
@@ -90,17 +120,37 @@ impl CocktailVersion {
         self.stage == "GA" || self.stage == "HF" || self.stage == "LTS"
     }
 
-    pub fn display(&self) -> String {
-        let base = format!(
-            "{}Q{}.{}.{}",
+    /// 产品版本号（不含 build metadata）：`26Q4.08.AT-D.01`。
+    pub fn display_base(&self) -> String {
+        let mut base = format!(
+            "{}Q{}.{:02}.{}",
             self.year, self.quarter, self.major, self.stage
         );
+        if let Some(minor) = self.minor {
+            base.push_str(&format!(".{minor:02}"));
+        }
+        base
+    }
+
+    /// 产品版本号加构建号：`26Q4.08.AT-D.01+B1842`。
+    pub fn display(&self) -> String {
+        let base = self.display_base();
         if self.build > 0 {
             format!("{base}+B{}", self.build)
         } else {
             base
         }
     }
+}
+
+/// 从 prerelease 标识符拆出阶段和小版本：`AT-D-01` → (`AT-D`, 1)，`AT-D` → (`AT-D`, None)。
+fn split_stage_minor(pre: &str) -> (String, Option<u32>) {
+    if let Some((stage, minor)) = pre.rsplit_once('-') {
+        if !minor.is_empty() && minor.chars().all(|c| c.is_ascii_digit()) {
+            return (stage.to_string(), minor.parse::<u32>().ok());
+        }
+    }
+    (pre.to_string(), None)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -428,6 +478,112 @@ mod tests {
     fn display_roundtrip() {
         let v = CocktailVersion::parse("26Q4.11.DP+B42").unwrap();
         assert_eq!(v.display(), "26Q4.11.DP+B42");
+    }
+
+    #[test]
+    fn parses_atd_with_minor_and_zero_padding() {
+        let compact = CocktailVersion::parse("v26Q4.08.AT-D.01+B1842").unwrap();
+        assert_eq!(
+            (compact.year, compact.quarter, compact.major, compact.build),
+            (26, 4, 8, 1842)
+        );
+        assert_eq!(compact.stage, "AT-D");
+        assert_eq!(compact.stage_rank, 2);
+        assert_eq!(compact.minor, Some(1));
+        assert_eq!(compact.display_base(), "26Q4.08.AT-D.01");
+        assert_eq!(compact.display(), "26Q4.08.AT-D.01+B1842");
+
+        let semver = CocktailVersion::parse("26.4.8-AT-D-01").unwrap();
+        assert_eq!((semver.year, semver.quarter, semver.major), (26, 4, 8));
+        assert_eq!(semver.stage, "AT-D");
+        assert_eq!(semver.minor, Some(1));
+        assert_eq!(semver.build, 0);
+        assert_eq!(semver.display(), "26Q4.08.AT-D.01");
+        assert_eq!(semver.display_base(), "26Q4.08.AT-D.01");
+
+        let semver_build = CocktailVersion::parse("26.4.8-AT-D-01+B7").unwrap();
+        assert_eq!(semver_build.build, 7);
+        assert_eq!(semver_build.display(), "26Q4.08.AT-D.01+B7");
+    }
+
+    #[test]
+    fn parses_developer_channels_and_legacy_shapes() {
+        let btd = CocktailVersion::parse("26Q4.09.BT-D.02").unwrap();
+        assert_eq!((btd.stage.as_str(), btd.minor), ("BT-D", Some(2)));
+        assert_eq!(btd.display(), "26Q4.09.BT-D.02");
+        let rcd = CocktailVersion::parse("26.4.9-RC-D-02").unwrap();
+        assert_eq!((rcd.stage.as_str(), rcd.minor), ("RC-D", Some(2)));
+        assert_eq!(rcd.display(), "26Q4.09.RC-D.02");
+
+        let legacy_compact = CocktailVersion::parse("26Q4.11.DP").unwrap();
+        assert_eq!(
+            (legacy_compact.stage.as_str(), legacy_compact.minor),
+            ("DP", None)
+        );
+        assert_eq!(legacy_compact.display(), "26Q4.11.DP");
+        let legacy_semver = CocktailVersion::parse("26.4.11-DP").unwrap();
+        assert_eq!(
+            (legacy_semver.stage.as_str(), legacy_semver.minor),
+            ("DP", None)
+        );
+        assert_eq!(legacy_semver.display(), "26Q4.11.DP");
+        let legacy_atd = CocktailVersion::parse("26Q4.20.AT-D").unwrap();
+        assert_eq!(
+            (legacy_atd.stage.as_str(), legacy_atd.minor),
+            ("AT-D", None)
+        );
+        assert_eq!(legacy_atd.display(), "26Q4.20.AT-D");
+    }
+
+    #[test]
+    fn minor_and_stage_ordering() {
+        let dp = CocktailVersion::parse("26Q4.08.DP.01").unwrap();
+        let atd1 = CocktailVersion::parse("26Q4.08.AT-D.01").unwrap();
+        let atd2 = CocktailVersion::parse("26.4.8-AT-D-02").unwrap();
+        let at = CocktailVersion::parse("26Q4.08.AT.01").unwrap();
+        let nine = CocktailVersion::parse("26Q4.09.AT-D.01").unwrap();
+        let ga = CocktailVersion::parse("26Q4.08.GA.01").unwrap();
+
+        assert!(atd1.is_newer_than(&dp));
+        assert!(atd2.is_newer_than(&atd1));
+        assert!(!atd1.is_newer_than(&atd2));
+        assert!(at.is_newer_than(&atd2));
+        assert!(nine.is_newer_than(&atd2));
+        assert!(ga.is_newer_than(&atd2));
+        assert!(ga.is_stable());
+        assert!(!atd2.is_stable());
+    }
+
+    #[test]
+    fn newest_orders_atd_minor_ids() {
+        let json = r#"[
+          {"tag_name":"v26Q4.08.AT-D.01","name":"","body":"","published_at":"","prerelease":true,"html_url":"","assets":[]},
+          {"tag_name":"v26Q4.08.AT-D.02","name":"","body":"","published_at":"","prerelease":true,"html_url":"","assets":[]},
+          {"tag_name":"v26Q4.07.DT.01","name":"","body":"","published_at":"","prerelease":true,"html_url":"","assets":[]}
+        ]"#;
+        let list = parse_releases(json).unwrap();
+        let latest = newest(&list, true).unwrap().1;
+        assert_eq!(latest.display(), "26Q4.08.AT-D.02");
+        let stable = newest(&list, false);
+        assert!(stable.is_none());
+    }
+
+    #[test]
+    fn evaluate_maps_semver_and_atd_release_tags() {
+        let json = r#"[
+          {"tag_name":"v26Q4.08.AT-D.02","name":"","body":"","published_at":"","prerelease":true,"html_url":"https://x/atd2","assets":[]},
+          {"tag_name":"v26Q4.08.AT-D.01","name":"","body":"","published_at":"","prerelease":true,"html_url":"https://x/atd1","assets":[]}
+        ]"#;
+        let list = parse_releases(json).unwrap();
+        let newer = evaluate("26.4.8-AT-D-01", &list, true, "github");
+        assert_eq!(newer.current, "26Q4.08.AT-D.01");
+        assert_eq!(newer.latest.as_deref(), Some("26Q4.08.AT-D.02"));
+        assert!(newer.update_available);
+        assert!(!newer.latest_is_stable);
+
+        let same = evaluate("26.4.8-AT-D-01", &list[1..], true, "github");
+        assert!(!same.update_available);
+        assert_eq!(same.latest.as_deref(), Some("26Q4.08.AT-D.01"));
     }
 
     #[test]

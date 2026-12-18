@@ -8,8 +8,21 @@ import './about.css'
 declare const __APP_VERSION__: string
 declare const __BUILD_TAG__: string
 
-const ADMIN_VERSION =
+/** Cargo/npm semver（如 26.4.8-AT-D-01）→ 产品版本 26Q4.08.AT-D.01；无法识别时原样展示。 */
+function productVersion(raw: string): string {
+  const base = raw.split('+')[0]
+  const match = /^(\d{2})\.(\d+)\.(\d+)-(.+)$/.exec(base)
+  if (!match) return raw
+  const [, year, quarter, major, pre] = match
+  const stage = /^(AT-D|BT-D|RC-D|LTS|DT|DP|AT|BT|RC|GA|HF)(?:-(\d+))?$/.exec(pre)
+  if (!stage) return raw
+  const minor = stage[2] ? `.${stage[2].padStart(2, '0')}` : ''
+  return `${year}Q${quarter}.${major.padStart(2, '0')}.${stage[1]}${minor}`
+}
+
+const ADMIN_VERSION_RAW =
   typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev'
+const ADMIN_VERSION = productVersion(ADMIN_VERSION_RAW)
 const BUILD_TAG = typeof __BUILD_TAG__ === 'string' ? __BUILD_TAG__ : ''
 
 const REPO = 'https://github.com/CocktailMC/Cocktail'

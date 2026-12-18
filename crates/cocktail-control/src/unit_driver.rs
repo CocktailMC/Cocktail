@@ -376,6 +376,8 @@ struct RestartTracker {
     next_at: Option<Instant>,
     exhausted: bool,
     reported: bool,
+    /// 本轮"启动成功后持续健康"的起点；用于判断是否已稳定到可以清零 attempts。
+    active_since: Option<Instant>,
 }
 
 static RESTARTS: Mutex<Option<HashMap<String, RestartTracker>>> = Mutex::new(None);
@@ -447,6 +449,8 @@ fn restart_decision(id: &str, policy: &str, max_attempts: u32) -> RestartDecisio
         }
         tracker.attempts += 1;
         tracker.next_at = Some(now + restart_backoff(tracker.attempts));
+        // 该进程/容器已经不是健康运行状态，稳定计时重新开始。
+        tracker.active_since = None;
         RestartDecision::Go {
             attempt: tracker.attempts,
             max,
@@ -458,6 +462,30 @@ fn clear_restart(id: &str) {
     with_trackers(|trackers| {
         trackers.remove(id);
     });
+}
+
+/// 连续稳定存活多久后才清零重启计数。
+const RESTART_STABLE_WINDOW: Duration = Duration::from_secs(60);
+
+/// 观测到 Unit 处于 active/healthy 时调用。
+///
+/// 只有连续稳定存活超过 `RESTART_STABLE_WINDOW` 才清除重启计数；
+/// 仅仅"这次启动成功"不能清零——否则"启动几秒就崩"的崩溃循环会在每次成功
+/// 启动后重置 attempts，指数退避与封顶 5 次永远不会生效。
+fn note_active_at(id: &str, now: Instant) {
+    with_trackers(|trackers| {
+        let Some(tracker) = trackers.get_mut(id) else {
+            return;
+        };
+        let since = *tracker.active_since.get_or_insert(now);
+        if now.saturating_duration_since(since) >= RESTART_STABLE_WINDOW {
+            trackers.remove(id);
+        }
+    });
+}
+
+fn note_active(id: &str) {
+    note_active_at(id, Instant::now());
 }
 
 async fn adopt_existing(
@@ -529,6 +557,11 @@ pub async fn apply_desired(
             "unit {id} changed before dispatch"
         );
     }
+    // 显式 activate（API/Job/人工操作）重新获得完整的重启尝试预算；
+    // reconcile 内部的重启直接调 activate_process，不会经过这里，因而保留计数。
+    if desired == DesiredState::Active {
+        clear_restart(id);
+    }
     {
         let conn = state.db.try_conn()?;
         units::set_desired(&conn, &mut unit, desired)?;
@@ -570,7 +603,7 @@ async fn activate_process(
                 Some(handle.child_id),
                 None,
             )?;
-            clear_restart(id);
+            note_active(id);
             return Ok(());
         }
         state.unit_runtime.write().await.remove(id);
@@ -586,7 +619,7 @@ async fn activate_process(
             Some(handle.child_id),
             None,
         )?;
-        clear_restart(id);
+        note_active(id);
         return Ok(());
     }
 
@@ -652,7 +685,7 @@ async fn activate_process(
                 Some(pid),
                 None,
             )?;
-            clear_restart(id);
+            note_active(id);
             Ok(())
         }
         Err(e) => {
@@ -754,7 +787,7 @@ async fn activate_container(
                 Some(status.pid),
                 None,
             )?;
-            clear_restart(id);
+            note_active(id);
             Ok(())
         }
         Ok(_) => {
@@ -1042,7 +1075,7 @@ async fn reconcile_process(
                     Some(handle.child_id),
                     None,
                 );
-                clear_restart(&unit.id);
+                note_active(&unit.id);
             } else {
                 let _ = apply_desired(
                     state,
@@ -1069,7 +1102,7 @@ async fn reconcile_process(
                     Some(handle.child_id),
                     None,
                 );
-                clear_restart(&unit.id);
+                note_active(&unit.id);
             }
             Ok(None) => {
                 let decision = restart_decision(&unit.id, &restart.policy, restart.max_attempts);
@@ -1175,7 +1208,7 @@ async fn reconcile_container(
                 Some(status.pid),
                 None,
             );
-            clear_restart(&unit.id);
+            note_active(&unit.id);
         } else {
             let _ = apply_desired(
                 state,
@@ -1212,6 +1245,19 @@ async fn reconcile_container(
         }
         clear_restart(&unit.id);
     }
+}
+
+/// 观测刷新时的失败原因：如果 Unit 已经因为端口预检/readiness/launch 等明确失败
+/// 并记录了根因，就不要用"进程不存在/观测不可用"这类通用信息覆盖 last_error。
+fn preserved_failure_detail(unit: &units::UnitView, fallback: &str) -> String {
+    if let Some(state) = unit.state.as_ref() {
+        if state.active_state == "failed" {
+            if let Some(existing) = state.last_error.as_deref().filter(|e| !e.is_empty()) {
+                return existing.to_string();
+            }
+        }
+    }
+    fallback.to_string()
 }
 
 /// API 层用来刷新一次观测状态（GET detail 前调用）。
@@ -1264,6 +1310,9 @@ pub async fn refresh(state: &SharedState, id: &str) {
                 Ok(None) => {
                     // B-04：观测不到进程时按 desired 写明确状态，而不是保留 active/healthy。
                     if unit.desired == "active" {
+                        // 保留既有失败根因（例如端口被占用、readiness 超时）。
+                        let detail =
+                            preserved_failure_detail(&unit, "process is no longer running");
                         observe(
                             state,
                             &unit,
@@ -1271,7 +1320,7 @@ pub async fn refresh(state: &SharedState, id: &str) {
                             "exited",
                             Some(false),
                             None,
-                            Some("process is no longer running"),
+                            Some(&detail),
                         );
                     } else if unit
                         .state
@@ -1282,6 +1331,10 @@ pub async fn refresh(state: &SharedState, id: &str) {
                     }
                 }
                 Err(e) => {
+                    let detail = preserved_failure_detail(
+                        &unit,
+                        &format!("process observation failed: {e}"),
+                    );
                     observe(
                         state,
                         &unit,
@@ -1289,7 +1342,7 @@ pub async fn refresh(state: &SharedState, id: &str) {
                         "observe",
                         Some(false),
                         None,
-                        Some(&format!("process observation failed: {e}")),
+                        Some(&detail),
                     );
                 }
             }
@@ -1307,6 +1360,7 @@ pub async fn refresh(state: &SharedState, id: &str) {
                         None,
                     );
                 } else if unit.desired == "active" {
+                    let detail = preserved_failure_detail(&unit, "container is no longer running");
                     observe(
                         state,
                         &unit,
@@ -1314,7 +1368,7 @@ pub async fn refresh(state: &SharedState, id: &str) {
                         "exited",
                         Some(false),
                         None,
-                        Some("container is no longer running"),
+                        Some(&detail),
                     );
                 } else if status.exists {
                     observe(
@@ -1334,15 +1388,19 @@ pub async fn refresh(state: &SharedState, id: &str) {
                     observe(state, &unit, "inactive", "dead", None, None, None);
                 }
             }
-            Err(e) => observe(
-                state,
-                &unit,
-                "unknown",
-                "observe",
-                Some(false),
-                None,
-                Some(&format!("container status unavailable: {e}")),
-            ),
+            Err(e) => {
+                let detail =
+                    preserved_failure_detail(&unit, &format!("container status unavailable: {e}"));
+                observe(
+                    state,
+                    &unit,
+                    "unknown",
+                    "observe",
+                    Some(false),
+                    None,
+                    Some(&detail),
+                );
+            }
         },
     }
 }
@@ -1725,6 +1783,65 @@ mod tests {
             RestartDecision::Stop { notify, .. } => assert!(!notify),
             _ => panic!("expected Stop"),
         }
+        clear_restart(id);
+    }
+
+    /// 回归：崩溃循环（每次"启动成功"后很快又崩）不得因"启动成功"清零 attempts。
+    /// 只有连续稳定存活满 `RESTART_STABLE_WINDOW` 才重置预算。
+    #[test]
+    fn crash_loop_exhausts_attempts_and_stable_window_resets_them() {
+        let loop_id = "unit:crash-loop";
+        clear_restart(loop_id);
+        for attempt in 1..=3 {
+            with_trackers(|trackers| {
+                if let Some(tracker) = trackers.get_mut(loop_id) {
+                    tracker.next_at = None;
+                }
+            });
+            match restart_decision(loop_id, "on-failure", 3) {
+                RestartDecision::Go { attempt: got, .. } => assert_eq!(got, attempt),
+                _ => panic!("expected Go on attempt {attempt}"),
+            }
+            // 刚启动成功就再次崩溃：note_active 不应清空计数。
+            note_active(loop_id);
+        }
+        match restart_decision(loop_id, "on-failure", 3) {
+            RestartDecision::Stop {
+                attempts, notify, ..
+            } => {
+                assert_eq!(attempts, 3);
+                assert!(notify);
+            }
+            _ => panic!("crash loop must stop after max attempts"),
+        }
+        clear_restart(loop_id);
+
+        // 稳定窗口：未满 60s 不清零；满 60s 后清零并重新获得完整预算。
+        let id = "unit:restart-stable";
+        clear_restart(id);
+        let base = Instant::now();
+        assert!(matches!(
+            restart_decision(id, "on-failure", 3),
+            RestartDecision::Go { attempt: 1, .. }
+        ));
+        note_active_at(id, base);
+        note_active_at(id, base + Duration::from_secs(59));
+        with_trackers(|trackers| {
+            if let Some(tracker) = trackers.get_mut(id) {
+                tracker.next_at = None;
+            }
+        });
+        match restart_decision(id, "on-failure", 3) {
+            RestartDecision::Go { attempt: 2, .. } => {}
+            _ => panic!("attempts must survive an unstable activation"),
+        }
+        // 第二轮启动后稳定存活满 60s → 计数清零。
+        note_active_at(id, base + Duration::from_secs(100));
+        note_active_at(id, base + Duration::from_secs(160));
+        assert!(
+            with_trackers(|trackers| !trackers.contains_key(id)),
+            "stable active window must reset restart attempts"
+        );
         clear_restart(id);
     }
 }

@@ -282,7 +282,15 @@ impl AppState {
             instances,
             schedules,
         })?;
-        fs::write(&path, raw)?;
+        // state.json 仍是计划任务的唯一持久化来源。先写同目录临时文件再原子替换，
+        // 避免写入过程中断电 / 崩溃留下截断 JSON 导致全部计划任务丢失。
+        let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4().simple()));
+        fs::write(&tmp, raw)?;
+        restrict_state_file(&tmp);
+        if let Err(error) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(error.into());
+        }
         restrict_state_file(&path);
         Ok(())
     }

@@ -565,8 +565,25 @@ pub async fn run_plane() -> anyhow::Result<()> {
     crate::plugin_bridge::spawn_event_forwarder(&state);
     crate::plugin_bridge::maybe_autostart(&state);
 
-    let mut app = Router::new()
-        .merge(api)
+    let mut app = Router::new().merge(api);
+
+    if let Some(web_root) = resolve_web_root() {
+        tracing::info!(path = %web_root.display(), "serving admin UI");
+        let index = web_root.join("index.html");
+        let static_files = ServeDir::new(&web_root)
+            .append_index_html_on_directories(true)
+            .not_found_service(ServeFile::new(index));
+        app = app.fallback_service(static_files);
+    } else {
+        tracing::warn!(
+            "admin UI not found — set COCKTAIL_WEB_ROOT or place files in ./web or ./admin/dist"
+        );
+    }
+
+    // 安全响应头与 CORS 必须在挂载静态站点 fallback 之后再套上：axum 的 layer
+    // 只包裹套用当时已有的路由，先 layer 再 fallback_service 会让 `/`、静态资源
+    // 等 fallback 响应完全缺少 CSP / X-Frame-Options / nosniff。
+    let app = app
         .layer(
             CorsLayer::new()
                 .allow_origin(cors_origins())
@@ -586,19 +603,6 @@ pub async fn run_plane() -> anyhow::Result<()> {
         )
         .layer(axum::middleware::from_fn(apply_security_headers))
         .layer(TraceLayer::new_for_http());
-
-    if let Some(web_root) = resolve_web_root() {
-        tracing::info!(path = %web_root.display(), "serving admin UI");
-        let index = web_root.join("index.html");
-        let static_files = ServeDir::new(&web_root)
-            .append_index_html_on_directories(true)
-            .not_found_service(ServeFile::new(index));
-        app = app.fallback_service(static_files);
-    } else {
-        tracing::warn!(
-            "admin UI not found — set COCKTAIL_WEB_ROOT or place files in ./web or ./admin/dist"
-        );
-    }
 
     let addr: SocketAddr = std::env::var("COCKTAIL_BIND")
         .ok()
@@ -1243,6 +1247,108 @@ mod security_tests {
         bearer: Option<&str>,
     ) -> (StatusCode, serde_json::Value) {
         call_json(state, method, uri, bearer, None).await
+    }
+
+    async fn call_session(
+        state: &SharedState,
+        method: &str,
+        uri: &str,
+        token: &str,
+        csrf: &str,
+        body: Option<serde_json::Value>,
+    ) -> (StatusCode, serde_json::Value) {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Cocktail-CSRF", csrf);
+        let req = match body {
+            Some(v) => builder
+                .header("content-type", "application/json")
+                .body(Body::from(serde_json::to_vec(&v).unwrap()))
+                .unwrap(),
+            None => builder.body(Body::empty()).unwrap(),
+        };
+        let res = api_router(state.clone()).oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json)
+    }
+
+    async fn login_session(
+        state: &SharedState,
+        username: &str,
+        password: &str,
+    ) -> (String, String) {
+        let (status, v) = crate::api::handlers::testutil::request(
+            state,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({ "username": username, "password": password })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "login for {username} failed: {v}");
+        (
+            v["token"].as_str().expect("token").to_string(),
+            v["csrf_token"].as_str().expect("csrf").to_string(),
+        )
+    }
+
+    /// 批量操作的动作在请求体里：support / developer 只有 stop，没有 settings，
+    /// 不能借 /fleet/bulk 的 delete 分支绕过单实例删除权限。
+    #[tokio::test]
+    async fn bulk_delete_requires_settings_even_with_stop_permission() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with_plugin_token(&tmp).await;
+        let owner = login_session(&state, "rootadmin", "S3cretPass!123").await;
+        for (username, role) in [("support1", "support"), ("admin1", "admin")] {
+            let (status, body) = crate::api::handlers::testutil::request(
+                &state,
+                "POST",
+                "/api/v1/users",
+                Some(&owner.0),
+                Some(serde_json::json!({
+                    "username": username,
+                    "password": "S3cretPass!123",
+                    "role": role,
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CREATED, "create {role} failed: {body}");
+        }
+
+        let (support_token, support_csrf) =
+            login_session(&state, "support1", "S3cretPass!123").await;
+        let (status, body) = call_session(
+            &state,
+            "POST",
+            "/api/v1/fleet/bulk",
+            &support_token,
+            &support_csrf,
+            Some(serde_json::json!({ "action": "delete", "ids": ["nope"] })),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "support must not bulk-delete: {body}"
+        );
+
+        // admin 拥有 settings，可以通过权限检查；不存在的 id 由业务层返回 failed。
+        let (admin_token, admin_csrf) = login_session(&state, "admin1", "S3cretPass!123").await;
+        let (status, body) = call_session(
+            &state,
+            "POST",
+            "/api/v1/fleet/bulk",
+            &admin_token,
+            &admin_csrf,
+            Some(serde_json::json!({ "action": "delete", "ids": ["nope"] })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "admin bulk delete: {body}");
+        assert_eq!(body["failed"][0]["id"], "nope");
     }
 
     /// 插件 Token 不得访问管理面，但保留实例只读/节点只读等 SDK 能力。

@@ -456,6 +456,14 @@ pub async fn totp_setup(
             }),
         )
     })?;
+    // 已启用 2FA 时不允许用现存会话静默换绑新的认证器密钥：否则会话被劫持后
+    // 可以覆盖 pending secret 并用自己的 TOTP 重新开启 2FA。必须先用
+    // 密码 + 当前 TOTP 关闭 2FA（/auth/2fa/disable），再重新绑定。
+    if crate::db::admin_2fa_enabled(&conn, admin.id).map_err(|e| bad_request(e.to_string()))? {
+        return Err(bad_request(
+            "2FA 已启用；请先验证当前密码与动态码关闭后再重新绑定",
+        ));
+    }
     let secret = crate::totp::generate_secret().map_err(|e| bad_request(e.to_string()))?;
     let url = crate::totp::otpauth_url(&secret, &admin.username, "Cocktail Manager");
     crate::db::set_admin_totp_pending(&conn, admin.id, &secret)
@@ -869,6 +877,38 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "2fa verify failed: {v}");
+
+        // 已启用后不得用现存会话静默换绑认证器；旧密钥必须继续有效。
+        let (s, _, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/2fa/setup",
+            &bearer(&token),
+            None,
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::BAD_REQUEST,
+            "re-enrolling an enabled 2FA secret must be rejected: {v}"
+        );
+        let (s, _, v) = request_with_headers(
+            &state,
+            "POST",
+            "/api/v1/auth/login",
+            &[],
+            Some(serde_json::json!({
+                "username": "rootadmin",
+                "password": "S3cretPass!123",
+                "totp_code": code,
+            })),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "existing TOTP secret must remain valid: {v}"
+        );
 
         // 正确 TOTP + 错误密码：拒绝
         let (s, _, _) = request_with_headers(

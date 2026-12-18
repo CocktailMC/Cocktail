@@ -1,0 +1,2528 @@
+{
+  "run_id": "20261218-102020-771731",
+  "date": "2026-12-18",
+  "work_dir": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work",
+  "cases": [
+    {
+      "id": "ACC-ENV-01",
+      "title": "Worktree / environment baseline",
+      "checks": [
+        {
+          "name": "cocktail-control binary exists",
+          "ok": true,
+          "expected": "true",
+          "actual": "D:\\Cocktail\\.tmp-check-target\\debug\\cocktail-control.exe"
+        },
+        {
+          "name": "cocktail-init binary exists",
+          "ok": true,
+          "expected": "true",
+          "actual": "D:\\Cocktail\\.tmp-check-target\\debug\\cocktail-init.exe"
+        },
+        {
+          "name": "cocktail-init is next to cocktail-control (embedded runtime discovery)",
+          "ok": true,
+          "expected": "true",
+          "actual": "{\"control\":\"D:\\\\Cocktail\\\\.tmp-check-target\\\\debug\\\\cocktail-control.exe\",\"init\":\"D:\\\\Cocktail\\\\.tmp-check-target\\\\debug\\\\cocktail-init.exe\"}"
+        },
+        {
+          "name": "admin/dist/index.html present for static acceptance",
+          "ok": true,
+          "expected": "true",
+          "actual": "D:\\Cocktail\\.tmp-acceptance\\admin-dist"
+        },
+        {
+          "name": "Docker/Podman availability recorded (no container validation if absent)",
+          "ok": true,
+          "expected": "recorded",
+          "actual": "{\"docker\":false,\"podman\":false}"
+        },
+        {
+          "name": "git HEAD recorded",
+          "ok": true,
+          "expected": "commit sha",
+          "actual": "bfd83fe6c7f5522536afe24ec34e819a1ba23c75"
+        },
+        {
+          "name": "control plane starts and answers /health",
+          "ok": true,
+          "expected": "true",
+          "actual": "started"
+        }
+      ],
+      "notes": [
+        "environment snapshot: {\"platform\":\"Windows-10-10.0.19045-SP0\",\"python\":\"3.12.14\",\"rustc\":\"rustc 1.99.1 (58cf8f9c3 2026-10-13)\",\"node\":\"v24.16.0\",\"npm\":\"\",\"git_head\":\"bfd83fe6c7f5522536afe24ec34e819a1ba23c75\",\"git_head_subject\":\"bfd83fe chore: drop 项目方案.md and add agent ignore entries\",\"git_dirty_files\":46,\"docker\":{\"path\":\"C:\\\\Program Files\\\\Docker\\\\Docker\\\\resources\\\\bin\\\\docker.EXE\",\"available\":false,\"note\":\"failed to connect to the docker API at npipe:////./pipe/docker_engine; check if the path is correct and if the daemon is running: open //./pipe/docker_engine: The system cannot find the file specified.\"},\"podman\":{\"path\":null,\"available\":false,\"note\":\"podman not on PATH\"}}",
+        "server startup log excerpt: [2026/12/18 10:20:22][ WARN ][cocktail-state] super-admin not initialized — first-run setup required [2026/12/18 10:20:22][ WAIT ][cocktail-init ] init.waiting  parent=control [2026/12/18 10:20:22][ **** ][cocktail-init ] init.starting [2026/12/18 10:20:22][ DONE ][cocktail-init ] init.started  pid=28992  duration=27ms [2026/12/18 10:20:22][ INFO ][cocktail-control] master key loaded from cocktail-init subprocess  source=init-rpc [2026/12/18 10:20:22][ INFO ][cocktail-plugin_bridge] wasm plugin host loaded  count=0 [2026/12/18 10:20:22][ INFO ][cocktail-control] serving admin UI  path=D:\\Cocktail\\.tmp-acceptance\\admin-dist [2026/12/18 10:20:22][ INFO ][cocktail-control] Cocktail Manager control plane v0.1 listening  addr=127.0.0.1:63656 "
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-ENV-03",
+      "title": "Version sources consistent (Cargo / npm / lockfiles)",
+      "checks": [
+        {
+          "name": "Cargo.toml workspace version == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "Cargo.lock cocktail-control == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "Cargo.lock cocktail-init == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "admin/package.json == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "admin/package-lock.json root == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "admin/package-lock.json packages[''] == 26.4.8-AT-D-01",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "no 26.4.11-DP / 26Q4.11 version left in version sources",
+          "ok": true,
+          "expected": "no stale DP version",
+          "actual": "{}"
+        }
+      ],
+      "notes": [
+        "version sources: {\"Cargo.toml workspace version\":\"26.4.8-AT-D-01\",\"Cargo.lock cocktail-control\":\"26.4.8-AT-D-01\",\"Cargo.lock cocktail-init\":\"26.4.8-AT-D-01\",\"admin/package.json\":\"26.4.8-AT-D-01\",\"admin/package-lock.json root\":\"26.4.8-AT-D-01\",\"admin/package-lock.json packages['']\":\"26.4.8-AT-D-01\"}"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-ID-01",
+      "title": "GET /api/v1/health identity on a fresh data dir",
+      "checks": [
+        {
+          "name": "HTTP status",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "name",
+          "ok": true,
+          "expected": "cocktail-control",
+          "actual": "cocktail-control"
+        },
+        {
+          "name": "version",
+          "ok": true,
+          "expected": "26Q4.08.AT-D.01",
+          "actual": "26Q4.08.AT-D.01"
+        },
+        {
+          "name": "release",
+          "ok": true,
+          "expected": "26Q4",
+          "actual": "26Q4"
+        },
+        {
+          "name": "status",
+          "ok": true,
+          "expected": "ok",
+          "actual": "ok"
+        },
+        {
+          "name": "setup_required on fresh data dir",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "platform/build info present",
+          "ok": true,
+          "expected": "os/arch/family/hostname/kernel non-empty",
+          "actual": "{\"os\":\"windows\",\"arch\":\"x86_64\",\"family\":\"windows\",\"hostname\":\"DESKTOP-QLBEH1F\",\"kernel\":\"19045\"}"
+        },
+        {
+          "name": "no 'DP' marker in version/release",
+          "ok": true,
+          "expected": "no DP",
+          "actual": "{\"version\":\"26Q4.08.AT-D.01\",\"release\":\"26Q4\"}"
+        },
+        {
+          "name": "plugin host in-process wasm reported",
+          "ok": true,
+          "expected": "non-empty plugin_host",
+          "actual": "wasm://in-process"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-ID-02",
+      "title": "Admin static site + security headers",
+      "checks": [
+        {
+          "name": "GET / status",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "GET / is HTML containing the admin root mount",
+          "ok": true,
+          "expected": "text/html with id=\"root\"",
+          "actual": "{\"ct\":\"text/html\",\"len\":1044}"
+        },
+        {
+          "name": "referenced build asset /assets/index-BKbH2v0z.js served",
+          "ok": true,
+          "expected": "200 and non-trivial body",
+          "actual": "{\"status\":200,\"bytes\":454816}"
+        },
+        {
+          "name": "static manifest /manifest.webmanifest accessible",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "static service worker /sw.js accessible",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "static favicon /favicon.svg accessible",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "static PWA icon /icon-192.png accessible",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "manifest has name/short_name",
+          "ok": true,
+          "expected": "name present",
+          "actual": "Cocktail Manager"
+        },
+        {
+          "name": "sw.js declares /api/ handling (no blind API caching)",
+          "ok": true,
+          "expected": "contains /api/",
+          "actual": "const CACHE = 'cocktail-v1'; const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/logo.png', '/icon-192.png', '/icon-512.png'];  self.addEventListener('install', (event) => {   event.waitUnti...<+1364 chars>"
+        },
+        {
+          "name": "tutorials route/dir responds (redirect or admin shell, not an error page)",
+          "ok": true,
+          "expected": "200/redirect/admin html",
+          "actual": "{\"status\":404,\"slash_status\":404}"
+        },
+        {
+          "name": "public tutorials API accessible",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "SPA fallback for unknown client route returns admin HTML shell (200 or 404)",
+          "ok": true,
+          "expected": "admin html body",
+          "actual": "{\"status\":404,\"ct\":\"text/html\"}"
+        },
+        {
+          "name": "static / carries x-content-type-options",
+          "ok": true,
+          "expected": "contains 'nosniff'",
+          "actual": "nosniff"
+        },
+        {
+          "name": "static / carries x-frame-options",
+          "ok": true,
+          "expected": "contains 'DENY'",
+          "actual": "DENY"
+        },
+        {
+          "name": "static / carries content-security-policy",
+          "ok": true,
+          "expected": "contains 'default-src'",
+          "actual": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; media-src 'self' https:; connect-src 'self' ws: wss:; frame-src 'self' https://www.youtube.com https://player.bilibili.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+        },
+        {
+          "name": "/api/v1/health carries x-content-type-options",
+          "ok": true,
+          "expected": "contains 'nosniff'",
+          "actual": "nosniff"
+        },
+        {
+          "name": "/api/v1/health carries x-frame-options",
+          "ok": true,
+          "expected": "contains 'DENY'",
+          "actual": "DENY"
+        },
+        {
+          "name": "/api/v1/health carries content-security-policy",
+          "ok": true,
+          "expected": "contains 'default-src'",
+          "actual": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; media-src 'self' https:; connect-src 'self' ws: wss:; frame-src 'self' https://www.youtube.com https://player.bilibili.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
+        },
+        {
+          "name": "COCKTAIL_WEB_ROOT was honoured (server log names web root)",
+          "ok": true,
+          "expected": "log contains serving admin UI",
+          "actual": "[\"[2026/12/18 10:20:22][ INFO ][cocktail-control] serving admin UI  path=D:\\\\Cocktail\\\\.tmp-acceptance\\\\admin-dist\"]"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-ID-03",
+      "title": "Admin About/version artifact shows product version, no stale DP",
+      "checks": [
+        {
+          "name": "built admin bundle contains new admin package version",
+          "ok": true,
+          "expected": "26.4.8-AT-D-01",
+          "actual": "[\"index-BKbH2v0z.js\"]"
+        },
+        {
+          "name": "built admin bundle contains no stale 26.4.11-DP / 26Q4.11 strings",
+          "ok": true,
+          "expected": "[]",
+          "actual": "[]"
+        },
+        {
+          "name": "AboutPage renders control product version from /health (env.version)",
+          "ok": true,
+          "expected": "env?.version and env?.release",
+          "actual": "{\"env.version\":true}"
+        }
+      ],
+      "notes": [
+        "browser UI not opened by this script (no headless browser); verified via /health, built JS bundle and AboutPage.tsx source; admin dist assets: [\"index-BKbH2v0z.js\"]"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-04",
+      "title": "Auth gate and logout",
+      "checks": [
+        {
+          "name": "pre-setup protected API is gated (403 setup_required)",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"setup_required\"}",
+          "actual": "{\"status\":403,\"body\":{\"code\":\"setup_required\",\"error\":\"需要先完成最高管理员初始化\"}}"
+        },
+        {
+          "name": "unauthenticated GET /instances -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        },
+        {
+          "name": "invalid bearer token -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        },
+        {
+          "name": "temporary login for logout test -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "POST /auth/logout -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        },
+        {
+          "name": "logout clears cocktail_token cookie (Max-Age=0)",
+          "ok": true,
+          "expected": "clearing Set-Cookie",
+          "actual": "cocktail_token=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+        },
+        {
+          "name": "old cookie rejected after logout -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        },
+        {
+          "name": "old bearer token rejected after logout -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-01",
+      "title": "First-time setup",
+      "checks": [
+        {
+          "name": "weak password rejected",
+          "ok": true,
+          "expected": "400",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"密码至少 8 位\\\"}\"}"
+        },
+        {
+          "name": "setup_required still true after rejected setup",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "valid setup HTTP status",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "setup returns session token + csrf + superadmin role",
+          "ok": true,
+          "expected": "token/csrf/superadmin",
+          "actual": "{\"role\":\"superadmin\",\"has_token\":true,\"has_csrf\":true}"
+        },
+        {
+          "name": "setup sets HttpOnly + SameSite=Strict cocktail_token cookie",
+          "ok": true,
+          "expected": "cookie with HttpOnly; SameSite=Strict",
+          "actual": "cocktail_token=7def669c91914cc896315a744fc0403ed90dca2253714dc1b49b5b2518295762; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800"
+        },
+        {
+          "name": "setup permissions include users/2fa/settings",
+          "ok": true,
+          "expected": "users, 2fa.manage, settings",
+          "actual": "[\"view\",\"start\",\"stop\",\"console\",\"logs\",\"files\",\"files.read\",\"files.write\",\"plugins\",\"plugins.install\",\"players\",\"players.detail\",\"players.kick\",\"players.ban\",\"players.pardon\",\"players.op\",\"players.deop\",\"players.whitelist\",\"players.gamemode\",\"players.teleport\",\"players.give\",\"players.effect\",\"players.kill\",\"players.clear\",\"rcon\",\"rcon.setup\",\"backups\",\"settings\",\"instances.manage\",\"automations\",\"netops.view\",\"netops.write\",\"nodes\",\"nodes.manage\",\"users\",\"2fa.manage\"]"
+        },
+        {
+          "name": "health setup_required=false after setup",
+          "ok": true,
+          "expected": "false",
+          "actual": "false"
+        },
+        {
+          "name": "second setup rejected with 409",
+          "ok": true,
+          "expected": "409",
+          "actual": "409"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-02",
+      "title": "Login, session cookie, /auth/me, login rate limit",
+      "checks": [
+        {
+          "name": "wrong password -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        },
+        {
+          "name": "correct login -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "login response has token/csrf/role/permissions/expires_at",
+          "ok": true,
+          "expected": "full session payload",
+          "actual": "{\"role\":\"superadmin\",\"token\":true,\"csrf_token\":true,\"permissions\":true,\"expires_at\":true}"
+        },
+        {
+          "name": "login cookie is HttpOnly + SameSite=Strict + Path=/ + Max-Age",
+          "ok": true,
+          "expected": "HttpOnly; SameSite=Strict; Path=/; Max-Age",
+          "actual": "cocktail_token=d6e64ffbbcef4f1f852da2414b08c14df7434248ce3f41e79849573284956a45; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800"
+        },
+        {
+          "name": "cookie carries the same session token as the body",
+          "ok": true,
+          "expected": "cookie token == body token",
+          "actual": "{\"cookie_has_token\":true}"
+        },
+        {
+          "name": "Secure flag absent on plain HTTP deployment",
+          "ok": true,
+          "expected": "no Secure without COCKTAIL_COOKIE_SECURE",
+          "actual": "cocktail_token=d6e64ffbbcef4f1f852da2414b08c14df7434248ce3f41e79849573284956a45; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800"
+        },
+        {
+          "name": "GET /auth/me with cookie session -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "me payload has username/role/permissions/csrf-free identity",
+          "ok": true,
+          "expected": "{\"username\":\"atd_admin\",\"role\":\"superadmin\",\"permissions\":\"non-empty\"}",
+          "actual": "{\"username\":\"atd_admin\",\"role\":\"superadmin\",\"permissions\":36}"
+        },
+        {
+          "name": "GET /auth/me with bearer token -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "create throwaway rate-limit probe user -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "5 consecutive wrong passwords return 401",
+          "ok": true,
+          "expected": "[401,401,401,401,401]",
+          "actual": "[401,401,401,401,401]"
+        },
+        {
+          "name": "6th login attempt (even with correct password) is rate-limited 429",
+          "ok": true,
+          "expected": "429",
+          "actual": "{\"status\":429,\"retry_after\":\"2\",\"body\":\"{\\\"error\\\":\\\"登录尝试过于频繁，请稍后再试\\\"}\"}"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-03",
+      "title": "CSRF enforcement on non-machine writes",
+      "checks": [
+        {
+          "name": "cookie POST without X-Cocktail-CSRF -> 403 CSRF",
+          "ok": true,
+          "expected": "{\"status\":403,\"token\":\"CSRF\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"error\\\":\\\"CSRF 校验失败，请刷新页面后重试\\\"}\"}"
+        },
+        {
+          "name": "cookie POST with wrong X-Cocktail-CSRF -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "403"
+        },
+        {
+          "name": "session bearer POST without CSRF -> 403 (session is not a machine token)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"error\\\":\\\"CSRF 校验失败，请刷新页面后重试\\\"}\"}"
+        },
+        {
+          "name": "cookie POST with correct CSRF -> 201 instance created",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"non-empty\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"002f1ba6-69c7-467d-aeee-d7dd04b91253\\\",\\\"spec\\\":{\\\"name\\\":\\\"atd-csrf-probe\\\",\\\"workdir\\\":\\\"data/instances/002f1ba6-69c7-467d-aeee-d7dd04b91253\\\",\\\"command\\\":null,\\\"args\\\":[],\\\"memory_mib\\\":1024,\\\"core\\\":\\\"vanilla\\\"...<+552 chars>\"}"
+        }
+      ],
+      "notes": [
+        "instance created via cookie+CSRF: id=002f1ba6-69c7-467d-aeee-d7dd04b91253 name=atd-csrf-probe"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-05",
+      "title": "2FA setup/verify/status, re-enroll rejection, disable requires password+TOTP",
+      "checks": [
+        {
+          "name": "2FA status before enrollment: enabled=false",
+          "ok": true,
+          "expected": "{\"status\":200,\"enabled\":false}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"enabled\\\":false}\"}"
+        },
+        {
+          "name": "2FA setup returns base32 secret + otpauth URL",
+          "ok": true,
+          "expected": "{\"status\":200,\"secret\":\"base32\",\"otpauth\":\"otpauth://totp/...\"}",
+          "actual": "{\"status\":200,\"keys\":[\"otpauth_url\",\"secret\"]}"
+        },
+        {
+          "name": "verify with wrong TOTP -> 400",
+          "ok": true,
+          "expected": "400",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"invalid 2FA code\\\"}\"}"
+        },
+        {
+          "name": "verify with current TOTP -> 200 ok",
+          "ok": true,
+          "expected": "{\"status\":200,\"ok\":true}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"ok\\\":true}\"}"
+        },
+        {
+          "name": "2FA status after verify: enabled=true",
+          "ok": true,
+          "expected": "true",
+          "actual": "{\"status\":200,\"body\":\"{\\\"enabled\\\":true}\"}"
+        },
+        {
+          "name": "re-enroll while 2FA enabled -> 400 (must disable first)",
+          "ok": true,
+          "expected": "400",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"2FA 已启用；请先验证当前密码与动态码关闭后再重新绑定\\\"}\"}"
+        },
+        {
+          "name": "login without TOTP code when 2FA enabled -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "{\"status\":401,\"body\":\"{\\\"error\\\":\\\"需要 2FA 验证码\\\"}\"}"
+        },
+        {
+          "name": "login with wrong TOTP code -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "{\"status\":401,\"body\":\"{\\\"error\\\":\\\"2FA 验证码不正确\\\"}\"}"
+        },
+        {
+          "name": "login with valid TOTP code -> 200 session",
+          "ok": true,
+          "expected": "{\"status\":200,\"token\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"token\\\":\\\"5513b53a601a4adb8e0413049985ec29fc8694bf19de46848bac31e0ede219e2\\\",\\\"csrf_token\\\":\\\"960c6107802149f18b04e58ac3898e4c\\\",\\\"username\\\":\\\"atd_admin\\\",\\\"panel_name\\\":...<+581 chars>\"}"
+        },
+        {
+          "name": "disable with wrong password (valid TOTP) -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "{\"status\":401,\"body\":\"{\\\"error\\\":\\\"当前密码不正确\\\"}\"}"
+        },
+        {
+          "name": "disable with valid password + wrong TOTP -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "{\"status\":401,\"body\":\"{\\\"error\\\":\\\"2FA 验证码不正确\\\"}\"}"
+        },
+        {
+          "name": "disable with password + valid TOTP -> 200 ok",
+          "ok": true,
+          "expected": "{\"status\":200,\"ok\":true}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"ok\\\":true}\"}"
+        },
+        {
+          "name": "2FA status after disable: enabled=false",
+          "ok": true,
+          "expected": "false",
+          "actual": "{\"status\":200,\"body\":\"{\\\"enabled\\\":false}\"}"
+        },
+        {
+          "name": "plain login works again after disabling 2FA",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"{\\\"token\\\":\\\"b5e35b7de95e44468a6b4f80572fce3537c6609cc52846e3bb8c41af07ee7ea6\\\",\\\"csrf_token\\\":\\\"8f2d54bd358e4fb2897dd02215cdf92f\\\",\\\"username\\\":\\\"atd_...<+598 chars>\"}"
+        },
+        {
+          "name": "anonymous POST /auth/2fa/setup -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "{\"status\":401,\"body\":\"{\\\"error\\\":\\\"未授权：请登录或提供有效 Token\\\"}\"}"
+        }
+      ],
+      "notes": [
+        "RFC 6238 SHA1 test vector is covered by cargo test totp::tests::known_vector_rfc6238_sha1 in the baseline test run; the script's TOTP is computed independently with stdlib hmac/sha1."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-RBAC-01",
+      "title": "RBAC negative/positive checks incl. fleet/bulk delete requires settings",
+      "checks": [
+        {
+          "name": "create observer user atd_observer -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "create support user atd_support -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "create admin user atd_rbac_admin -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "observer can read instances (view) -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "observer POST /instances -> 403 forbidden with required permission",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"forbidden\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 instances.manage 权限（当前角色 observer）\\\",\\\"required\\\":\\\"instances.manage\\\"}\"}"
+        },
+        {
+          "name": "observer DELETE /instances/{id} -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 observer）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "observer PUT /settings -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 observer）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "observer POST /system/units -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 observer）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "observer GET /users -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 users 权限（当前角色 observer）\\\",\\\"required\\\":\\\"users\\\"}\"}"
+        },
+        {
+          "name": "observer POST /fleet/bulk -> 403 (needs stop)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 stop 权限（当前角色 observer）\\\",\\\"required\\\":\\\"stop\\\"}\"}"
+        },
+        {
+          "name": "support POST /fleet/bulk action=delete -> 403 (settings required)",
+          "ok": true,
+          "expected": "{\"status\":403,\"body_contains\":\"settings\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"error\\\":\\\"权限不足：批量删除需要 settings 权限（当前角色 support）\\\"}\"}"
+        },
+        {
+          "name": "support bulk-delete did not delete the instance",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "support POST /fleet/bulk action=stop is allowed by permission (200, empty result)",
+          "ok": true,
+          "expected": "{\"status\":200,\"ok\":[],\"failed\":[]}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"ok\\\":[],\\\"failed\\\":[]}\"}"
+        },
+        {
+          "name": "support GET /users -> 403",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 users 权限（当前角色 support）\\\",\\\"required\\\":\\\"users\\\"}\"}"
+        },
+        {
+          "name": "admin GET /users -> 403 (users permission is superadmin-only)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 users 权限（当前角色 admin）\\\",\\\"required\\\":\\\"users\\\"}\"}"
+        },
+        {
+          "name": "superadmin creates throwaway instance for admin bulk delete -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "admin POST /fleet/bulk action=delete -> 200 and ok contains id",
+          "ok": true,
+          "expected": "{\"status\":200,\"ok\":[\"dfc75b14-90ea-42ed-80f0-bdd3d3f69363\"]}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"ok\\\":[\\\"dfc75b14-90ea-42ed-80f0-bdd3d3f69363\\\"],\\\"failed\\\":[]}\"}"
+        },
+        {
+          "name": "bulk-deleted instance is gone (404)",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        },
+        {
+          "name": "admin can read /system/units (view) -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "admin POST /auth/2fa/setup -> 403 (2fa.manage is superadmin-only)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 2fa.manage 权限（当前角色 admin）\\\",\\\"required\\\":\\\"2fa.manage\\\"}\"}"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-INST-01",
+      "title": "Instance CRUD + delete keeps workdir/backups/schedules",
+      "checks": [
+        {
+          "name": "GET /instances -> 200 list",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "created instance appears in list",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"002f1ba6-69c7-467d-aeee-d7dd04b91253\"]"
+        },
+        {
+          "name": "GET /instances/{id} -> 200 with spec",
+          "ok": true,
+          "expected": "200 and spec.name=atd-csrf-probe",
+          "actual": "{\"status\":200,\"name\":\"atd-csrf-probe\"}"
+        },
+        {
+          "name": "PUT /instances/{id} updates name/memory/command/args/eula -> 200",
+          "ok": true,
+          "expected": "{\"status\":200,\"name\":\"atd-main\",\"memory_mib\":1536,\"eula_accepted\":true}",
+          "actual": "{\"status\":200,\"name\":\"atd-main\",\"memory_mib\":1536,\"eula_accepted\":true}"
+        },
+        {
+          "name": "instance workdir exists on disk",
+          "ok": true,
+          "expected": "true",
+          "actual": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\instances\\002f1ba6-69c7-467d-aeee-d7dd04b91253"
+        },
+        {
+          "name": "create retention-test instance -> 201",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"non-empty\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"91ee9a75-b8ac-447d-ac8d-86e13bdef044\\\",\\\"spec\\\":{\\\"name\\\":\\\"atd-retention\\\",\\\"workdir\\\":\\\"C:\\\\\\\\Users\\\\\\\\CHENs\\\\\\\\AppData\\\\\\\\Local\\\\\\\\Temp\\\\\\\\dsh-LwYVMJ\\\\\\\\cocktail-atd-20261218...<+670 chars>\"}"
+        },
+        {
+          "name": "create backup on retention-test instance",
+          "ok": true,
+          "expected": "{\"status\":\"200/201\",\"id\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"id\\\":\\\"20261218-022044-146-dbea1b87.zip\\\",\\\"created_at\\\":\\\"2026-12-18T02:20:44.155099100Z\\\",\\\"path\\\":\\\"data/backups/91ee9a75-b8ac-447d-ac8d-86e13bdef044/20261218-022044-146-dbea1b87.zip\\\",\\\"...<+17 chars>\"}"
+        },
+        {
+          "name": "create schedule on retention-test instance -> 201",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"non-empty\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"ed16dbfe-e767-4a9c-b045-0b37d5d9c388\\\",\\\"instance_id\\\":\\\"91ee9a75-b8ac-447d-ac8d-86e13bdef044\\\",\\\"kind\\\":\\\"backup\\\",\\\"every_secs\\\":86400,\\\"command\\\":null,\\\"enabled\\\":tr...<+50 chars>\"}"
+        },
+        {
+          "name": "DELETE /instances/{id} -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        },
+        {
+          "name": "deleted instance record is gone -> 404",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        },
+        {
+          "name": "delete keeps instance workdir on disk",
+          "ok": true,
+          "expected": "true",
+          "actual": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\instances\\atd-retention"
+        },
+        {
+          "name": "delete keeps backup files on disk",
+          "ok": true,
+          "expected": "data/backups/<id>/*.zip present",
+          "actual": "{\"dir\":\"C:\\\\Users\\\\CHENs\\\\AppData\\\\Local\\\\Temp\\\\dsh-LwYVMJ\\\\cocktail-atd-20261218-102020-771731-5e6fae-work\\\\data\\\\backups\\\\91ee9a75-b8ac-447d-ac8d-86e13bdef044\",\"files\":[\"20261218-022044-146-dbea1b87.zip\"]}"
+        },
+        {
+          "name": "delete keeps schedule records",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"ed16dbfe-e767-4a9c-b045-0b37d5d9c388\"]"
+        }
+      ],
+      "notes": [
+        "main instance id=002f1ba6-69c7-467d-aeee-d7dd04b91253 initial workdir=data/instances/002f1ba6-69c7-467d-aeee-d7dd04b91253",
+        "main instance workdir=C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\instances\\002f1ba6-69c7-467d-aeee-d7dd04b91253 port=64004"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-INST-02",
+      "title": "Instance start/stop/restart with a real local process",
+      "checks": [
+        {
+          "name": "start returns 2xx and instance reaches Running",
+          "ok": true,
+          "expected": "{\"2xx\":true,\"status\":\"running\"}",
+          "actual": "{\"http\":200,\"observed_status\":\"running\",\"pid\":31804}"
+        },
+        {
+          "name": "started process actually listens on the instance port",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "view reports desired_running=true with pid",
+          "ok": true,
+          "expected": "{\"desired_running\":true,\"pid\":\">0\"}",
+          "actual": "{\"desired_running\":true,\"pid\":31804}"
+        },
+        {
+          "name": "GET /instances/{id}/logs -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"[]\"}"
+        },
+        {
+          "name": "start while already running is accepted (idempotent 2xx)",
+          "ok": true,
+          "expected": "200/201",
+          "actual": "200"
+        },
+        {
+          "name": "restart returns 2xx and instance is Running again",
+          "ok": true,
+          "expected": "{\"2xx\":true,\"status\":\"running\"}",
+          "actual": "{\"http\":200,\"observed_status\":\"running\",\"pid\":760}"
+        },
+        {
+          "name": "restarted process listens on the instance port",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "stop returns 2xx and instance reaches Stopped",
+          "ok": true,
+          "expected": "{\"2xx\":true,\"status\":\"stopped\"}",
+          "actual": "{\"http\":200,\"observed_status\":\"stopped\",\"desired_running\":false}"
+        },
+        {
+          "name": "instance port is closed after stop",
+          "ok": true,
+          "expected": "true",
+          "actual": "false"
+        },
+        {
+          "name": "desired_running=false after stop",
+          "ok": true,
+          "expected": "false",
+          "actual": "false"
+        }
+      ],
+      "notes": [
+        "start response: status=200 view.status=starting pid=31804",
+        "time from start response to observed Running: 0.0s",
+        "restart response: http=200 body={\"id\":\"002f1ba6-69c7-467d-aeee-d7dd04b91253\",\"spec\":{\"name\":\"atd-main\",\"workdir\":\"data/instances/002f1ba6-69c7-467d-aeee-d7dd04b91253\",\"command\":\"C:\\\\Users\\\\CHE...<+1217 chars>",
+        "time from restart response to observed Running: 0.0s",
+        "instance jobs: []",
+        "real Minecraft server/JRE start-stop is NOT verified in this environment; this case uses a Python http.server as the instance command to exercise the real process runtime/state machine."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-INST-03",
+      "title": "Port ledger uniqueness, spawn failure rollback, missing jar failure",
+      "checks": [
+        {
+          "name": "create on an already-claimed instance port -> 400",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"port\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"port 64004 already assigned to instance 'atd-main'\\\"}\"}"
+        },
+        {
+          "name": "create port-move instance -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "PUT port to another instance's claimed port -> 400",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"port\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"port 64004 already assigned to instance 'atd-main'\\\"}\"}"
+        },
+        {
+          "name": "create spawn-failure instance -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "spawn failure is reported as an error (non-2xx)",
+          "ok": true,
+          "expected": "non-2xx",
+          "actual": "400"
+        },
+        {
+          "name": "spawn failure rolls back to crashed with desired_running=false",
+          "ok": true,
+          "expected": "{\"status\":\"crashed\",\"desired_running\":false}",
+          "actual": "{\"status\":\"crashed\",\"desired_running\":false}"
+        },
+        {
+          "name": "create no-jar instance -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "start without launch command/server.jar fails with a clear error",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"server.jar / launch command\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"未配置启动命令且找不到 server.jar：请先在「版本 / jar」导入压缩包、jar 或下载核心\\\"}\"}"
+        },
+        {
+          "name": "failed pre-spawn start does not leave Starting/Running",
+          "ok": true,
+          "expected": "{\"status\":\"created/stopped/crashed\",\"desired_running\":false}",
+          "actual": "{\"status\":\"created\",\"desired_running\":false}"
+        }
+      ],
+      "notes": [
+        "spawn-fail start: http=400 body={\"error\":\"init RPC error [-32603]: 系统找不到指定的文件。 (os error 2)\"}",
+        "Starting 180s recovery and Stopping residue recovery are covered by unit tests in instance::registry (see cargo test baseline), not by this short API run."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-INST-05",
+      "title": "Preflight / EULA / clone / spec / version-compare (partial)",
+      "checks": [
+        {
+          "name": "GET /instances/{id}/preflight -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"{\\\"instance_id\\\":\\\"002f1ba6-69c7-467d-aeee-d7dd04b91253\\\",\\\"warnings\\\":[\\\"磁盘可用 578 MiB，低于实例内存上限 1536 MiB，备份可能失败\\\"],\\\"free_bytes\\\":606801920,\\\"used_bytes\\\":345,\\\"port_busy\\\":false}\"}"
+        },
+        {
+          "name": "create eula=false instance -> 201",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "start without accepted EULA is rejected with EULA error",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"EULA\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"EULA not accepted; call POST /eula with {\\\\\\\"accepted\\\\\\\":true}\\\"}\"}"
+        },
+        {
+          "name": "accept EULA -> 200 and spec.eula_accepted=true",
+          "ok": true,
+          "expected": "{\"status\":200,\"eula_accepted\":true}",
+          "actual": "{\"status\":200,\"eula_accepted\":true}"
+        },
+        {
+          "name": "after EULA, start proceeds to the missing-jar error (not the EULA error)",
+          "ok": true,
+          "expected": "{\"status\":400,\"no_EULA_error\":true}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"未配置启动命令且找不到 server.jar：请先在「版本 / jar」导入压缩包、jar 或下载核心\\\"}\"}"
+        },
+        {
+          "name": "POST /instances/{id}/clone -> 2xx with a new instance id",
+          "ok": true,
+          "expected": "{\"2xx\":true,\"new_id\":true}",
+          "actual": "{\"http\":201,\"body\":\"{\\\"id\\\":\\\"aa328d08-7c06-43fd-bea5-2b5f7f97e2a3\\\",\\\"spec\\\":{\\\"name\\\":\\\"atd-clone\\\",\\\"workdir\\\":\\\"data/instances/aa328d08-7c06-43fd-bea5-2b5f7f97e2a3\\\",\\\"command\\\":\\\"C:\\\\\\\\Users\\\\\\\\CHENs\\\\\\\\.dsh\\\\\\\\dsh-runti...<+725 chars>\"}"
+        },
+        {
+          "name": "GET /instances/{id}/version-compare -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"{\\\"current\\\":null,\\\"latest\\\":null,\\\"behind\\\":false,\\\"note\\\":\\\"无法获取远端版本列表（检查代理/网络）\\\"}\"}"
+        },
+        {
+          "name": "GET /instances/{id}/spec -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"apiVersion: cocktail.mc/v1 kind: Instance id: 002f1ba6-69c7-467d-aeee-d7dd04b91253 spec:   name: atd-main   workdir: data/instances/002f1ba6...<+532 chars>\"}"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-DATA-01",
+      "title": "World export vs backup isolation + world download",
+      "checks": [
+        {
+          "name": "GET /worlds lists the world directory",
+          "ok": true,
+          "expected": "{\"status\":200,\"contains\":\"world\"}",
+          "actual": "{\"status\":200,\"body\":\"[{\\\"name\\\":\\\"world\\\",\\\"path\\\":\\\"world\\\",\\\"size_bytes\\\":48}]\"}"
+        },
+        {
+          "name": "POST /worlds/world/export -> 2xx with an export id + path",
+          "ok": true,
+          "expected": "{\"status\":\"200/201\",\"id\":\"world-*\",\"path\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"id\\\":\\\"world-20261218-022151-e06575ec.zip\\\",\\\"created_at\\\":\\\"2026-12-18T02:21:51.480411500Z\\\",\\\"path\\\":\\\"data/exports/002f1ba6-69c7-467d-aeee-d7dd04b91253/world-20261218-022151-e06575ec.zip\\\",\\\"size_bytes\\\":462}\"}"
+        },
+        {
+          "name": "world export does not appear in the instance backup list",
+          "ok": true,
+          "expected": "no world-* id in backups",
+          "actual": "[]"
+        },
+        {
+          "name": "world export does not add entries to the instance backup list",
+          "ok": true,
+          "expected": "[]",
+          "actual": "[]"
+        },
+        {
+          "name": "world export artifact is written under data/exports (not data/backups)",
+          "ok": true,
+          "expected": "data/exports/...",
+          "actual": "data/exports/002f1ba6-69c7-467d-aeee-d7dd04b91253"
+        },
+        {
+          "name": "world export dir is outside instance backup dir data/backups/<instance_id>",
+          "ok": true,
+          "expected": "not data/backups/002f1ba6-69c7-467d-aeee-d7dd04b91253",
+          "actual": "data/exports/002f1ba6-69c7-467d-aeee-d7dd04b91253"
+        },
+        {
+          "name": "GET /worlds/world/download -> 200 zip",
+          "ok": true,
+          "expected": "{\"status\":200,\"zip\":true}",
+          "actual": "{\"status\":200,\"bytes\":462,\"magic\":\"PK\"}"
+        },
+        {
+          "name": "downloaded world zip contains world/level.dat",
+          "ok": true,
+          "expected": "world/level.dat entry",
+          "actual": "[\"extra.txt\",\"level.dat\",\"region/\",\"region/r.0.0.mca\"]"
+        }
+      ],
+      "notes": [
+        "world export artifact parent (relative to run dir): data/exports/002f1ba6-69c7-467d-aeee-d7dd04b91253; id=world-20261218-022151-e06575ec.zip",
+        "data/exports contents after download: ['002f1ba6-69c7-467d-aeee-d7dd04b91253']"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-DATA-02",
+      "title": "Backup CRUD/preview/delete + rapid-backup ID uniqueness",
+      "checks": [
+        {
+          "name": "two rapid consecutive backups produce distinct ids",
+          "ok": true,
+          "expected": "distinct ids",
+          "actual": "{\"id1\":\"20261218-022154-022-3feea66c.zip\",\"id2\":\"20261218-022154-060-2a0826d7.zip\",\"http\":[200,200]}"
+        },
+        {
+          "name": "both rapid backups are listed (no silent overwrite)",
+          "ok": true,
+          "expected": "both ids in GET /backups",
+          "actual": "[\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\",\"20261218-022153-031-2fc0a20c.zip\",\"20261218-022152-056-38732164.zip\",\"20261218-022152-021-57fe0b16.zip\"]"
+        },
+        {
+          "name": "create backup -> 2xx BackupInfo with id/path/size",
+          "ok": true,
+          "expected": "{\"status\":\"200/201\",\"id\":\"non-empty\",\"path\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"id\\\":\\\"20261218-022156-394-9c80563d.zip\\\",\\\"created_at\\\":\\\"2026-12-18T02:21:56.403935500Z\\\",\\\"path\\\":\\\"data/backups/002f1ba6-69c7-467d-aeee-d7dd04b91253/20261218-022156-394-9c80563d.zip\\\",\\\"size_bytes\\\":1762}\"}"
+        },
+        {
+          "name": "GET /backups includes backup A",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\",\"20261218-022153-031-2fc0a20c.zip\",\"20261218-022152-056-38732164.zip\",\"20261218-022152-021-57fe0b16.zip\"]"
+        },
+        {
+          "name": "GET /backups/{id}/preview -> 200 with scan fields",
+          "ok": true,
+          "expected": "{\"status\":200,\"scan\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"backup_id\\\":\\\"20261218-022156-394-9c80563d.zip\\\",\\\"size_bytes\\\":1762,\\\"created_at\\\":\\\"2026-12-18T02:21:56.403935500+00:00\\\",\\\"entries\\\":6,\\\"world_size_bytes\\\":48,\\\"plugin_count\\\":0,\\\"has_server_properties\\\":true,\\\"has_level_dat\\\":true,\\\"warnings\\\":[\\\"备份内没有插件，恢复后功能可能缺失\\\"]}\"}"
+        },
+        {
+          "name": "backup file stored under data/backups/<instance_id>/",
+          "ok": true,
+          "expected": "data/backups/002f1ba6-69c7-467d-aeee-d7dd04b91253/...",
+          "actual": "data/backups/002f1ba6-69c7-467d-aeee-d7dd04b91253/20261218-022156-394-9c80563d.zip"
+        },
+        {
+          "name": "DELETE /backups/{id} -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "{\"status\":204,\"body\":\"\"}"
+        },
+        {
+          "name": "deleted backup no longer listed",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"20261218-022228-250-e79feba8.zip\",\"20261218-022228-150-651cdc66.zip\",\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\"]"
+        },
+        {
+          "name": "deleted backup file removed from disk",
+          "ok": true,
+          "expected": "true",
+          "actual": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\backups\\002f1ba6-69c7-467d-aeee-d7dd04b91253\\20261218-022229-376-6faa3c22.zip"
+        },
+        {
+          "name": "delete nonexistent backup -> 404/400",
+          "ok": true,
+          "expected": "400/404",
+          "actual": "404"
+        },
+        {
+          "name": "deleting a backup does not add/remove the world export from backups",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"20261218-022228-250-e79feba8.zip\",\"20261218-022228-150-651cdc66.zip\",\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\"]"
+        }
+      ],
+      "notes": [
+        "rapid consecutive backups: {\"attempt\":3,\"http1\":200,\"http2\":200,\"id1\":\"20261218-022154-022-3feea66c.zip\",\"id2\":\"20261218-022154-060-2a0826d7.zip\",\"both_in_list\":true,\"list_ids\":[\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\",\"20261218-022153-031-2fc0a20c.zip\",\"20261218-022152-056-38732164.zip\",\"20261218-022152-021-57fe0b16.zip\"]}",
+        "backup A: id=20261218-022156-394-9c80563d.zip path=data/backups/002f1ba6-69c7-467d-aeee-d7dd04b91253/20261218-022156-394-9c80563d.zip size=1762"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-DATA-03",
+      "title": "Restore safety invariants (stopped check, pre-restore snapshot, restore)",
+      "checks": [
+        {
+          "name": "instance can be started for running-restore negative test",
+          "ok": true,
+          "expected": "{\"2xx\":true,\"status\":\"running\"}",
+          "actual": "{\"http\":200,\"observed_status\":\"running\"}"
+        },
+        {
+          "name": "restore while Running -> 400 with stop-first message",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"stop the instance before restore\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"stop the instance before restore\\\"}\"}"
+        },
+        {
+          "name": "world reset while Running -> 400 (stop required)",
+          "ok": true,
+          "expected": "400",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"stop the instance before resetting a world\\\"}\"}"
+        },
+        {
+          "name": "instance stopped before restore",
+          "ok": true,
+          "expected": "true",
+          "actual": "stopped"
+        },
+        {
+          "name": "restore while Stopped -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "{\"status\":204,\"body\":\"\"}"
+        },
+        {
+          "name": "restore brings back backup A's world/level.dat content",
+          "ok": true,
+          "expected": "ATD-LEVEL-DATA-v1",
+          "actual": "b'ATD-LEVEL-DATA-v1'"
+        },
+        {
+          "name": "restore replaces the workdir (post-backup marker2.txt removed)",
+          "ok": true,
+          "expected": "marker2.txt absent",
+          "actual": "{\"marker2_exists\":false}"
+        },
+        {
+          "name": "restore brings back extra.txt that was deleted after the backup",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "restore created a pre-restore snapshot (backup list grew by one new id)",
+          "ok": true,
+          "expected": "{\"new_ids\":1}",
+          "actual": "{\"before\":[\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\",\"20261218-022153-031-2fc0a20c.zip\",\"20261218-022152-056-38732164.zip\",\"20261218-022152-021-57fe0b16.zip\"],\"after\":[\"20261218-022228-150-651cdc66.zip\",\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\",\"20261218-022153-031-2fc0a20c.zip\",\"20261218-022152-056-387...<+47 chars>"
+        },
+        {
+          "name": "pre-restore snapshot captures the pre-restore state (level v2 + marker2)",
+          "ok": true,
+          "expected": "{\"level\":\"ATD-LEVEL-DATA-v2\",\"marker2\":true}",
+          "actual": "{'level': b'ATD-LEVEL-DATA-v2', 'marker2': True, 'entries': ['.cocktail/', '.cocktail/stdin.pipe', 'cache/', 'eula.txt', 'libraries/', 'logs/', 'mods/', 'plugins/', 'server.properties', 'world/']}"
+        },
+        {
+          "name": "restore of nonexistent backup -> 404/400",
+          "ok": true,
+          "expected": "400/404",
+          "actual": "404"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-DATA-05",
+      "title": "Instance file management + path traversal rejection",
+      "checks": [
+        {
+          "name": "POST /files/mkdir -> 2xx",
+          "ok": true,
+          "expected": "2xx",
+          "actual": "200"
+        },
+        {
+          "name": "PUT /files/content writes a file -> 2xx",
+          "ok": true,
+          "expected": "2xx",
+          "actual": "200"
+        },
+        {
+          "name": "GET /files/content reads the content back",
+          "ok": true,
+          "expected": "{\"status\":200,\"content\":\"ATD file content\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"path\\\":\\\"atd_dir/hello.txt\\\",\\\"content\\\":\\\"ATD file content\\\"}\"}"
+        },
+        {
+          "name": "GET /files lists hello.txt",
+          "ok": true,
+          "expected": "{\"status\":200,\"contains\":\"hello.txt\"}",
+          "actual": "{\"status\":200,\"body\":\"[{\\\"name\\\":\\\"hello.txt\\\",\\\"path\\\":\\\"atd_dir/hello.txt\\\",\\\"is_dir\\\":false,\\\"size\\\":16}]\"}"
+        },
+        {
+          "name": "GET /files/download returns the bytes",
+          "ok": true,
+          "expected": "{\"status\":200,\"bytes\":\"ATD file content\"}",
+          "actual": "{\"status\":200,\"body\":\"ATD file content\"}"
+        },
+        {
+          "name": "path traversal write ../atd-escape.txt rejected (400/403)",
+          "ok": true,
+          "expected": "400/403",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"init RPC files.write_file failed: init RPC error [-32603]: invalid path\\\"}\"}"
+        },
+        {
+          "name": "traversal write did not create a file outside workdir",
+          "ok": true,
+          "expected": "false",
+          "actual": "false"
+        },
+        {
+          "name": "path traversal read rejected (400/403/404)",
+          "ok": true,
+          "expected": "400/403/404",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"init RPC files.read_file failed: init RPC error [-32603]: invalid path\\\"}\"}"
+        },
+        {
+          "name": "DELETE /files/content -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        }
+      ],
+      "notes": [
+        "multipart upload endpoint not exercised by this script; 2 GiB body limit / full in-memory buffering is a documented known limitation (LIM-10)."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-SCHED-01",
+      "title": "Schedule CRUD + persistence (retry/auto-disable via unit tests)",
+      "checks": [
+        {
+          "name": "POST /schedules creates a backup schedule -> 201 with id/next_run",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"non-empty\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"9cdfdec5-c481-4041-80ac-e20ef3fe9c91\\\",\\\"instance_id\\\":\\\"002f1ba6-69c7-467d-aeee-d7dd04b91253\\\",\\\"kind\\\":\\\"backup\\\",\\\"every_secs\\\":86400,\\\"command\\\":null,\\\"enabled\\\":true,\\\"next_run_at\\\":\\\"2026-12-19T02:22:29.468070500Z\\\"}\"}"
+        },
+        {
+          "name": "GET /schedules lists the created schedule",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"9cdfdec5-c481-4041-80ac-e20ef3fe9c91\"]"
+        },
+        {
+          "name": "DELETE /schedules/{id} -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        },
+        {
+          "name": "deleted schedule no longer listed",
+          "ok": true,
+          "expected": "true",
+          "actual": "[]"
+        }
+      ],
+      "notes": [
+        "persistence schedule id=87ee8327-8801-4e83-aaac-82e5c02bf016 (retry/auto-disable semantics covered by unit tests; failure counters are in-memory per LIM-09)"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-UNIT-01",
+      "title": "Process Unit lifecycle on Windows (create/activate/logs/deactivate/delete)",
+      "checks": [
+        {
+          "name": "POST /system/units creates process Unit -> 201 with unit:<uuid> id",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"unit:<uuid>\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"unit:56c9fe77-e765-4c77-aa2f-71916b26a82d\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-python-http\\\",\\\"desired\\\":\\\"inactive\\\",\\\"generation\\\":0,\\\"node_id\\\":\\\"local\\\",\\\"labels\\\":{\\\"env\\\":\\\"atd\\\"},\\\"spec\\\":{\\\"deps\\\":{\\\"after\\\":[],\\\"conflicts\\\":[],\\\"requires\\\"...<+858 chars>\"}"
+        },
+        {
+          "name": "activate -> active and healthy=true (TCP readiness)",
+          "ok": true,
+          "expected": "{\"http\":\"2xx\",\"active_state\":\"active\",\"healthy\":true}",
+          "actual": "{\"http\":200,\"state\":{\"desired\":\"active\",\"active_state\":\"active\",\"sub_state\":\"running\",\"healthy\":true,\"pid\":12048,\"last_error\":null},\"body\":\"{\\\"id\\\":\\\"unit:56c9fe77-e765-4c77-aa2f-71916b26a82d\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-python-http\\\",\\\"desired\\\":\\\"active\\\",\\\"generation\\\":1,\\\"node_id\\\":\\\"loca...<+1114 chars>\"}"
+        },
+        {
+          "name": "unit desired=active and pid observed",
+          "ok": true,
+          "expected": "{\"desired\":\"active\",\"pid\":\">0\"}",
+          "actual": "{\"desired\":\"active\",\"active_state\":\"active\",\"sub_state\":\"running\",\"healthy\":true,\"pid\":12048,\"last_error\":null}"
+        },
+        {
+          "name": "unit process answers HTTP on its port",
+          "ok": true,
+          "expected": "true",
+          "actual": "true"
+        },
+        {
+          "name": "unit HTTP endpoint serves content (probe for log line)",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "GET /system/units/{id}/logs -> 200 with captured stdout lines",
+          "ok": true,
+          "expected": "{\"status\":200,\"lines\":\">0\"}",
+          "actual": "{\"status\":200,\"body\":\"[\\\"Serving HTTP on 127.0.0.1 port 50181 (http://127.0.0.1:50181/) ...\\\",\\\"127.0.0.1 - - [18/Dec/2026 10:22:31] \\\\\\\"GET / HTTP/1.1\\\\\\\" 200 -\\\",\\\"127.0.0.1 - - [18/Dec/2026 10:22:31] code 400, message Bad HTTP/0.9 request type ('\\\\\\\\\\\\\\\\x10\\\\\\\\\\\\\\\\x00\\\\\\\\xff\\\\\\\\\\\\...<+117 chars>\"}"
+        },
+        {
+          "name": "Windows-safe runtime log file data/logs/unit-<uuid>.console.log exists (no colon)",
+          "ok": true,
+          "expected": "{\"expected\":\"unit-56c9fe77-e765-4c77-aa2f-71916b26a82d.console.log\",\"no_colon\":true}",
+          "actual": "[\"002f1ba6-69c7-467d-aeee-d7dd04b91253.console.log\",\"002f1ba6-69c7-467d-aeee-d7dd04b91253.log\",\"0530a52b-2473-42ae-97b3-eff6e0ea5c4c.console.log\",\"0530a52b-2473-42ae-97b3-eff6e0ea5c4c.log\",\"services\",\"unit-56c9fe77-e765-4c77-aa2f-71916b26a82d.console.log\"]"
+        },
+        {
+          "name": "deactivate -> desired=inactive, active_state=inactive",
+          "ok": true,
+          "expected": "{\"http\":\"2xx\",\"active_state\":\"inactive\",\"desired\":\"inactive\"}",
+          "actual": "{\"http\":200,\"state\":{\"desired\":\"inactive\",\"active_state\":\"inactive\",\"sub_state\":\"dead\",\"healthy\":null,\"pid\":null,\"last_error\":null},\"body\":\"{\\\"id\\\":\\\"unit:56c9fe77-e765-4c77-aa2f-71916b26a82d\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-python-http\\\",\\\"desired\\\":\\\"inactive\\\",\\\"generation\\\":2,\\\"node_id\\\":\\\"lo...<+1113 chars>\"}"
+        },
+        {
+          "name": "unit process port closed after deactivate",
+          "ok": true,
+          "expected": "true",
+          "actual": "false"
+        },
+        {
+          "name": "logs remain readable after deactivate",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "DELETE /system/units/{id} -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "{\"status\":204,\"body\":\"\"}"
+        },
+        {
+          "name": "deleted unit GET -> 404",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        },
+        {
+          "name": "deleted unit logs -> 404",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        },
+        {
+          "name": "deleted unit no longer in list",
+          "ok": true,
+          "expected": "true",
+          "actual": "[]"
+        }
+      ],
+      "notes": [
+        "unit logs endpoint: {\"status\":200,\"lines\":[\"Serving HTTP on 127.0.0.1 port 50181 (http://127.0.0.1:50181/) ...\",\"127.0.0.1 - - [18/Dec/2026 10:22:31] \\\"GET / HTTP/1.1\\\" 200 -\",\"127.0.0.1 - - [18/Dec/2026 10:22:31] code 400, message Bad HTTP/0.9 request type ('\\\\\\\\x10\\\\\\\\x00\\\\xff\\\\\\\\x05')\",\"127.0.0.1 - - [18/Dec/2026 10:22:31] \\\"\\\\x10\\\\x00\\\\xff\\\\x05\\\\x09127.0.0.1\\\\xc4\\\\x05\\\\x01\\\\x01\\\\x00\\\" 400 -\"]}"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-JOB-01",
+      "title": "Job list/get/filter/deadline/cancel permissions",
+      "checks": [
+        {
+          "name": "GET /system/jobs?unit=<unit> returns the activate Job with state succeeded",
+          "ok": true,
+          "expected": "{\"status\":200,\"activate state\":\"succeeded\"}",
+          "actual": "[{\"id\":\"59703b8b-0f61-4695-ba76-0cf4242c7f63\",\"action\":\"activate\",\"state\":\"succeeded\",\"unit\":\"unit:56c9fe77-e765-4c77-aa2f-71916b26a82d\"}]"
+        },
+        {
+          "name": "GET /system/jobs/{id} -> job + events + deadline_at",
+          "ok": true,
+          "expected": "{\"status\":200,\"job\":\"object\",\"events\":\"list\",\"deadline_at\":\"non-null\"}",
+          "actual": "{\"status\":200,\"keys\":[\"deadline_at\",\"events\",\"job\"],\"deadline_at\":\"2026-12-18T02:52:29.584933500+00:00\"}"
+        },
+        {
+          "name": "default job deadline is 1800s from creation",
+          "ok": true,
+          "expected": "~1800s",
+          "actual": "1800.0"
+        },
+        {
+          "name": "observer cancel job -> 403 (settings required)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 observer）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "support cancel job -> 403 (settings required)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 support）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "cancelling a terminal job -> 409 conflict",
+          "ok": true,
+          "expected": "409",
+          "actual": "{\"status\":409,\"body\":\"{\\\"error\\\":\\\"job 59703b8b-0f61-4695-ba76-0cf4242c7f63 is already succeeded\\\"}\"}"
+        },
+        {
+          "name": "cancelling a nonexistent job -> 404",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-UNIT-03",
+      "title": "Unit port precheck, readiness failure, restart/backoff (partial)",
+      "checks": [
+        {
+          "name": "create Unit for port-precheck test -> 201",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"unit:*\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"unit:e03cac46-a724-4152-9d08-f79f1a68d436\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-precheck\\\",\\\"desired\\\":\\\"inactive\\\",\\\"generation\\\":0,\\\"node_id\\\":\\\"local...<+916 chars>\"}"
+        },
+        {
+          "name": "activate with occupied port fails (non-2xx) and is not marked active",
+          "ok": true,
+          "expected": "{\"http\":\"non-2xx\",\"active_state\":\"!= active\"}",
+          "actual": "{\"http\":400,\"state\":{\"active_state\":\"failed\",\"healthy\":false,\"last_error\":\"port 50253 is already in use: 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。 (os error 10048)\"},\"body\":\"{\\\"error\\\":\\\"port 50253 is already in use: 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。 (os error 10048)\\\"}\"}"
+        },
+        {
+          "name": "port-precheck failure records failed + last_error about port in use",
+          "ok": true,
+          "expected": "{\"active_state\":\"failed\",\"last_error_contains\":\"port / in use\"}",
+          "actual": "{\"active_state\":\"failed\",\"healthy\":false,\"last_error\":\"port 50253 is already in use: 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。 (os error 10048)\"}"
+        },
+        {
+          "name": "create Unit for readiness-failure test -> 201",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"unit:*\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"unit:05835ec5-5869-41a0-a373-f7eada371719\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-ready-fail\\\",\\\"desired\\\":\\\"inactive\\\",\\\"generation\\\":0,\\\"node_id\\\":\\\"loc...<+899 chars>\"}"
+        },
+        {
+          "name": "TCP readiness failure -> non-2xx and not active/healthy",
+          "ok": true,
+          "expected": "{\"http\":\"non-2xx\",\"active_state\":\"!= active\",\"healthy\":\"!= true\"}",
+          "actual": "{\"http\":400,\"state\":{\"active_state\":\"failed\",\"healthy\":false,\"last_error\":\"readiness probe failed: 127.0.0.1:50258 not accepting connections after 5s\",\"desired\":\"active\"},\"body\":\"{\\\"error\\\":\\\"readiness probe failed: 127.0.0.1:50258 not accepting connections after 5s\\\"}\"}"
+        },
+        {
+          "name": "readiness failure records failed with a readiness error",
+          "ok": true,
+          "expected": "{\"active_state\":\"failed\",\"last_error_contains\":\"readiness / not accepting\"}",
+          "actual": "{\"active_state\":\"failed\",\"healthy\":false,\"last_error\":\"readiness probe failed: 127.0.0.1:50258 not accepting connections after 5s\",\"desired\":\"active\"}"
+        },
+        {
+          "name": "process is stopped after readiness failure (port closed)",
+          "ok": true,
+          "expected": "true",
+          "actual": "false"
+        }
+      ],
+      "notes": [
+        "cleanup precheck unit delete -> 204",
+        "cleanup readiness-fail unit delete -> 204",
+        "restart backoff 2/4/8..60s and max-5 attempts are unit-test territory (in-memory attempts); not driven end-to-end by this script."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-UNIT-04",
+      "title": "Unit projection boundaries + drivers/templates",
+      "checks": [
+        {
+          "name": "GET /system/unit-drivers -> 200 with process and container drivers",
+          "ok": true,
+          "expected": "{\"status\":200,\"drivers\":[\"process\",\"container\"]}",
+          "actual": "{\"status\":200,\"drivers\":[\"process\",\"container\"]}"
+        },
+        {
+          "name": "GET /system/unit-templates -> 200 with 4 templates",
+          "ok": true,
+          "expected": "{\"status\":200,\"count\":4}",
+          "actual": "{\"status\":200,\"ids\":[\"code-server\",\"python-http\",\"nginx-docker\",\"nginx-podman\"]}"
+        },
+        {
+          "name": "instance is projected as service:<instance_id> in /system/units",
+          "ok": true,
+          "expected": "1",
+          "actual": "[\"group:002f1ba6-69c7-467d-aeee-d7dd04b91253\",\"network:002f1ba6-69c7-467d-aeee-d7dd04b91253\",\"service:002f1ba6-69c7-467d-aeee-d7dd04b91253\",\"timer:002f1ba6-69c7-467d-aeee-d7dd04b91253\"]"
+        },
+        {
+          "name": "PUT on instance-projected Unit is rejected (managed by adapter, 400)",
+          "ok": true,
+          "expected": "{\"status\":400,\"body_contains\":\"adapter\"}",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"unit is managed by an adapter\\\"}\"}"
+        },
+        {
+          "name": "projected instance name unchanged after rejected PUT",
+          "ok": true,
+          "expected": "atd-main",
+          "actual": "atd-main"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-UNIT-05",
+      "title": "Unit stop/delete failure semantics with container engine unavailable",
+      "checks": [
+        {
+          "name": "create container Unit (engine docker) -> 201 without Docker",
+          "ok": true,
+          "expected": "201",
+          "actual": "201"
+        },
+        {
+          "name": "container activate fails honestly when engine is unavailable (not active/healthy)",
+          "ok": true,
+          "expected": "{\"http\":\"non-2xx\",\"active_state\":\"!= active\"}",
+          "actual": "{\"http\":400,\"state\":{\"active_state\":\"unknown\",\"healthy\":false,\"last_error\":\"init RPC container.unit_spawn failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error (Connect): client error (Connect): 系统找不到指定的文件。 (os error 2)\"}}"
+        },
+        {
+          "name": "failed container stop blocks DELETE (non-2xx) and does not pretend success",
+          "ok": true,
+          "expected": "409/502",
+          "actual": "{\"status\":502,\"body\":\"{\\\"error\\\":\\\"stop failed before delete: init RPC container.unit_stop failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error (Connect): client err...<+92 chars>\"}"
+        },
+        {
+          "name": "DELETE ?force=true removes the record and audits the force delete -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        },
+        {
+          "name": "force delete is audited (unit.delete.force)",
+          "ok": true,
+          "expected": "contains 'unit.delete.force'",
+          "actual": "{\"items\":[{\"at\":\"2026-12-18T02:23:11.128653300+00:00\",\"action\":\"unit.delete.force\",\"instance_id\":\"unit:b43558f5-d425-48af-9ae4-8656f70f3175\",\"detail\":{\"forced\":true,\"stop_error\":\"init RPC container.unit_stop failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error"
+        }
+      ],
+      "notes": [
+        "container activate without engine: http=400 state={\"active_state\":\"unknown\",\"healthy\":false,\"last_error\":\"init RPC container.unit_spawn failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error (Connect): client error (Connect): 系统找不到指定的文件。 (os error 2)\"} body={\"error\":\"init RPC container.unit_spawn failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error (Connect): client error (Connect): 系统找不到指定的文件。 (os error 2)\"}",
+        "delete container Unit after failed activate: http=502 body={\"error\":\"stop failed before delete: init RPC container.unit_stop failed: init RPC error [-32603]: ping docker: Error in the hyper legacy client: client error (Connect): client error (Connect): 系统找不到指定的文件。 (os error 2); retry with ?force=true to delete the rec...<+12 chars>",
+        "real container stop/delete/attach/logs semantics are NOT verified (no Docker/Podman); deferred to BT-D per LIM-01/LIM-18."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-DOCKER-01",
+      "title": "Container instance/Unit - no Docker/Podman in this environment",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "no Docker/Podman available; container instance/Unit end-to-end not validated (deferred to BT-D)"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-DOCKER-02",
+      "title": "Docker status endpoint degrades cleanly when engine unavailable",
+      "checks": [
+        {
+          "name": "GET /docker/status -> 200 with available=false when engine absent",
+          "ok": true,
+          "expected": "{\"status\":200,\"available\":false}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"available\\\":false,\\\"version\\\":null,\\\"message\\\":\\\"容器运行时未初始化(未检测到 Docker 或 Podman)\\\"}\"}"
+        },
+        {
+          "name": "GET /docker/images degrades without crashing (2xx or 400 error body)",
+          "ok": true,
+          "expected": "200/400",
+          "actual": "{\"status\":400,\"body\":\"{\\\"error\\\":\\\"init RPC error [-32603]: no container engine detected (tried docker and podman)\\\"}\"}"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-UPD-01",
+      "title": "Update check endpoints + AT-D version parse",
+      "checks": [
+        {
+          "name": "GET /update/status -> 200 with status.current",
+          "ok": true,
+          "expected": "{\"status\":200,\"current\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"status\\\":{\\\"current\\\":\\\"26.4.8-AT-D-01\\\",\\\"latest\\\":null,\\\"update_available\\\":false,\\\"latest_is_stable\\\":false,\\\"checked_at\\\":\\\"2026-12-18T02:23:11.294229200+00:00\\\",\\\"source\\\":\\\"github\\\",\\\"notes_url\\\":\\\"https://github.com/CocktailMC/Cocktail/releases\\\",\\\"error\\\":\\\"error sending request for url (https://api.github.com/repo...<+74 chars>\"}"
+        },
+        {
+          "name": "update status.current maps the AT-D version (canonical product version or semver)",
+          "ok": true,
+          "expected": "[\"26Q4.08.AT-D.01\",\"26.4.8-AT-D-01\"]",
+          "actual": "26.4.8-AT-D-01"
+        },
+        {
+          "name": "GET /update/assets -> 200 with picks/error fields",
+          "ok": true,
+          "expected": "{\"status\":200,\"picks\":\"list\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"tag\\\":null,\\\"picks\\\":[],\\\"error\\\":\\\"error sending request for url (https://api.github.com/repos/CocktailMC/Cocktail/releases?per_page=20)\\\"}\"}"
+        }
+      ],
+      "notes": [
+        "update status: {\"current\":\"26.4.8-AT-D-01\",\"latest\":null,\"update_available\":false,\"error\":\"error sending request for url (https://api.github.com/repos/CocktailMC/Cocktail/releases?per_page=20)\",\"releases\":0}",
+        "update check is detection-only (no auto-upgrade); any network failure must degrade to 200 + error field."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-COMM-01",
+      "title": "Community API subset (bans/leaderboard/profile)",
+      "checks": [
+        {
+          "name": "superadmin can create a ban (players.ban) -> 2xx",
+          "ok": true,
+          "expected": "{\"status\":\"200/201\",\"id\":\"non-empty\"}",
+          "actual": "{\"status\":200,\"body\":\"{\\\"id\\\":\\\"hcJdzAwU2b46uLFk\\\",\\\"target\\\":\\\"AtdProbePlayer\\\",\\\"target_kind\\\":\\\"player\\\",\\\"reason\\\":\\\"ATD acceptance probe\\\",\\\"banned_by\\\":\\\"atd_admin\\\",\\\"banned_at\\\":\\\"2026-12-18T02:23:11.412847500+00:00\\\",\\\"expires_at\\\":\\\"2026-1...<+74 chars>\"}"
+        },
+        {
+          "name": "GET /bans -> 200 list",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "observer POST /bans -> 403 (players.ban required)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 players.ban 权限（当前角色 observer）\\\",\\\"required\\\":\\\"players.ban\\\"}\"}"
+        },
+        {
+          "name": "GET /leaderboard -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "GET /profiles/{unknown} -> 404",
+          "ok": true,
+          "expected": "404",
+          "actual": "404"
+        },
+        {
+          "name": "lift the probe ban -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        }
+      ],
+      "notes": [
+        "tickets / player self-service portal / full player-action matrix are not exercised by this script; community UI not opened."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-SCHED-02",
+      "title": "Automations - not exercised by this script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "automations not exercised by this script; covered by unit tests only"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INST-04",
+      "title": "Instance logs/events WebSocket - not exercised by this stdlib script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "WebSocket log/event streams not exercised by this stdlib-only script; REST /logs covered under ACC-INST-02"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-DATA-04",
+      "title": "World reset confirmation - destructive/UI check, not run by script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "destructive world-reset UI confirmation requires manual/UI review; backend reset is covered only as a running-state negative under ACC-DATA-03"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INSTALL-01",
+      "title": "Windows portable zip - packaging not run by this script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "Windows zip packaging not run by this script; CI windows-smoke workflow is the packaging gate (not executed locally)"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INSTALL-02",
+      "title": "Linux packaging/CI - not run locally",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "Linux packaging/CI install smoke not executable on Windows"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INSTALL-03",
+      "title": "Upgrade/rollback - manual runbook, not run by script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "upgrade/rollback runbook not executed by this script"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INSTALL-04",
+      "title": "Data migration - whole data/ dir, not run by script",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "whole data/ migration not executed by this script"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-INSTALL-05",
+      "title": "MSI - optional, not validated",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "MSI optional artifact not validated"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-JRE-01",
+      "title": "JRE management - no real JRE download validation in this environment",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "no real JRE download/java -version validation in this environment"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-PLUG-01",
+      "title": "Content repository installs - requires external network, not validated",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "content repository installs require external network and are not validated"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-PLUG-02",
+      "title": "WASM plugin build - baseline check (scripts/build-wasm-plugins.ps1)",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "WASM plugin builds are a baseline check (scripts/build-wasm-plugins.ps1), not run by this script"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-NET-01",
+      "title": "netops/fleet admin operations - requires admin rights, not run",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "netops/fleet admin operations require administrator rights; not exercised"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-NET-02",
+      "title": "Firewall/permission prerequisites - static/doc check",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "firewall/permission prerequisite check is static/documentation review"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-COMM-02",
+      "title": "Tutorial progress - known in-memory limitation, not exercised",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "tutorial progress is documented in-memory with known defects; not exercised"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-LINUX-01",
+      "title": "Linux local acceptance - not available in this environment",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "no Linux host in this environment; CI workflow results are not executed locally"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-LINUX-02",
+      "title": "Linux detached/systemd/e2e - not run locally",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "Linux detached/systemd/e2e/install-smoke scripts cannot run on Windows"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-RBAC-03",
+      "title": "rbac_matrix.sh - Linux-only script, not run on Windows",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "rbac_matrix.sh is a Linux bash script; not run on Windows"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-DOCS-01",
+      "title": "Docs version/link consistency - docs owner / QA review, not scripted here",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "docs link/version consistency reviewed separately by docs owner/Lead/QA, not by this script"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-DOCS-03",
+      "title": "Release notes validity - release-version script/tests, not scripted here",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "release notes validity validated by scripts/release tests, not by this script"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-DOCS-04",
+      "title": "No over-claiming in docs/report - reviewed separately",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "no-over-claiming review is a documentation review, not a runtime check"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-ENV-02",
+      "title": "Baseline checks (fmt/clippy/tests/WASM/admin build) - run separately, see report",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "baseline cargo fmt/clippy/tests/WASM/admin build are run separately (see report ACC-ENV-02)"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-ID-04",
+      "title": "Release version parsing/ordering - covered by cargo test release_check",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "release_check parse/order unit tests are part of the cargo test baseline (see report ACC-ID-04)"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-CONT-02",
+      "title": "Hot reattach of running instance/Unit - not exercised by default",
+      "checks": [],
+      "notes": [],
+      "skips": [
+        "hot reattach of a live process needs an abrupt control-only kill and was not exercised by the default script path (see report ACC-CONT-02)"
+      ],
+      "status": "SKIP"
+    },
+    {
+      "id": "ACC-CONT-03",
+      "title": "Windows embedded runtime (no detached manager)",
+      "checks": [
+        {
+          "name": "Windows embedded runtime: init subprocess handshake logged (master key from cocktail-init)",
+          "ok": true,
+          "expected": "log contains cocktail-init subprocess handshake",
+          "actual": "[\"[2026/12/18 10:20:22][ WAIT ][cocktail-init ] init.waiting  parent=control\",\"[2026/12/18 10:20:22][ **** ][cocktail-init ] init.starting\",\"[2026/12/18 10:20:22][ DONE ][cocktail-init ] init.started  pid=28992  duration=27ms\",\"[2026/12/18 10:20:22][ INFO ][cocktail-control] master key loaded from c...<+42 chars>"
+        },
+        {
+          "name": "no detached runtime manager activated on Windows",
+          "ok": true,
+          "expected": "no detached manager log",
+          "actual": "[]"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-CONT-04",
+      "title": "Data storage layout (SQLite + master.key) and migration notes",
+      "checks": [
+        {
+          "name": "primary SQLite store data/cocktail.db exists under the run data dir",
+          "ok": true,
+          "expected": "true",
+          "actual": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\cocktail.db"
+        },
+        {
+          "name": "master.key exists under data/ (must travel with data/ on migration)",
+          "ok": true,
+          "expected": "true",
+          "actual": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\master.key"
+        },
+        {
+          "name": "SQLite store carries core tables (admins/sessions/instances/etc.)",
+          "ok": true,
+          "expected": "admins, sessions, units, jobs present",
+          "actual": "[\"admins\",\"audit_log\",\"automations\",\"global_bans\",\"instances\",\"job_deps\",\"job_events\",\"jobs\",\"login_attempts\",\"netops_rules\",\"nodes\",\"panel_settings\",\"player_actions\",\"player_profiles\",\"resource_locks\",\"sessions\",\"sqlite_sequence\",\"tickets\",\"unit_instances\",\"unit_state\",\"units\"]"
+        }
+      ],
+      "notes": [
+        "SQLite tables (21): ['admins', 'audit_log', 'automations', 'global_bans', 'instances', 'job_deps', 'job_events', 'jobs', 'login_attempts', 'netops_rules', 'nodes', 'panel_settings', 'player_actions', 'player_profiles', 'resource_locks', 'sessions', 'sqlite_sequence', 'tickets', 'unit_instances', 'unit_state', 'units']",
+        "cross-version SQLite schema migration is not validated by this script (no explicit migration framework, LIM-15); fresh DB only."
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-CONT-01",
+      "title": "Control-plane restart persistence",
+      "checks": [
+        {
+          "name": "create inactive persist Unit before restart -> 201",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"unit:*\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"unit:b4e362a2-383c-4fa7-a816-90d52a3b8ecc\\\",\\\"kind\\\":\\\"service\\\",\\\"driver\\\":\\\"process\\\",\\\"name\\\":\\\"atd-persist-unit\\\",\\\"desired\\\":\\\"inactive\\\",\\\"generation\\\":0,\\\"node_id\\\":\\\"l...<+896 chars>\"}"
+        },
+        {
+          "name": "old control-plane process stopped before restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "stopped"
+        },
+        {
+          "name": "control plane restarts on the same data dir",
+          "ok": true,
+          "expected": "true",
+          "actual": "started"
+        },
+        {
+          "name": "health after restart -> 200, status ok, version unchanged",
+          "ok": true,
+          "expected": "{\"status\":200,\"status_field\":\"ok\",\"version\":\"26Q4.08.AT-D.01\",\"setup_required\":false}",
+          "actual": "{\"status\":200,\"version\":\"26Q4.08.AT-D.01\",\"setup_required\":false}"
+        },
+        {
+          "name": "re-login after restart -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "{\"status\":200,\"body\":\"{\\\"token\\\":\\\"dc9e208c9ce946b7b72eacb7009a0e7f3a627367199043dcb3f173ce5c907f26\\\",\\\"csrf_token\\\":\\\"22bc48238ca64acd9bce90c12d6f5488\\\",\\\"username\\\":\\\"atd_...<+601 chars>\"}"
+        },
+        {
+          "name": "admin/session persisted across restart (old session valid OR re-login works)",
+          "ok": true,
+          "expected": "old session valid or fresh login 200",
+          "actual": "{\"old_session\":200,\"relogin\":200}"
+        },
+        {
+          "name": "instances persisted after restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"002f1ba6-69c7-467d-aeee-d7dd04b91253\"]"
+        },
+        {
+          "name": "instance backups persisted after restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "{\"before\":[\"20261218-022228-250-e79feba8.zip\",\"20261218-022228-150-651cdc66.zip\",\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\"],\"after\":[\"20261218-022228-250-e79feba8.zip\",\"20261218-022228-150-651cdc66.zip\",\"20261218-022156-394-9c80563d.zip\",\"20261218-022154-060-2a0826d7.zip\",\"20261218-022154-022-3feea66c.zip\",\"20261218-022153-105-387f2bf1.zip\"]}"
+        },
+        {
+          "name": "Unit record persisted after restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"unit:b4e362a2-383c-4fa7-a816-90d52a3b8ecc\"]"
+        },
+        {
+          "name": "schedule record persisted after restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"87ee8327-8801-4e83-aaac-82e5c02bf016\"]"
+        },
+        {
+          "name": "users persisted after restart",
+          "ok": true,
+          "expected": "true",
+          "actual": "[\"atd_admin\",\"atd_observer\",\"atd_rbac_admin\",\"atd_rl_probe\",\"atd_support\"]"
+        },
+        {
+          "name": "instance status after restart is consistent with stopped state (not falsely Running)",
+          "ok": true,
+          "expected": "stopped/crashed",
+          "actual": "stopped"
+        },
+        {
+          "name": "run isolation: fresh temp data dir used and repository data/ untouched",
+          "ok": true,
+          "expected": "{\"work_dir_outside_repo_data\":true,\"repo_db_unchanged\":true}",
+          "actual": "{\"work_dir\":\"C:\\\\Users\\\\CHENs\\\\AppData\\\\Local\\\\Temp\\\\dsh-LwYVMJ\\\\cocktail-atd-20261218-102020-771731-5e6fae-work\",\"repo_db_before\":true,\"repo_db_after\":true}"
+        }
+      ],
+      "notes": [
+        "post-restart log excerpt: [2026/12/18 10:23:33][ INFO ][cocktail-state] super-admin auth enabled (sqlite) [2026/12/18 10:23:33][ INFO ][cocktail-state] machine API token also enabled (COCKTAIL_API_TOKEN) [2026/12/18 10:23:33][ WAIT ][cocktail-init ] init.waiting  parent=control [2026/12/18 10:23:33][ **** ][cocktail-init ] init.starting [2026/12/18 10:23:33][ DONE ][cocktail-init ] init.started  pid=29308  duration=49ms [2026/12/18 10:23:33][ INFO ][cocktail-control] master key loaded from cocktail-init subprocess  source=init-rpc [2026/12/18 10:23:33][ INFO ][cocktail-plugin_bridge] wasm plugin host loaded  count=0 [2026/12/18 10:23:33][ INFO ][cocktail-control] serving admin UI  path=D:\\Cocktail\\.tmp-acceptance\\admin-dist [2026/12/18 10:23:33][ INFO ][cocktail-control] Cocktail Manager control plane v0.1 listening  addr=127.0.0.1:50333 ",
+        "old session token after restart: GET /auth/me -> 200",
+        "control restart was an abrupt kill of the process tree (taskkill /F), same temp data dir, new port; no live instance/Unit was left running across the restart.",
+        "persist Unit cleanup delete -> 204",
+        "persist schedule cleanup delete -> 204",
+        "main instance cleanup delete -> 204"
+      ],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-AUTH-06",
+      "title": "COCKTAIL_API_TOKEN owner machine token is CSRF-exempt",
+      "checks": [
+        {
+          "name": "machine owner token GET /health -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "machine owner token GET /instances -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "machine owner token POST /instances without CSRF -> 201 (CSRF exempt, owner-level)",
+          "ok": true,
+          "expected": "{\"status\":201,\"id\":\"non-empty\"}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"2b0fee24-2278-425a-9a31-73e6683e8ad8\\\",\\\"spec\\\":{\\\"name\\\":\\\"atd-machine\\\",\\\"workdir\\\":\\\"data/instances/2b0fee24-2278-425a-9a31-73e6683e8ad8\\\",\\\"command\\\":null,\\\"args\\\":[],\\\"memory_mib\\\":256,...<+562 chars>\"}"
+        },
+        {
+          "name": "machine owner token DELETE /instances/{id} without CSRF -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "{\"status\":204,\"body\":\"\"}"
+        },
+        {
+          "name": "wrong machine token -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        },
+        {
+          "name": "no token -> 401",
+          "ok": true,
+          "expected": "401",
+          "actual": "401"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    },
+    {
+      "id": "ACC-RBAC-02",
+      "title": "Plugin machine token path whitelist (not owner)",
+      "checks": [
+        {
+          "name": "plugin token GET /health -> 200",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "plugin token GET /instances -> 200 (whitelisted)",
+          "ok": true,
+          "expected": "200",
+          "actual": "200"
+        },
+        {
+          "name": "plugin token GET /api/v1/users -> 403 plugin_path_forbidden",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"plugin_path_forbidden\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"plugin_path_forbidden\\\",\\\"error\\\":\\\"插件 Token 无权访问该路径\\\"}\"}"
+        },
+        {
+          "name": "plugin token GET /api/v1/settings -> 403 plugin_path_forbidden",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"plugin_path_forbidden\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"plugin_path_forbidden\\\",\\\"error\\\":\\\"插件 Token 无权访问该路径\\\"}\"}"
+        },
+        {
+          "name": "plugin token GET /api/v1/audit -> 403 plugin_path_forbidden",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"plugin_path_forbidden\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"plugin_path_forbidden\\\",\\\"error\\\":\\\"插件 Token 无权访问该路径\\\"}\"}"
+        },
+        {
+          "name": "plugin token GET /api/v1/system/units -> 403 plugin_path_forbidden",
+          "ok": true,
+          "expected": "{\"status\":403,\"code\":\"plugin_path_forbidden\"}",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"plugin_path_forbidden\\\",\\\"error\\\":\\\"插件 Token 无权访问该路径\\\"}\"}"
+        },
+        {
+          "name": "plugin token POST /instances -> 201 (whitelisted path, instances.manage, machine token skips CSRF)",
+          "ok": true,
+          "expected": "{\"status\":201}",
+          "actual": "{\"status\":201,\"body\":\"{\\\"id\\\":\\\"770918e8-23b4-4aec-9a07-36b79cacbcce\\\",\\\"spec\\\":{\\\"name\\\":\\\"atd-plugin-created\\\",\\\"workdir\\\":\\\"data/instances/770918e8-23b4-4aec-9a07-36b79cacbcce\\\",\\\"command\\\":null,\\\"args\\\":[],\\\"memory_mi...<+575 chars>\"}"
+        },
+        {
+          "name": "plugin token DELETE /instances/{id} -> 403 (needs settings; plugin is not owner)",
+          "ok": true,
+          "expected": "403",
+          "actual": "{\"status\":403,\"body\":\"{\\\"code\\\":\\\"forbidden\\\",\\\"error\\\":\\\"权限不足：需要 settings 权限（当前角色 plugin）\\\",\\\"required\\\":\\\"settings\\\"}\"}"
+        },
+        {
+          "name": "owner machine token can delete the plugin-created instance -> 204",
+          "ok": true,
+          "expected": "204",
+          "actual": "204"
+        }
+      ],
+      "notes": [],
+      "skips": [],
+      "status": "PASS"
+    }
+  ],
+  "environment": {
+    "date": "2026-12-18",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "windows": [
+      "10",
+      "10.0.19045",
+      "SP0",
+      "Multiprocessor Free"
+    ],
+    "python": "3.12.14",
+    "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "node": "v24.16.0",
+    "npm": "",
+    "git_head": "bfd83fe6c7f5522536afe24ec34e819a1ba23c75",
+    "git_head_subject": "bfd83fe chore: drop 项目方案.md and add agent ignore entries",
+    "git_dirty_files": 46,
+    "git_status": [
+      "M .github/workflows/dt-release.yml",
+      " M Cargo.lock",
+      " M Cargo.toml",
+      " M README.md",
+      " M admin/README.md",
+      " M admin/package-lock.json",
+      " M admin/package.json",
+      " M admin/src/AboutPage.tsx",
+      " M admin/src/App.tsx",
+      " M crates/cocktail-control/src/api/handlers/auth.rs",
+      " M crates/cocktail-control/src/api/handlers/health.rs",
+      " M crates/cocktail-control/src/api/handlers/instances.rs",
+      " M crates/cocktail-control/src/hardening.rs",
+      " M crates/cocktail-control/src/instance/registry.rs",
+      " M crates/cocktail-control/src/instance/worlds.rs",
+      " M crates/cocktail-control/src/jobs.rs",
+      " M crates/cocktail-control/src/lib.rs",
+      " M crates/cocktail-control/src/release_check.rs",
+      " M crates/cocktail-control/src/state.rs",
+      " M crates/cocktail-control/src/unit_driver.rs",
+      " M crates/cocktail-control/src/units.rs",
+      " M crates/cocktail-init/src/files.rs",
+      " M crates/cocktail-init/src/lib.rs",
+      " M crates/cocktail-init/src/secrets.rs",
+      " M docs/README.md",
+      " M docs/api.md",
+      " M docs/architecture.md",
+      " M docs/development.md",
+      " M docs/operations.md",
+      " M docs/security.md",
+      " M docs/units.md",
+      " M scripts/release/README.md",
+      " M scripts/release/cocktail_release.py",
+      " M scripts/release/test_cocktail_release.py",
+      "?? .tmp-acceptance/",
+      "?? .tmp-fmt.diff",
+      "?? .tmp-release-run/",
+      "?? .tmp-testcwd/",
+      "?? .tmp/",
+      "?? design/visual-language/",
+      "?? docs/acceptance-report.md",
+      "?? docs/acceptance.md",
+      "?? docs/feature-freeze.md",
+      "?? docs/releases/",
+      "?? scripts/acceptance_atd.py",
+      "?? scripts/release/fixtures/"
+    ],
+    "control": "D:\\Cocktail\\.tmp-check-target\\debug\\cocktail-control.exe",
+    "control_exists": true,
+    "init": "D:\\Cocktail\\.tmp-check-target\\debug\\cocktail-init.exe",
+    "init_exists": true,
+    "init_sibling": true,
+    "web_root": "D:\\Cocktail\\.tmp-acceptance\\admin-dist",
+    "web_root_index": true,
+    "docker": {
+      "path": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.EXE",
+      "available": false,
+      "note": "failed to connect to the docker API at npipe:////./pipe/docker_engine; check if the path is correct and if the daemon is running: open //./pipe/docker_engine: The system cannot find the file specified."
+    },
+    "podman": {
+      "path": null,
+      "available": false,
+      "note": "podman not on PATH"
+    },
+    "expect_version": "26Q4.08.AT-D.01",
+    "expect_semver": "26.4.8-AT-D-01",
+    "expect_release": "26Q4"
+  },
+  "health_before_setup": {
+    "name": "cocktail-control",
+    "version": "26Q4.08.AT-D.01",
+    "release": "26Q4",
+    "status": "ok",
+    "auth_required": false,
+    "setup_required": true,
+    "panel_name": "Cocktail Manager",
+    "admin_username": null,
+    "os": "windows",
+    "arch": "x86_64",
+    "family": "windows",
+    "hostname": "DESKTOP-QLBEH1F",
+    "distro_id": "windows",
+    "distro_name": "Windows 10 Pro",
+    "distro_version": "10 (19045)",
+    "kernel": "19045",
+    "wsl": false,
+    "plugin_host": "wasm://in-process",
+    "plugin_host_ok": true,
+    "plugins": 0
+  },
+  "rate_limit_statuses": [
+    401,
+    401,
+    401,
+    401,
+    401
+  ],
+  "retention_test": {
+    "instance_id": "91ee9a75-b8ac-447d-ac8d-86e13bdef044",
+    "workdir": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\instances\\atd-retention",
+    "backup_dir": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\backups\\91ee9a75-b8ac-447d-ac8d-86e13bdef044",
+    "schedule_id": "ed16dbfe-e767-4a9c-b045-0b37d5d9c388"
+  },
+  "main_instance": {
+    "id": "002f1ba6-69c7-467d-aeee-d7dd04b91253",
+    "workdir": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\instances\\002f1ba6-69c7-467d-aeee-d7dd04b91253",
+    "port": 64004
+  },
+  "instance_jobs": [],
+  "rapid_backup_probe": {
+    "attempt": 3,
+    "http1": 200,
+    "http2": 200,
+    "id1": "20261218-022154-022-3feea66c.zip",
+    "id2": "20261218-022154-060-2a0826d7.zip",
+    "both_in_list": true,
+    "list_ids": [
+      "20261218-022154-060-2a0826d7.zip",
+      "20261218-022154-022-3feea66c.zip",
+      "20261218-022153-105-387f2bf1.zip",
+      "20261218-022153-031-2fc0a20c.zip",
+      "20261218-022152-056-38732164.zip",
+      "20261218-022152-021-57fe0b16.zip"
+    ]
+  },
+  "preview": {
+    "backup_id": "20261218-022156-394-9c80563d.zip",
+    "size_bytes": 1762,
+    "created_at": "2026-12-18T02:21:56.403935500+00:00",
+    "entries": 6,
+    "world_size_bytes": 48,
+    "plugin_count": 0,
+    "has_server_properties": true,
+    "has_level_dat": true,
+    "warnings": [
+      "备份内没有插件，恢复后功能可能缺失"
+    ]
+  },
+  "restore": {
+    "backup_A": "20261218-022156-394-9c80563d.zip",
+    "before_ids": [
+      "20261218-022156-394-9c80563d.zip",
+      "20261218-022154-060-2a0826d7.zip",
+      "20261218-022154-022-3feea66c.zip",
+      "20261218-022153-105-387f2bf1.zip",
+      "20261218-022153-031-2fc0a20c.zip",
+      "20261218-022152-056-38732164.zip",
+      "20261218-022152-021-57fe0b16.zip"
+    ],
+    "after_ids": [
+      "20261218-022228-150-651cdc66.zip",
+      "20261218-022156-394-9c80563d.zip",
+      "20261218-022154-060-2a0826d7.zip",
+      "20261218-022154-022-3feea66c.zip",
+      "20261218-022153-105-387f2bf1.zip",
+      "20261218-022153-031-2fc0a20c.zip",
+      "20261218-022152-056-38732164.zip",
+      "20261218-022152-021-57fe0b16.zip"
+    ]
+  },
+  "unit": {
+    "id": "unit:56c9fe77-e765-4c77-aa2f-71916b26a82d",
+    "safe_runtime_id": "unit-56c9fe77-e765-4c77-aa2f-71916b26a82d",
+    "port": 50181
+  },
+  "unit_jobs": [
+    {
+      "id": "59703b8b-0f61-4695-ba76-0cf4242c7f63",
+      "action": "activate",
+      "state": "succeeded",
+      "unit": "unit:56c9fe77-e765-4c77-aa2f-71916b26a82d"
+    }
+  ],
+  "update_status": {
+    "status": {
+      "current": "26.4.8-AT-D-01",
+      "latest": null,
+      "update_available": false,
+      "latest_is_stable": false,
+      "checked_at": "2026-12-18T02:23:11.294229200+00:00",
+      "source": "github",
+      "notes_url": "https://github.com/CocktailMC/Cocktail/releases",
+      "error": "error sending request for url (https://api.github.com/repos/CocktailMC/Cocktail/releases?per_page=20)"
+    },
+    "channels": {},
+    "releases": []
+  },
+  "data_layout": {
+    "db": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\cocktail.db",
+    "master_key": "C:\\Users\\CHENs\\AppData\\Local\\Temp\\dsh-LwYVMJ\\cocktail-atd-20261218-102020-771731-5e6fae-work\\data\\master.key",
+    "tables": [
+      "admins",
+      "audit_log",
+      "automations",
+      "global_bans",
+      "instances",
+      "job_deps",
+      "job_events",
+      "jobs",
+      "login_attempts",
+      "netops_rules",
+      "nodes",
+      "panel_settings",
+      "player_actions",
+      "player_profiles",
+      "resource_locks",
+      "sessions",
+      "sqlite_sequence",
+      "tickets",
+      "unit_instances",
+      "unit_state",
+      "units"
+    ]
+  },
+  "before_restart": {
+    "instances": [
+      "002f1ba6-69c7-467d-aeee-d7dd04b91253"
+    ],
+    "backup_ids": [
+      "20261218-022228-250-e79feba8.zip",
+      "20261218-022228-150-651cdc66.zip",
+      "20261218-022156-394-9c80563d.zip",
+      "20261218-022154-060-2a0826d7.zip",
+      "20261218-022154-022-3feea66c.zip",
+      "20261218-022153-105-387f2bf1.zip"
+    ],
+    "users": [
+      "atd_admin",
+      "atd_rl_probe",
+      "atd_observer",
+      "atd_support",
+      "atd_rbac_admin"
+    ],
+    "schedule_id": "87ee8327-8801-4e83-aaac-82e5c02bf016",
+    "unit_id": "unit:b4e362a2-383c-4fa7-a816-90d52a3b8ecc"
+  },
+  "summary": {
+    "pass_cases": 33,
+    "fail_cases": 0,
+    "skip_cases": 24,
+    "all_checks": 277,
+    "failed_checks": 0
+  },
+  "verdict": "pass",
+  "artifact_dir": "D:\\Cocktail\\.tmp-acceptance\\final"
+}

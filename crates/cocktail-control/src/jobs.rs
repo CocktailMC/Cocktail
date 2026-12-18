@@ -813,6 +813,39 @@ fn pending_jobs(state: &SharedState) -> anyhow::Result<Vec<Job>> {
     Ok(jobs)
 }
 
+/// 把仍停留在 `unknown` 的 Job 按**当前**观测状态再收敛一次（由 reconcile 周期调用）。
+///
+/// `recover()` 只在控制面启动时执行一次；如果当时实例/Unit 还处于 `starting`/
+/// `stopping` 等过渡态（例如远端节点尚未上报、init 暂时不可达），`resolve_unknown`
+/// 会返回 `None` 并让 Job 永久停在 `unknown`。之后实例真正变成 running/stopped
+/// 时，这里负责补做延迟收敛；仍无法判定的继续保持 unknown（可取消、不自动重放）。
+pub async fn converge_unknown(state: &SharedState) {
+    let jobs: Vec<Job> = {
+        let Ok(conn) = state.db.try_conn() else {
+            return;
+        };
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'unknown' ORDER BY created_at ASC"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return;
+        };
+        let rows = stmt.query_map([], read_job);
+        match rows {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "jobs: unknown convergence scan failed");
+                return;
+            }
+        }
+    };
+    for mut job in jobs {
+        if let Err(err) = recover_job(state, &mut job).await {
+            tracing::warn!(job = %job.id, error = %err, "job convergence failed");
+        }
+    }
+}
+
 async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
     const INTERRUPTED_CANCEL: &str = "control restarted during cancellation";
     let previous = job.state;
@@ -1505,6 +1538,74 @@ mod tests {
             get(&conn, &stale.id).unwrap().unwrap().state,
             JobState::Unknown
         );
+    }
+
+    /// B-07 回归：控制面重启收敛时实例仍处于过渡态（Starting），Job 会停在
+    /// Unknown；等实例真正变成 Running 后，reconcile 周期里的 converge_unknown
+    /// 必须把它补收敛为终态，而不是永久 Unknown。
+    #[tokio::test]
+    async fn unknown_activate_job_converges_after_instance_state_is_observable() {
+        let (_tmp, state) = state().await;
+        let id = "inst-converge";
+        let mut inst = crate::instance::Instance::with_id(
+            id.into(),
+            crate::instance::InstanceSpec {
+                name: id.into(),
+                workdir: format!("data/instances/{id}"),
+                command: None,
+                args: Vec::new(),
+                memory_mib: 1024,
+                core: "vanilla".into(),
+                port: 25599,
+                auto_restart: false,
+                eula_accepted: false,
+                webhook_url: None,
+                runtime: crate::instance::RuntimeKind::Process,
+                docker_image: None,
+                cpu_limit: None,
+                tags: Vec::new(),
+                group: None,
+                node_id: "local".into(),
+                desired_running: true,
+                backup_keep: 7,
+                backup_hour: None,
+                java_major: None,
+                mc_version: None,
+            },
+        );
+        inst.status = crate::instance::InstanceStatus::Starting;
+        state.instances.write().await.insert(id.into(), inst);
+
+        let mut job = Job::new(
+            "unknown-inst-1",
+            "service:inst-converge",
+            JobAction::Activate,
+            1,
+            "activate:inst-converge:1",
+            None,
+        );
+        job.start().unwrap();
+        job.finish(JobState::Unknown, None, None).unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &job).unwrap();
+        }
+
+        // 过渡态无法判定：保持 unknown，不写终态。
+        converge_unknown(&state).await;
+        {
+            let conn = state.db.try_conn().unwrap();
+            let job = get(&conn, "unknown-inst-1").unwrap().unwrap();
+            assert_eq!(job.state, JobState::Unknown);
+        }
+
+        // 实例真正启动成功后，下一轮收敛应给出 Succeeded。
+        state.instances.write().await.get_mut(id).unwrap().status =
+            crate::instance::InstanceStatus::Running;
+        converge_unknown(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let job = get(&conn, "unknown-inst-1").unwrap().unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
     }
 }
 

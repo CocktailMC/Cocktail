@@ -1,6 +1,6 @@
 # Unit / Job / Driver
 
-> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）B.4/D.4/M 章与源码抽查。
+> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）B.4/D.4/M 章、`.review/修复报告.md` 与源码抽查；本轮 Windows 验收见 [acceptance-report.md](./acceptance-report.md)。
 > 标注：**未验证** = 静态可见但本轮未实测；**有缺陷** = 可用但有已知边界问题。
 
 ## 1. Unit 是什么
@@ -70,9 +70,9 @@ observed(unit_state):
 
 - **创建/更新语义**：`create` 或 `PUT` 时 `desired=active` 会真正触发 activate Job（B-15 已修，本轮抽查确认）；PUT 把 `desired` 从 inactive 改 active 同样触发。
 - **运行中禁止热改 spec/node**：需先 `deactivate`；`desired` 变更本身允许（会触发对应 Job）。
-- **停止语义**：默认优雅；`process` 超 `grace_secs` 后补 force；`container` 的 stop 失败仍可能写 inactive（B-03，**未复核**）。
+- **停止语义**：默认优雅；`process` 超 `grace_secs` 后补 force；`container` 的 stop 失败保留 `failed` + last_error，不伪装 `inactive`（B-03 已修）；`DELETE` 默认 409/502，`?force=true` 才删并审计；真实容器未实测。
 - **健康检查**：仅 TCP connect 成功（最多 5s，200ms 间隔），未就绪不写 `healthy`；无 HTTP/自定义探针。
-- **自动重启**：reconcile 按 `UnitSpec.restart.policy`（`never`/`on-failure`/`always`，默认 `on-failure`，`max_attempts` 默认 3）指数退避 2/4/8…上限 60s，单周期最多 5 次；attempts 只在进程内存，控制面重启清零。
+- **自动重启**：reconcile 按 `UnitSpec.restart.policy`（`never`/`on-failure`/`always`，默认 `on-failure`，`max_attempts` 默认 3）指数退避 2/4/8…上限 60s，单周期最多 5 次；attempts 只在进程内存，控制面重启清零；崩溃循环不因单次“启动成功”清零 attempts，连续稳定存活 60s 才重置预算（显式 activate 重新获得预算）。
 - **可观测性**：`GET /system/units/{id}/logs`（读 `data/logs/<safe_id>.console.log`，`tail` 1–2000，默认 200）；**无指标**（B-08 部分修复）。
 
 ## 4. Job
@@ -207,12 +207,12 @@ curl -s -X POST "$API/system/units" \
 | `units` 是 instances 投影 | B-17 仍存在，实例不可经 Unit API 修改 |
 | 容器 Unit 未实测 | attach/stop/podman/workdir 均**未验证** |
 | 容器日志采集 | 无（B-08 部分修复） |
-| 容器 stop 失败仍写 inactive | **有缺陷**（B-03 未复核） |
+| 容器 stop 失败语义 | stop 失败保留 `failed` + last_error，不伪装 `inactive`（B-03 已修）；`DELETE` 默认 409/502，`?force=true` 才删并审计；**真实容器未实测** |
 | 容器名 32 bit 前缀碰撞 | 未见修复（B-09） |
 | 控制面重启后 Job 状态 | `cancelled`/`unknown` 收敛，`unknown` 需换 key 重试 |
 | restart attempts | 仅进程内，重启清零；上限单周期 5 次 |
 | `stop_mode` 对容器只是预算 | 运行时仍 stop+remove |
-| Windows process Unit | 历史 100% 失败已修（路径安全化），**无回归测试证据** |
+| Windows process Unit | 历史 100% 失败已修（`safe_instance_id` 路径安全化 + 单元测试）；AT-D 在 Windows 上做了 process Unit 生命周期验收，结果见 [acceptance-report.md](./acceptance-report.md)（以报告为准，不在本文预写“通过”） |
 
 ## 8. 相关文档
 

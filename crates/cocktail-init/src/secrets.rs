@@ -110,12 +110,10 @@ mod tests {
     use std::fs;
 
     /// `get_master_key` 用进程级 cwd 解析 `data/master.key`；测试并行执行时
-    /// 两个用例会互相切换 cwd 造成 flake（CI 曾出现）。这里串行化所有改 cwd
-    /// 的用例。
-    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
+    /// 两个用例会互相切换 cwd 造成 flake（CI 曾出现）。所有改 cwd 的用例
+    /// （含 files.rs 中的备份/恢复用例）共用 crate 级 `CWD_LOCK` 串行化。
     fn cwd_guard() -> std::sync::MutexGuard<'static, ()> {
-        CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+        crate::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     #[test]

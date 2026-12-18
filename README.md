@@ -9,7 +9,7 @@
 
 <p align="center">
   单机多实例的 Minecraft 控制面，兼通用 Unit 平台<br>
-  <sub>Developer Preview · 26.4.11-DP · Apache-2.0</sub>
+  <sub>AT-D（Developer Acceptance Testing）· 26Q4.08.AT-D.01 · Apache-2.0</sub>
 </p>
 
 <p align="center">
@@ -21,15 +21,30 @@
   <img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Docker/docker1.svg" alt="Docker" height="30">
 </p>
 
-Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后端管理进程、容器、文件、备份与 JRE，React 管理端提供 Web 界面与实时事件通道，数据保存在本机 SQLite，不依赖外部数据库。
+Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后端管理进程、容器、文件、备份与 JRE，React 管理端提供 Web 界面与实时事件通道；实例 / Unit / Job / 审计等主数据保存在本机 SQLite（计划任务仍存于 `data/state.json`），不依赖外部数据库。
 
 - **控制面 + 管理端**：`cocktail-control`（Axum 0.8 + SQLite）提供 HTTP/WebSocket API、鉴权与静态站点；`admin/` 是 React SPA。
 - **单机多实例**：一台机器管理多个实例；控制面重启后热接管仍在运行的进程/容器，不把运行中实例误报为已停止。
 - **通用 Unit 平台**：Minecraft 之外的长期服务可以按 `process` / `container` Driver 作为 Unit 管理，动作经 Job 状态机执行。
 - **Windows 与 Unix 双形态**：Windows 用 embedded runtime + 命名管道；Unix 默认 detached runtime + systemd 双服务。
-- **当前阶段**：Developer Preview，多节点与容器路径仍是半成品，没有 HA；已知限制见下文，不要按生产级高可用产品评估。
+- **当前阶段**：AT-D（Developer Acceptance Testing，开发者验收测试）。**功能冻结自 2026-12-17 起生效**，只接受缺陷 / 安全 / 数据完整性 / 兼容性 / 验收与文档修复及经维护者批准的例外（见 [docs/feature-freeze.md](docs/feature-freeze.md)）。目标版本 `26Q4.08.AT-D.01` **尚未发布**，最新公开版本为 `v26Q4.07.DT.01`；多节点与容器路径仍是半成品，没有 HA，不要按生产级高可用产品评估。
 
-版本由发布流水线从 git tag 计算并注入 `Cargo.toml` / `admin/package.json` 与 `/health`；本地工作树版本固定为 `26.4.11-DP`。
+版本由发布流水线从 git tag 计算并注入 `Cargo.toml` / `admin/package.json` 与 `/health`；本地工作树 semver 为 `26.4.8-AT-D-01`（映射到产品版本 `26Q4.08.AT-D.01`）。发布 / 打 tag 由维护者在 GitHub Actions 手动执行，见 [docs/development.md](docs/development.md)。
+
+---
+
+## 阶段与验收（AT-D）
+
+| 材料 | 内容 |
+|:---|:---|
+| [docs/feature-freeze.md](docs/feature-freeze.md) | 冻结日期（2026-12-17）、AT-D 冻结范围、延期项、允许 / 禁止的变更、冻结例外流程与 AT / BT 冻结关系 |
+| [docs/acceptance.md](docs/acceptance.md) | AT-D 验收计划与矩阵：检查 ID、预期行为、方法、证据位置、Windows / Linux 口径、退出标准、已接受限制与升级 / 迁移检查 |
+| [docs/acceptance-report.md](docs/acceptance-report.md) | Windows 本机验收的实际结果、缺陷与结论（QA 维护；结果不复制到计划文档） |
+| [docs/releases/26Q4.08.AT-D.01.md](docs/releases/26Q4.08.AT-D.01.md) | 本版本发布说明：变更、已知问题、升级注意与 AT-D 入口批准行（也是 GitHub Release 正文来源） |
+
+- AT-D 入口已获维护者批准（2026-12-17）；Windows 开发者验收最终结果 **33 PASS / 0 FAIL / 24 SKIP**（277/277 checks），验收提交 `039b9de` 已推送到 `main`，CI 检查全绿（[报告](docs/acceptance-report.md)）。但 **tag / GitHub Release 尚未创建**；发布需维护者在 Actions 手动运行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）。
+- 本环境只有 Windows：**不声称** Docker / Podman 已真实验证，也**不声称** Linux 已本地验证；Linux 仅有 CI `ubuntu-latest` 的测试与工作流覆盖。验收环境边界见 [docs/acceptance.md](docs/acceptance.md)。
+- README 的能力表区分“AT-D 冻结范围内”的能力与其已知缺陷；“冻结范围外 / 延期”单列，不作为 AT-D 通过条件。
 
 ---
 
@@ -47,7 +62,9 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 
 ## 能力总览
 
-状态口径：**可用** = 已实现且主路径可用；**有缺陷** = 可用但存在已知语义/边界问题；**仅检测** = 只读能力；**未接线** = 代码在 `experimental/`，不参与编译。未列出的能力不作承诺。
+状态口径：**可用** = 已实现且主路径可用；**有缺陷** = 可用但存在已知语义/边界问题；**仅检测** = 只读能力；**未接线** = 代码在 `experimental/`，不参与编译；**延期** = 明确不在 AT-D 验收范围。未列出的能力不作承诺。
+
+下面各表是 **AT-D 冻结范围内**的能力（验收对象，见 [docs/feature-freeze.md](docs/feature-freeze.md) 与 [docs/acceptance.md](docs/acceptance.md)）。范围内的“有缺陷”项是已知问题，不因进入 AT-D 而消失；实际验证状态与缺陷处置以 [docs/acceptance-report.md](docs/acceptance-report.md) 为准。冻结范围外的内容单列在“冻结范围外 / 延期”中，不作为 AT-D 通过条件。
 
 ### 实例与运维
 
@@ -58,8 +75,8 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 | 控制台 WebSocket + 命令 + 事件中心 | 可用 | 断线自动重连并回填日志；`/events/ws` 推送状态、指标与下载进度 |
 | 指标 | 可用 | CPU / 内存 / 玩家数；TPS 依赖核心输出，Vanilla 常取不到 |
 | 文件管理 | 可用 | 浏览 / 编辑 / 上传 / 下载 / mkdir；上传下载全量内存缓冲，body 上限 2 GiB |
-| 世界与备份 | 有缺陷 | 导出写 `data/exports/`，与备份隔离；世界重置直接删目录、无二次确认；备份为本地 zip，恢复 staging → rename → 回滚，恢复前快照未验证 |
-| 计划任务与自动化 | 可用 | 定时备份 / 重启 / 指令；失败按 60s 重试，连续 5 次自动停用并写审计（健康状态仅进程内） |
+| 世界与备份 | 有缺陷 | 导出与下载都写 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；恢复要求实例已停止，先做运行时观测与自动快照（快照失败取消恢复；快照不覆盖被恢复的备份），先完整解压再原子替换、失败回滚；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID（400 `非法备份名`）；世界重置 API 仍直接删目录、无服务端确认（管理端要求输入名称）；备份仅本地 zip，大文件全量内存缓冲 |
+| 计划任务与自动化 | 可用 | 定时备份 / 重启 / 指令；失败按 60s 重试，连续 5 次自动停用并写审计 / 面板事件；**`schedules` 及 `next_run` / `enabled` 只存 `data/state.json`（无 SQLite 表，缺失 / 损坏会丢计划）**；失败计数与健康状态仅进程内（重启清零） |
 | 玩家管理 | 可用 | kick / ban / op / 白名单 / RCON；玩家名与 RCON 命令动词已加白名单校验 |
 
 ### 通用 Unit 与 Job
@@ -94,12 +111,29 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 | 能力 | 状态 | 说明 |
 |:---|:---|:---|
 | 多节点 Agent / 节点页 | 有缺陷 | 心跳 + 命令下发；无 seq/ack 持久化、无心跳超时、agent 重启不 adopt；节点离线 120s 回收 Starting/Stopping |
-| 更新检查 | 仅检测 | `/update/status` 与资产列表；无自动升级 |
+| 更新检查 | 仅检测 | `/update/status` 与资产列表；无自动升级，`cocktail update --channel=` 不存在 |
 | 视频教程 | 有缺陷 | 进度为内存态，列表进度恒 0 |
 | 社区（封禁 / 工单 / 排行榜） | 可用 | 玩家自助门户未实现 |
-| JRE 管理 | 可用 | 下载 / 部署 / 缓存命中时 `java -version` 校验 |
+| JRE 管理 | 可用 | 下载 / 部署 / 缓存命中时 `java -version` 校验；本环境未做真实 JRE 下载验证 |
 
 **未接线能力**：自定义 RBAC、SSO/OIDC/LDAP、workflow 引擎、内容寻址备份与 S3/WebDAV、Prometheus/告警/诊断、Webhook 重试、OpenAPI 生成、i18n 等代码位于 [`experimental/`](experimental/README.md)，不参与编译，产品中不可用。
+
+### 冻结范围外 / 延期（不作为 AT-D 通过条件）
+
+| 项 | 现状 / 原因 | 计划节点 |
+|:---|:---|:---|
+| P3b 原生 Unit 主数据、创建 / 编辑表单 | `units` 仍是 `instances` 的只读投影；Unit 页为只读控制台 | 后续版本线 |
+| 多节点 / Agent 加固 | 命令 seq/ack 无持久化、无心跳超时、agent 重启不 adopt；节点离线 120s 回收 `Starting` / `Stopping` | AT / BT-D |
+| Docker / Podman 全量验证 | 本环境无 Docker / Podman；容器实例与 `container` Unit 的 attach stdin、stop+remove、podman 兼容、workdir 绝对路径、日志采集均**未实测**，代码修复不等于已验证 | BT-D |
+| `experimental/` 模块接线 | 自定义 RBAC、SSO / OIDC / LDAP、workflow、S3 / WebDAV、内容寻址备份、Prometheus / 告警 / 诊断、Webhook 重试、OpenAPI、i18n 不参与编译 | 后续版本线 |
+| SSO / RBAC 扩展、S3 / WebDAV 备份 | 未接线；备份只支持本地 zip | 后续版本线 |
+| 高可用（HA）、多副本、事务 DAG、Allocator | SQLite 单文件存储，无 HA | 路线图 |
+| 自动升级 | 更新检查仅检测，无下载 / 安装 / 回滚闭环 | 后续版本线 |
+| 社区玩家自助门户 | 未实现 | 后续版本线 |
+| Unit Driver 表单、依赖图、Job 时间线（P7） | 未实现 | 后续版本线 |
+| Linux 本地验收 | 本环境只有 Windows；Linux 仅有 CI `ubuntu-latest` 测试与工作流定义 | AT / BT-D |
+| MSI 完整安装验证 | MSI 为可选产物、需 WiX；CI 不作为门禁 | RC-D |
+| 视频教程进度持久化、默认监听收紧、`?token=` 短时票据、登录锁定落库、Windows 密钥 ACL、插件签名、自实现加密第三方审计 | 评审 P2 / 安全边界项，未纳入 AT-D 范围修复 | AT / BT / RC-D |
 
 ---
 
@@ -147,6 +181,10 @@ Windows（便携 zip）：
 | [docs/units.md](docs/units.md) | Unit / Job / Driver 概念、schema 与调用示例、限制 |
 | [docs/api.md](docs/api.md) | API 认证头、错误码、端点分组与 WebSocket |
 | [docs/development.md](docs/development.md) | 工具链、构建、测试、lint、CI、打包、版本与发布流程 |
+| [docs/feature-freeze.md](docs/feature-freeze.md) | AT-D 功能冻结：范围、延期项、允许 / 禁止变更、例外流程、与 AT / BT 冻结关系 |
+| [docs/acceptance.md](docs/acceptance.md) | AT-D 验收计划与矩阵、退出标准、已接受限制、Windows / Linux 差异、升级 / 迁移检查 |
+| [docs/acceptance-report.md](docs/acceptance-report.md) | AT-D 验收执行结果、缺陷与结论（QA 维护） |
+| [docs/releases/26Q4.08.AT-D.01.md](docs/releases/26Q4.08.AT-D.01.md) | 本版本发布说明（变更、已知问题、升级注意、批准行） |
 | [admin/README.md](admin/README.md) | 管理端技术栈、脚本、目录结构、页面清单与注意事项 |
 | [experimental/README.md](experimental/README.md) | 未接线模块清单与接入约定 |
 
@@ -167,7 +205,7 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 ```
 
 - 启动链路：数据库 → hydrate → 拉起运行时 → 认回运行中实例 → Job 恢复 → 启动调度器/reconciler → 挂载路由与静态站点 → 监听 `COCKTAIL_BIND`（默认 `0.0.0.0:11011`）。
-- 默认数据库 `data/cocktail.db`（SQLite，20 张表）；`data/state.json` 只是兼容快照，启动时 SQLite 优先、JSON 仅用于迁移；静态站点按 `COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录解析。
+- 主存储为 `data/cocktail.db`（SQLite，20 张表：实例 / Unit / Job / 审计等），启动时 SQLite 优先。**但计划任务（`schedules` 及其 `next_run` / `enabled`）仍只存于 `data/state.json`**：它不只是“兼容快照 / 仅迁移用”，`state.json` 缺失或损坏会丢计划任务，备份 `data/` 时必须包含它。`state.json` 写入已改为 tmp + rename 原子替换（AT-D）。静态站点按 `COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录解析。
 
 细节见 [docs/architecture.md](docs/architecture.md)。
 
@@ -179,9 +217,9 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 |:---|:---|
 | 密码 | Argon2id（默认参数）+ 随机盐；密码至少 8 字符、字节长度上限 128 |
 | 会话 / CSRF | 会话 token = 两个 UUIDv4 simple 拼接，12 天 TTL；HttpOnly + SameSite=Strict Cookie；`COCKTAIL_COOKIE_SECURE=1` 时追加 `Secure`；非机器写请求必须带 `X-Cocktail-CSRF`，CSRF token（一个 UUIDv4 simple）存 localStorage |
-| 2FA / 限流 | TOTP（RFC 6238），±1 窗口、恒定时间比较，关闭需密码 + 验证码；同一 IP + 用户名 5 次失败/10 分钟锁定 15 分钟（内存态），另有 5 突发、0.2/s 回填的令牌桶 |
+| 2FA / 限流 | TOTP（RFC 6238），±1 窗口、恒定时间比较；关闭需密码 + 验证码；已启用时不能直接重新绑定（先关闭再 setup）；同一 IP + 用户名 5 次失败/10 分钟锁定 15 分钟（内存态），另有 5 突发、0.2/s 回填的令牌桶 |
 | 随机数 / 加密 | 依赖 CSPRNG（`rand_core::OsRng` / uuid v4 的 getrandom）；自实现 ChaCha20-Poly1305（含 RFC 测试向量，未经第三方审计）；每部署独立 `master.key`，passphrase 模式另有独立 `master.salt` |
-| RBAC / Token | 五档角色 + 受限 `plugin` 角色，未知角色回退 `view`；角色变更在重新登录后生效；`COCKTAIL_API_TOKEN` 命中即 owner 身份并跳过 CSRF，插件 Token 只映射受限 `plugin` 角色与路径白名单 |
+| RBAC / Token | 五档角色 + 受限 `plugin` 角色，未知角色回退 `view`；`POST /fleet/bulk` 的 `delete` 额外要求 `settings`（仅 admin / superadmin），其余批量启停要求 `stop`；角色变更在重新登录后生效；`COCKTAIL_API_TOKEN` 命中即 owner 身份并跳过 CSRF，插件 Token 只映射受限 `plugin` 角色与路径白名单 |
 | 出站 HTTP | 仅允许 https；拒绝 localhost/私网/metadata；DNS 解析后再校验（防 rebinding）；重定向最多 8 跳且逐跳校验；更新检查与 JRE 下载为已知例外 |
 | 审计 / 备份恢复 | 审计双写 SQLite `audit_log`（主查询）与 `data/audit.jsonl`（兼容）；恢复先解压到 `.cocktail/tmp` staging，成功后 rename 替换，失败回滚，备份与导出目录分离 |
 
@@ -200,7 +238,7 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 ```
 data/
   cocktail.db          # SQLite 主存储：管理员/会话/实例/units/jobs/audit 等 20 张表；audit.jsonl 为双写审计文件
-  state.json           # 兼容快照（SQLite 优先，仅迁移用）
+  state.json           # 兼容快照；计划任务（schedules / next_run / enabled）的唯一存储，必须备份（AT-D 起原子写入）
   master.key / master.salt   # 加密主密钥；passphrase 模式的每部署独立盐
   .plugin-token / plugin-state.json   # 插件机器 Token（Unix 0600）与启停状态
   runtime.sock / runtime.disabled     # detached manager socket 与 stop-runtime 标记
@@ -239,19 +277,27 @@ Cocktail/
 
 ---
 
-## 已知限制（Developer Preview）
+## 已知限制与已接受风险（AT-D）
+
+以下限制在 AT-D 冻结期间仍然存在，已记录为已接受限制或待验收项；完整清单、退出标准与处置见 [docs/acceptance.md](docs/acceptance.md) 与 [docs/acceptance-report.md](docs/acceptance-report.md)。Windows 已执行范围的最终验收结果为 **33 PASS / 0 FAIL / 24 SKIP**（2026-12-18）；以下限制与 24 个 SKIP 项属于尚未关闭的验证缺口，不代表全部验收项已通过。
 
 - **多节点是半成品**：命令 seq/ack 无持久化、无心跳超时判定、agent 重启后不接管运行中实例；节点离线超过 120s 会把 Starting/Stopping 回收为失败态。
 - **无 HA**：SQLite 单文件存储，多副本 / 事务 DAG / Allocator 仍在路线图中。
-- **容器路径未实测**：attach stdin、`stop+remove`、workdir 绝对路径、podman 兼容性均未在真实容器回归验证。
-- **Unit 健康检查有限**：只有 TCP 就绪探针，没有 HTTP/进程级健康检查；重启计数只在进程内。
-- **备份只支持本地 zip**：S3/WebDAV/内容寻址备份在 `experimental/` 未接线；“恢复前自动快照”未验证。
-- **调度与 Job**：取消是 best-effort，运行时侧操作可能继续完成；计划任务失败会 60s 重试、连续 5 次自动停用并写审计，但失败历史只在进程内存（重启清零）。
+- **容器路径未实测**：attach stdin、`stop+remove`、workdir 绝对路径、podman 兼容性均未在真实容器回归验证；不作为 AT-D 通过条件，延期至 BT-D。
+- **Unit 健康检查有限**：只有 TCP 5s 就绪探针，没有 HTTP/进程级健康检查；重启 attempts 只在进程内（控制面重启清零）。Units / Jobs 管理端为只读控制台，无创建 / 编辑表单（P3b / P7 未做）。
+- **备份只支持本地 zip**：S3/WebDAV/内容寻址备份在 `experimental/` 未接线；恢复前自动快照已实现（工作目录不存在时跳过，失败则取消恢复；快照不会覆盖被恢复的备份），实际验证状态见验收报告；导出与下载都落 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID；大文件仍全量内存缓冲。
+- **计划任务依赖 `state.json`**：`schedules` 及其 `next_run` / `enabled` 目前只存于 `data/state.json`，没有对应 SQLite 表；`state.json` 缺失或损坏会丢计划任务，必须随 `data/` 一起备份。写入已改 tmp + rename 原子替换，降低截断风险，但不等于 SQLite 级持久化。
+- **调度与 Job**：取消是 best-effort，运行时侧操作可能继续完成；计划任务失败会 60s 重试、连续 5 次自动停用并写审计 / 面板事件，但失败计数与健康状态只在进程内存（重启清零）；`next_run` / `enabled` 只持久化在 `data/state.json`。
+- **实例崩溃自动重启**：开启 `auto_restart` 的实例崩溃后固定 2s 重启，无退避与尝试上限（A-15，未复核）；Unit 的指数退避不适用于实例。Windows 启动前磁盘预检走 `df`，会静默失效（A-16，未复核）。
 - **审计覆盖未穷举**：主要写操作已覆盖，但没有“每条写路由必审计”的证明。
-- **文件与大对象**：上传/下载全量内存缓冲，大文件有 OOM 风险。
-- **默认明文监听**：默认 `0.0.0.0:11011`，仅适合本机或受信内网。
-- **Windows 差异**：Windows 无 detached runtime；防火墙与踢连接需管理员；进程 Unit 的 Windows 路径问题已修复（有 `unit_driver` 单测，Windows CI 跑 `cargo test -p cocktail-control`），但无端到端 Windows Unit 启动断言。
-- **前端**：巨型单文件 `App.tsx`、权限快照需重新登录才刷新、部分页面存在未复核的体验问题。
+- **文件与大对象**：上传/下载全量内存缓冲，大文件有 OOM 风险；世界下载读入内存后删除。
+- **默认明文监听**：默认 `0.0.0.0:11011`，仅适合本机或受信内网；对外部署应绑定 `127.0.0.1` 并前置 TLS 反代。`?token=` 可能进入日志，Cookie `Secure` 需手动开启。
+- **Windows 差异**：Windows 无 detached runtime（embedded 运行时，控制面退出会带走 `cocktail-init` 子进程）；防火墙与踢连接需管理员；IPv6 即时踢连接缺失。进程 Unit 的 Windows 路径问题已修复（有 `unit_driver` 单测与 Windows CI），端到端 Windows process Unit 验收结果见 [docs/acceptance-report.md](docs/acceptance-report.md)。
+- **Linux 差异**：本环境只有 Windows，Linux 未做本地验收；Linux 仅有 CI `ubuntu-latest` 单测与工作流覆盖；aarch64 仅打包脚本支持、未实测。detached runtime / systemd 双服务的行为见 [docs/operations.md](docs/operations.md)。
+- **JRE 与真实实例**：本环境未做真实 JRE 下载 / `java -version` 校验与真实 Minecraft 启动 / 停止端到端验证；netops 管理员路径与 MSI 安装未验证。
+- **升级与迁移**：跨版本 SQLite schema 迁移无显式 migration 框架，反向兼容未验证；升级 / 回滚前必须备份 `data/`（含 `master.key`）。
+- **安全边界**：插件包无签名；插件 Token 为宿主级受限 `plugin` 角色，无每插件 scope；Windows 密钥无 ACL 加固；自实现加密未经第三方审计；登录锁定为内存态。
+- **前端**：巨型单文件 `App.tsx`、权限快照需重新登录才刷新、部分页面存在未复核的体验问题；视频教程进度为内存态、列表进度恒 0。
 
 ---
 

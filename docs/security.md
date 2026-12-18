@@ -1,6 +1,6 @@
 # Cocktail 安全模型
 
-> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）G/M 章与源码抽查。
+> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）G/M 章、`.review/修复报告.md` 与 AT-D 验收期间的代码修正。
 > 只描述**当前代码真实存在**的机制；`experimental/` 中的 SSO/OIDC、自定义 RBAC、恢复码等一律不写入。
 > 标注：**未验证** = 静态可见但本轮未实测；**仍存在** = 已知风险尚未修复。
 
@@ -54,6 +54,7 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 | `plugin` | 受限：`/instances*` 全量、`/nodes` 只读、`/events` 只读、`/tutorials`、`/health`；可创建/更新实例（GameOps 需要），删除实例仍需 `settings` | 其余路径 403（`plugin_path_forbidden`） |
 
 - 权限词按路由计算（`lib.rs::required_perm`），常见词：`view`、`start`、`stop`、`console`、`files.read/write`、`plugins(.read/.install)`、`players(.detail/.kick/.ban/.pardon/.op/.deop/.whitelist/...)`、`rcon(.setup)`、`backups(.read)`、`settings`、`instances.manage`、`automations`、`netops.view/write`、`nodes(.manage)`、`users`、`2fa.manage`。
+- **批量删除需要 `settings`**：`POST /api/v1/fleet/bulk` 的 `action=delete` 在 handler 内额外检查 `settings`（与 `DELETE /instances/{id}` 一致），因此只有 `admin` / `superadmin` 可以批量删除；`start` / `stop` / `restart` 仍按 `stop` 权限（`support` 等可启停）。中间件对 `/fleet/bulk` 只查 `stop`，删除权限由 handler 补齐。
 - **角色变更在下次登录后生效**：前端权限快照来自登录响应，后端每次请求实时按 role 计算。
 - 注意：`admin` 没有 `nodes.manage`，不能增删节点；`support` 没有 `netops.write`；`developer` 没有玩家类权限。
 
@@ -62,6 +63,7 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 - RFC 6238 TOTP，验证窗 ±1 步；比较用恒定时间函数 `ct_eq`。
 - 端点：`/auth/2fa/setup`、`/auth/2fa/verify`、`/auth/2fa/status`、`/auth/2fa/disable`；写操作需 `2fa.manage`（`superadmin` 才有）。
 - 关闭 2FA 需要**密码 + 当前 TOTP**，失败写审计（修复了"被劫持会话可直接关 2FA"的 D-02）。
+- **已启用 2FA 时不能重新绑定**：`POST /auth/2fa/setup` 在 2FA 已启用时返回 400；重新绑定须先关闭 2FA（密码 + 当前 TOTP）再 setup，避免被劫持会话静默换绑认证器。旧密钥在重新绑定前保持有效。
 - **无恢复码**：恢复码机制在 `experimental/`，未接线；丢失 TOTP 设备需在 DB 层重置。
 
 ## 5. 登录限流与锁定
@@ -105,6 +107,7 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 | 文件上传（multipart） | 2 GiB（`UPLOAD_BODY_BYTES`），**全量读入内存** | 已实现，有 OOM 风险（A-20 未见修复） |
 | 文件下载 | 全量读入内存后返回 | 同上 |
 | 世界名校验 | 拒绝含 `..`、`/`、`\` 的世界名 | 已实现（`instance/worlds.rs:56,72,101`） |
+| 备份 ID | 必须是 `data/backups/<instance_id>/` 下的单层文件名；拒绝 `..` 与路径分隔符；备份 / 恢复 / 删除 / 预览一律返回 400 `非法备份名` | 已实现（AT-D 修复） |
 | 玩家名（URL 参数） | 1–16 位字母/数字/下划线；RCON 命令动词白名单 + 拒绝控制字符 | 已实现（A-11 已修复，`instance/registry.rs:2097`、`api/handlers/players.rs:199-230`） |
 | 玩家操作原因 | 有换行/长度清理 | 已实现 |
 | 实例文件路径 | 相对实例目录解析（`instance/files.rs`），未见统一 canonicalize 校验 | **未验证** |

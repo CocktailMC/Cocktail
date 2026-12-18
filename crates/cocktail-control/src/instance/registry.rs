@@ -572,7 +572,12 @@ pub async fn start_instance(state: &AppState, id: &str) -> anyhow::Result<Instan
         }
         instance.docker_container = proc.container_name.clone();
     }
-    instance.updated_at = Utc::now();
+    // 不要把 updated_at 推进到 spawn 返回之后：init 的 supervise 在子进程启动后
+    // 立刻发出 StatusChanged(Running)（at = T_run），而 launch RPC 的返回/本函数
+    // 拿到 handle 都在 T_run 之后；若此处把 updated_at 写成 T2 > T_run，这条唯一的
+    // Running 事件会被 status_event_applies 判为过期而丢弃，实例卡在 Starting
+    // （QA ACC-INST-02 复现）。保持 updated_at 为进入 Starting 的时间即可让
+    // Running 事件正常生效；失败回滚路径仍会推进 updated_at 以屏蔽迟到的 Starting。
     let view = instance.public_view();
     drop(guard);
     let _ = state.persist().await;
@@ -609,13 +614,25 @@ pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
     };
 
     for (id, runtime, workdir, mut last_pid, mut start, mut container, port) in snapshot {
-        {
+        // 已有活句柄：正常情况保持现状；但若进程/容器确认存活而状态仍停在
+        // Starting（初始 Running 事件可能因 relay 丢失/乱序未生效），这里直接
+        // 收敛为 Running，避免实例永远卡在"启动中"。
+        let managed_alive = {
             let guard = state.instances.read().await;
-            if let Some(handle) = guard.get(&id).and_then(|i| i.process.as_ref()) {
-                if handle.available().await {
-                    continue;
+            match guard.get(&id).and_then(|i| i.process.as_ref()) {
+                Some(handle) => handle.available().await,
+                None => false,
+            }
+        };
+        if managed_alive {
+            let mut guard = state.instances.write().await;
+            if let Some(inst) = guard.get_mut(&id) {
+                if inst.status == InstanceStatus::Starting {
+                    inst.status = InstanceStatus::Running;
+                    inst.updated_at = Utc::now();
                 }
             }
+            continue;
         }
         // A launch response can be lost after init has successfully created a child.
         // Recover its existing identity before considering any new launch.
@@ -987,6 +1004,9 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
 
     // P3a：通用 Unit（process Driver）的 reattach 与期望状态对齐。
     crate::unit_driver::reconcile(state).await;
+
+    // B-07：启动时收敛失败的 Unknown Job 在实例/Unit 状态变得可观测后补收敛。
+    crate::jobs::converge_unknown(state).await;
 }
 
 async fn reconcile_one(
@@ -1544,7 +1564,24 @@ pub async fn list_backups(state: &AppState, id: &str) -> anyhow::Result<Vec<Back
     files::list_backups(id).await
 }
 
+/// 备份 ID 必须是 `data/backups/<instance_id>/` 下的单层文件名。
+///
+/// axum 的 `Path` 提取器会对路径参数做 percent-decode：`%2E%2E%2F` 在这里会变成
+/// `../`。如果不校验，`DELETE /instances/{id}/backups/..` 会把 `data/backups`
+/// 整个删掉，`../x` 还能删/读 `data` 下的任意相对路径文件。控制面先拒绝，
+/// cocktail-init 的 `backup_path` 也会再校验一次（纵深防御）。
+fn validate_backup_id(backup_id: &str) -> anyhow::Result<()> {
+    let single = std::path::Path::new(backup_id)
+        .file_name()
+        .and_then(|name| name.to_str());
+    if backup_id.is_empty() || single != Some(backup_id) || backup_id.contains("..") {
+        anyhow::bail!("非法备份名");
+    }
+    Ok(())
+}
+
 pub async fn delete_backup(state: &AppState, id: &str, backup_id: &str) -> anyhow::Result<()> {
+    validate_backup_id(backup_id)?;
     if get_instance(state, id).await.is_none() {
         anyhow::bail!("instance not found");
     }
@@ -1554,6 +1591,7 @@ pub async fn delete_backup(state: &AppState, id: &str, backup_id: &str) -> anyho
 }
 
 pub async fn restore_backup(state: &AppState, id: &str, backup_id: &str) -> anyhow::Result<()> {
+    validate_backup_id(backup_id)?;
     let view = get_instance(state, id)
         .await
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
@@ -1915,6 +1953,20 @@ pub async fn delete_schedule(state: &AppState, id: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 判断一条 `StatusChanged` 事件是否仍应作用到实例上。
+///
+/// 事件与直接写状态可能交错：spawn 失败回滚等路径是直接改 `status`/`updated_at`
+/// 而不发 `StatusChanged`（避免触发 auto_restart）。若实例在本事件时间之后已被
+/// 更新，这条事件就是过期的——例如回滚成 `Crashed` 后又被迟到的 `Starting`
+/// 事件覆盖（`can_apply_over` 允许 Crashed → Starting），实例会卡在 Starting。
+fn status_event_applies(
+    inst: &Instance,
+    at: chrono::DateTime<Utc>,
+    status: InstanceStatus,
+) -> bool {
+    at >= inst.updated_at && status.can_apply_over(inst.status)
+}
+
 pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent) {
     match event {
         InstanceEvent::StatusChanged {
@@ -1927,7 +1979,7 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
             {
                 let mut guard = state.instances.write().await;
                 if let Some(inst) = guard.get_mut(instance_id) {
-                    if !status.can_apply_over(inst.status) {
+                    if !status_event_applies(inst, *at, *status) {
                         return;
                     }
                     inst.status = *status;
@@ -2188,8 +2240,13 @@ pub async fn reset_world(state: &AppState, id: &str, world: &str) -> anyhow::Res
 
 pub async fn export_world(state: &AppState, id: &str, world: &str) -> anyhow::Result<BackupInfo> {
     let workdir = workdir_of(state, id).await?;
-    let bak = super::worlds::export_world(id, &workdir, world).await?;
-    util::audit("world.export", Some(id), json!({ "world": world }), "api");
+    let bak = super::worlds::export_world(&workdir, world, &exports_dir(id)).await?;
+    util::audit(
+        "world.export",
+        Some(id),
+        json!({ "world": world, "file": bak.id }),
+        "api",
+    );
     Ok(bak)
 }
 
@@ -2443,7 +2500,9 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
                     // 不静默推进：失败后短重试，连续失败达到阈值后停止任务。
                     if failures >= MAX_SCHEDULE_FAILURES {
                         disable = true;
-                        now + Duration::hours(1)
+                        // 停用后不会再被调度；仍按正常周期保留 next_run_at，
+                        // 以便未来提供"重新启用"时能按原节奏继续（当前 API 只能删除重建）。
+                        now + Duration::seconds(sched.every_secs as i64)
                     } else {
                         now + Duration::seconds(SCHEDULE_RETRY_SECS)
                     }
@@ -2499,7 +2558,7 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
                 Some(&sched.instance_id),
                 "计划任务已停止",
                 &format!(
-                    "计划任务 {}（{:?}）连续 {} 次失败，已暂停并保留 1 小时后的一次检查。",
+                    "计划任务 {}（{:?}）连续 {} 次失败，已自动停用；修复失败原因后请删除并重新创建该计划任务。",
                     sched.id, sched.kind, failures
                 ),
             )
@@ -2827,6 +2886,7 @@ pub async fn backup_preview(
     id: &str,
     backup_id: &str,
 ) -> anyhow::Result<RestorePreview> {
+    validate_backup_id(backup_id)?;
     let workdir = workdir_of(state, id).await?;
     let meta = files::backup_meta(id, backup_id).await?;
     let path = files::backup_path(id, backup_id).await?;
@@ -2930,7 +2990,9 @@ pub async fn world_download(
     tokio::fs::create_dir_all(&dir).await?;
     cleanup_exports(&dir).await;
     let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-    let filename = format!("{safe}-{stamp}.zip");
+    // 同一秒并发下载同一世界会写同一个文件并互相删除；随机后缀保证文件名唯一。
+    let suffix = Uuid::new_v4().simple().to_string();
+    let filename = format!("{safe}-{stamp}-{}.zip", &suffix[..8]);
     let dest = dir.join(&filename);
     let workdir = view.spec.workdir.clone();
     let rel = world.to_string();
@@ -2952,24 +3014,9 @@ pub fn exports_dir(instance_id: &str) -> std::path::PathBuf {
 }
 
 /// 清理超过 1 天的历史导出文件，避免磁盘无限增长（best-effort）。
+/// 与 `worlds::export_world` 共用同一实现，保证下载与导出两条路径的保留策略一致。
 async fn cleanup_exports(dir: &std::path::Path) {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return;
-    };
-    let cutoff = std::time::SystemTime::now()
-        .checked_sub(std::time::Duration::from_secs(24 * 3600))
-        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-    while let Ok(Some(ent)) = entries.next_entry().await {
-        let Ok(meta) = ent.metadata().await else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        if meta.modified().is_ok_and(|m| m < cutoff) {
-            let _ = tokio::fs::remove_file(ent.path()).await;
-        }
-    }
+    super::worlds::prune_old_exports(dir, super::worlds::EXPORT_TTL);
 }
 
 pub async fn world_upload(
@@ -3056,9 +3103,12 @@ pub async fn bulk_action(state: &AppState, req: BulkActionRequest) -> BulkAction
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_port_free;
+    use super::{
+        backup_preview, delete_backup, ensure_port_free, restore_backup, status_event_applies,
+    };
     use crate::instance::{Instance, InstanceSpec, InstanceStatus, RuntimeKind};
     use crate::state::test_state;
+    use chrono::Utc;
 
     fn spec(name: &str, port: u16, node_id: &str) -> InstanceSpec {
         InstanceSpec {
@@ -3149,5 +3199,84 @@ mod tests {
         ensure_port_free(&state, 25565, "local", None)
             .await
             .expect("different node, port is free");
+    }
+
+    /// 安全回归：备份 ID 来自 URL 路径参数，axum 会 percent-decode（`%2E%2E%2F`
+    /// → `../`）。删除/恢复/预览都必须先拒绝 `..`、`.`、空串与含分隔符的名字，
+    /// 不能借 `data/backups/<id>/..` 删掉整个备份目录或越界读文件。
+    #[tokio::test]
+    async fn backup_operations_reject_path_traversal_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        insert(&state, "a", 25565, InstanceStatus::Stopped).await;
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../victim/keep.zip",
+            "..\\victim\\keep.zip",
+            "sub/nested.zip",
+        ] {
+            let err = delete_backup(&state, "a", bad).await.unwrap_err();
+            assert!(
+                err.to_string().contains("非法备份名"),
+                "delete_backup({bad:?}) => {err}"
+            );
+            let err = restore_backup(&state, "a", bad).await.unwrap_err();
+            assert!(
+                err.to_string().contains("非法备份名"),
+                "restore_backup({bad:?}) => {err}"
+            );
+            let err = backup_preview(&state, "a", bad).await.unwrap_err();
+            assert!(
+                err.to_string().contains("非法备份名"),
+                "backup_preview({bad:?}) => {err}"
+            );
+        }
+    }
+
+    /// 状态事件乱序回归：spawn 失败回滚直接写入 Crashed/Stopped 之后，回滚前
+    /// 发出的 Starting 事件若迟到，不得覆盖回滚结果（否则实例重新卡在 Starting）。
+    #[test]
+    fn stale_status_event_does_not_override_newer_direct_rollback() {
+        let mut inst = Instance::with_id("a".into(), spec("a", 25565, "local"));
+        let rolled_back_at = Utc::now();
+        inst.status = InstanceStatus::Crashed;
+        inst.updated_at = rolled_back_at;
+
+        // 回滚之前发布的 Starting 事件（事件时间早于 updated_at）必须被丢弃。
+        assert!(!status_event_applies(
+            &inst,
+            rolled_back_at - chrono::Duration::seconds(2),
+            InstanceStatus::Starting
+        ));
+        // 回滚之后发布的事件（如恢复流程的 Stopped）仍正常生效。
+        assert!(status_event_applies(
+            &inst,
+            rolled_back_at + chrono::Duration::seconds(1),
+            InstanceStatus::Stopped
+        ));
+        // 时间不早于 updated_at 时仍遵守原有状态机约束（Running 不可被 Starting 覆盖）。
+        let mut running = Instance::with_id("b".into(), spec("b", 25566, "local"));
+        running.status = InstanceStatus::Running;
+        let now = Utc::now();
+        running.updated_at = now;
+        assert!(!status_event_applies(
+            &running,
+            now,
+            InstanceStatus::Starting
+        ));
+
+        // 正常启动：进入 Starting 之后 init 发出的 Running（at 晚于 updated_at）
+        // 必须生效——start_instance 不得在 spawn 返回后把 updated_at 推到事件之后。
+        let mut starting = Instance::with_id("c".into(), spec("c", 25567, "local"));
+        starting.status = InstanceStatus::Starting;
+        let entered_starting = Utc::now();
+        starting.updated_at = entered_starting;
+        assert!(status_event_applies(
+            &starting,
+            entered_starting + chrono::Duration::milliseconds(20),
+            InstanceStatus::Running
+        ));
     }
 }
