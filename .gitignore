@@ -17,6 +17,8 @@ crates/plugins/**/plugin.wasm
 
 # 本地构建/诊断产物
 .tmp-check-target/
+.tmp/
+.tmp-acceptance/
 _acl-report/
 Build Everything.pptx
 Build Everything-images/、

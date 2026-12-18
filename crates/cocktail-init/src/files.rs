@@ -277,15 +277,21 @@ pub fn sync_port(workdir: &str, port: u16) -> anyhow::Result<()> {
 }
 
 pub fn create_backup(instance_id: &str, workdir: &str) -> anyhow::Result<BackupInfo> {
-    let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    // A-09：ID 只到秒时，同秒内的两次备份会写同一个文件互相覆盖——例如手动备份
+    // 与计划任务撞在同一秒，或"恢复"自动创建的恢复前快照恰好与被恢复备份同秒
+    // （那会先覆盖掉用户选中的备份，再把它"恢复"成当前状态，永久丢失该恢复点）。
+    // 这里用毫秒时间戳 + 随机后缀，保证每次备份都是独立文件。
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("{stamp}-{}.zip", &suffix[..8]);
     let dir = PathBuf::from("data").join("backups").join(instance_id);
     fs::create_dir_all(&dir)?;
-    let dest = dir.join(format!("{stamp}.zip"));
+    let dest = dir.join(&name);
     zip_dir(Path::new(workdir), &dest)?;
     let size = fs::metadata(&dest)?.len();
     let created_at = file_created_at(&dest).unwrap_or_else(Utc::now);
     Ok(BackupInfo {
-        id: format!("{stamp}.zip"),
+        id: name,
         created_at,
         path: dest.to_string_lossy().replace('\\', "/"),
         size_bytes: size,
@@ -448,17 +454,14 @@ pub fn list_backups(instance_id: &str) -> anyhow::Result<Vec<BackupInfo>> {
 }
 
 pub fn delete_backup(instance_id: &str, backup_id: &str) -> anyhow::Result<()> {
-    let path = PathBuf::from("data")
-        .join("backups")
-        .join(instance_id)
-        .join(backup_id);
-    if !path.exists() {
-        anyhow::bail!("backup not found");
-    }
+    // 安全：必须复用 backup_path 的校验（单层文件名、拒绝 `..`/分隔符）。
+    // 直接 join 时 `backup_id = ".."` 会解析到 data/backups 并删掉所有实例的备份，
+    // `../x` 还能删除 data 下的任意相对路径文件。
+    let path = backup_path(instance_id, backup_id)?;
     if path.is_dir() {
-        fs::remove_dir_all(path)?;
+        fs::remove_dir_all(&path)?;
     } else {
-        fs::remove_file(path)?;
+        fs::remove_file(&path)?;
     }
     Ok(())
 }
@@ -467,13 +470,9 @@ pub fn restore_backup(instance_id: &str, backup_id: &str, workdir: &str) -> anyh
     use cocktail_shared::logfmt::{Badge, human_duration};
     use cocktail_shared::logging::{self, LiveLine};
 
-    let src = PathBuf::from("data")
-        .join("backups")
-        .join(instance_id)
-        .join(backup_id);
-    if !src.exists() {
-        anyhow::bail!("backup not found");
-    }
+    // 安全：同 delete_backup，禁止 `..`/路径分隔符穿越到备份目录之外
+    // （否则可把 data/backups 甚至任意目录当"备份"复制/解压进 workdir）。
+    let src = backup_path(instance_id, backup_id)?;
     let started = Instant::now();
     let live = LiveLine::begin(
         "cocktail-files",
@@ -1154,6 +1153,29 @@ fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    /// 备份/恢复函数用相对路径 `data/backups` 与 `data/exports`，测试需要临时
+    /// 切换 cwd。Drop 时恢复 cwd 再释放锁（panic 也能还原），避免污染其他用例。
+    struct CwdGuard {
+        prev: PathBuf,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.prev);
+        }
+    }
+
+    fn enter_temp() -> (tempfile::TempDir, CwdGuard) {
+        let lock = crate::CWD_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::current_dir().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        std::env::set_current_dir(tmp.path()).unwrap();
+        (tmp, CwdGuard { prev, _lock: lock })
+    }
+
     #[test]
     fn default_root_is_per_id() {
         assert_eq!(
@@ -1179,5 +1201,114 @@ mod tests {
         assert!(skip_backup_rel(".cocktail/tmp/x"));
         assert!(!skip_backup_rel("world/level.dat"));
         assert!(!skip_backup_rel("plugins/foo.jar"));
+    }
+
+    /// A-09 回归：同秒内连续两次备份（手动 + 计划任务 / 恢复前快照）不得互相覆盖。
+    #[test]
+    fn backup_ids_are_unique_within_the_same_second() {
+        let (tmp, _cwd) = enter_temp();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(work.join("world")).unwrap();
+        fs::write(work.join("world").join("level.dat"), "level").unwrap();
+
+        let first = create_backup("inst", work.to_str().unwrap()).unwrap();
+        let second = create_backup("inst", work.to_str().unwrap()).unwrap();
+
+        assert_ne!(first.id, second.id);
+        assert_ne!(first.path, second.path);
+        let dir = PathBuf::from("data").join("backups").join("inst");
+        assert!(dir.join(&first.id).is_file());
+        assert!(dir.join(&second.id).is_file());
+        assert_eq!(list_backups("inst").unwrap().len(), 2);
+    }
+
+    /// 安全回归：backup_id 是 URL 路径参数（axum 会 percent-decode，`%2E%2E%2F`
+    /// 可变成 `../`），delete/restore 必须拒绝 `..` 与路径分隔符，不能删/读备份
+    /// 目录之外的数据。
+    #[test]
+    fn backup_ids_cannot_escape_backup_dir() {
+        let (tmp, _cwd) = enter_temp();
+        fs::create_dir_all("data/backups/attacker").unwrap();
+        fs::create_dir_all("data/backups/victim").unwrap();
+        fs::write("data/backups/victim/keep.zip", b"keep").unwrap();
+        fs::write("data/state.json", b"{}").unwrap();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+
+        for bad in [
+            "..",
+            ".",
+            "../victim/keep.zip",
+            "..\\victim\\keep.zip",
+            "../../state.json",
+            "sub/nested.zip",
+            "",
+        ] {
+            let del = delete_backup("attacker", bad);
+            assert!(del.is_err(), "delete_backup must reject {bad:?}");
+            let restore = restore_backup("attacker", bad, work.to_str().unwrap());
+            assert!(restore.is_err(), "restore_backup must reject {bad:?}");
+        }
+        // 备份目录之外的文件与其它实例的备份必须原样保留。
+        assert_eq!(fs::read("data/backups/victim/keep.zip").unwrap(), b"keep");
+        assert_eq!(fs::read("data/state.json").unwrap(), b"{}");
+        assert!(
+            work.read_dir().unwrap().next().is_none(),
+            "workdir 不应被写入"
+        );
+
+        // 正常备份名仍然可以删除。
+        delete_backup("victim", "keep.zip").unwrap();
+        assert!(!Path::new("data/backups/victim/keep.zip").exists());
+    }
+
+    /// A-02/A-03 回归：恢复先完整解压再替换；损坏备份失败时原 workdir 必须原样保留；
+    /// 成功恢复后不残留 staging / pre-restore 临时目录。
+    #[test]
+    fn restore_keeps_workdir_on_corrupt_backup_and_cleans_up_on_success() {
+        let (tmp, _cwd) = enter_temp();
+        let work = tmp.path().join("world-instance");
+        fs::create_dir_all(work.join("world")).unwrap();
+        fs::write(work.join("world").join("level.dat"), "old-level").unwrap();
+        fs::write(work.join("server.properties"), "server-port=25565\n").unwrap();
+        let bak = create_backup("inst", work.to_str().unwrap()).unwrap();
+
+        // 生成备份后继续修改工作目录（模拟恢复前的新数据）。
+        fs::write(work.join("world").join("level.dat"), "changed-level").unwrap();
+        fs::write(work.join("extra.txt"), "new-file").unwrap();
+
+        // 损坏的备份（如磁盘写满/截断）：恢复失败，旧目录保持不变。
+        let corrupt = PathBuf::from("data")
+            .join("backups")
+            .join("inst")
+            .join("corrupt.zip");
+        fs::write(&corrupt, b"not a zip archive").unwrap();
+        let err = restore_backup("inst", "corrupt.zip", work.to_str().unwrap()).unwrap_err();
+        assert!(format!("{err:#}").contains("备份解压失败"), "{err:#}");
+        assert_eq!(
+            fs::read_to_string(work.join("world").join("level.dat")).unwrap(),
+            "changed-level"
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("extra.txt")).unwrap(),
+            "new-file"
+        );
+
+        // 正常恢复：内容回到备份时刻。
+        restore_backup("inst", &bak.id, work.to_str().unwrap()).unwrap();
+        assert_eq!(
+            fs::read_to_string(work.join("world").join("level.dat")).unwrap(),
+            "old-level"
+        );
+        assert!(!work.join("extra.txt").exists());
+        let leftovers: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| {
+                n.starts_with(".cocktail-restore-") || n.starts_with(".world-instance-pre-restore-")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp dirs: {leftovers:?}");
     }
 }

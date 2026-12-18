@@ -1,6 +1,6 @@
 # Cocktail 架构说明
 
-> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）与源码抽查。
+> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）、`.review/修复报告.md` 与 AT-D 验收期间的代码修正；本轮验收结果见 [acceptance-report.md](./acceptance-report.md)。
 > 行号会随并发改动漂移，本文以**文件路径 + 函数/表名**定位；无法静态确认的行为标"未验证"。
 > 状态口径：**可用** = 已实现且主路径可用；**有缺陷** = 可用但有已知语义/边界问题；**仅后端** = 无 UI 入口；**未接线** = 位于 `experimental/`，不参与编译；**未验证** = 静态可见、未实测。
 
@@ -60,7 +60,7 @@
 `run_plane`（`crates/cocktail-control/src/lib.rs`）的执行顺序：
 
 1. 初始化 tracing（`RUST_LOG` 过滤）与数据库连接池（`data/cocktail.db`，`db.rs`）。
-2. 载入状态：**SQLite 优先**，`data/state.json` 仅作兼容迁移来源（`state.rs`）。
+2. 载入状态：**SQLite 优先**，但 `data/state.json` 仍是计划任务（`schedules` / `next_run` / `enabled`）与兼容迁移数据的来源（`state.rs`）；`state.json` 缺失或损坏会丢计划任务。
 3. `units::sync_snapshot`：把实例快照投影到 `units`/`unit_state`（见 §7 的缺陷说明）。
 4. 启动运行时宿主：detached（Unix 默认）或 embedded 子进程；失败时告警并继续（密钥等能力降级到本地文件）。
 5. 事件通道：`spawn_event_applier` + detached/init 事件消费者。
@@ -98,7 +98,7 @@ HTTP 请求
 
 `panel_settings`、`admins`、`sessions`、`login_attempts`、`nodes`、`instances`、`netops_rules`、`player_profiles`、`global_bans`、`tickets`、`player_actions`、`audit_log`、`automations`、`jobs`、`job_deps`、`job_events`、`resource_locks`、`units`、`unit_state`、`unit_instances`。
 
-- `data/state.json` 是兼容快照：每次 persist 仍写，但启动读 SQLite；JSON 仅用于迁移。**不要把它当主存储**。
+- `data/state.json` 的角色要分开看：实例 / Unit / Job / 审计等以 SQLite 为主，启动读 SQLite；但**计划任务（`schedules` 及其 `next_run` / `enabled`）目前只存于 `data/state.json`，没有 SQLite 表**，`state.json` 缺失或损坏会丢计划任务。它必须随 `data/` 一起备份，不能当作“仅迁移用”的缓存。`state.json` 写入已改为 tmp + rename 原子替换（AT-D 修复），降低截断风险。
 - 审计双写：SQLite `audit_log`（主查询，支持 action/instance/actor/q 过滤）+ `data/audit.jsonl`（兼容追加）；旧 jsonl 启动时迁入 SQLite 并改名 `.migrated`。
 - 密钥：`data/master.key`；passphrase 模式另有 `data/master.salt`。Unix 0600，Windows 无 ACL 处理（**未验证**）。
 
@@ -109,9 +109,9 @@ HTTP 请求
 - `reconciler` 每 10s 对齐观测与期望；`scheduler` 每 15s 触发计划任务。
 - 远端实例：节点离线 120s 后回收 Starting/Stopping 卡死状态（`instance/registry.rs`）。
 - 已知缺陷（审计 M 章）：
-  - 删除实例只移除记录并停止进程，不删数据/备份/计划任务 → 磁盘泄漏、悬空计划（A-13，未见修复）。
-  - 进程 spawn 失败后残留 Starting（A-07）**未复核**。
-  - 崩溃后 2s 无限重启，无退避（A-15）**未复核**。
+  - 删除实例只移除记录并停止进程，不删数据/备份/计划任务（设计语义；管理端二次确认文案已明确）。代价是磁盘与计划任务可能悬空（A-13），需运维手工清理。
+  - 进程 spawn 失败回滚 `Crashed` / `desired=false`（A-07 已修）；回滚前发出的迟到 `Starting` 事件不再覆盖回滚结果；`Starting` 180s 回收已实现；端口账本统一（含 properties）、玩家名校验与命令注入防护已修。
+  - 崩溃后 2s 无限重启，无退避（A-15，**未复核**；`auto_restart` 逻辑仍在）。
   - `server.properties` 运行中改端口可能与实际监听漂移（A-12，未见修复）。
   - Windows 磁盘预检走 `df` 导致静默失效（A-16，未见修复）。
 
@@ -132,7 +132,7 @@ HTTP 请求
 
 - 停止默认 `graceful`，超过 `grace_secs`（默认 30，范围 1–3600）补发 force；容器场景 `stop_mode/grace_secs` 目前只是控制面预算，运行时仍 `stop+remove`（有缺陷）。
 - 启动前端口预检；有 `port` 时 TCP readiness 探针最多 5s（200ms 间隔），未就绪不写 `healthy`。
-- reconcile 按 `UnitSpec.restart.policy` 指数退避（2/4/8…上限 60s，单周期最多 5 次）；attempts 仅进程内，控制面重启清零。
+- reconcile 按 `UnitSpec.restart.policy` 指数退避（2/4/8…上限 60s，单周期最多 5 次）；attempts 仅进程内，控制面重启清零；崩溃循环不因一次“启动成功”清零 attempts，只有连续稳定存活 60s 才重置预算（显式 activate 重新获得预算）。
 - Unit 日志：`data/logs/<safe_id>.console.log`，经 `GET /api/v1/system/units/{id}/logs` 读取。
 - 容器名 `cocktail-unit-<id 前 12>`；`container` driver 的 workdir 需绝对路径，相对路径会被当 bind mount 导致启动失败（B-10，**未实测**）。
 
@@ -146,10 +146,10 @@ HTTP 请求
 
 ## 8. 备份与世界导出流程
 
-- **备份**：由 `cocktail-init` 生成 zip，落在 `data/backups/<instance_id>/`；创建/删除/恢复/预览经 `/instances/{id}/backups*`。
-- **恢复**：解压到 `.cocktail/tmp/` staging → 成功后 rename 原子替换 → 失败回滚（`cocktail-init/src/files.rs`）。"恢复前自动快照"**未验证**，文档不得作为保证。
-- **世界导出**：写 `data/exports/`，与备份目录隔离（A-02 修复）；下载走 `/worlds/{world}/download`。
-- **有缺陷**：世界重置直接 `remove_dir_all`，无确认/备份（A-02 修复未覆盖重置）；备份 ID 同秒覆盖风险（A-09）未复核；计划任务失败有 60s 重试与连续 5 次自动停用（A-04 已修），但失败历史仅进程内存。
+- **备份**：由 `cocktail-init` 生成 zip，落在 `data/backups/<instance_id>/`；创建/删除/恢复/预览经 `/instances/{id}/backups*`。备份 ID 为 `<timestamp-millis>-<8hex>.zip`（同秒不再冲突，A-09）；备份 / 恢复 / 删除 / 预览会拒绝含路径穿越的 ID（400 `非法备份名`）。
+- **恢复**：控制面先要求实例已停止，并做运行时观测确认无存活进程；随后自动创建恢复前快照（快照失败则取消恢复；工作目录不存在时跳过并告警；不裁剪保留数；**快照不会覆盖被恢复的那个备份**），再完整解压到 `.cocktail/tmp/` staging → 旧目录改名 `.pre-restore-<ts>` → 原子替换 → 失败回滚；损坏备份失败时原 workdir 保留（`cocktail-control/src/instance/registry.rs`、`cocktail-init/src/files.rs`）。实现已落地，**实际验证状态见验收报告**，未见证据前不写成“已保证”。
+- **世界导出 / 下载**：两者都写 `data/exports/<instance_id>/`，文件名带随机后缀（`<world>-<stamp>-<rand>.zip`），24h 清理；与备份目录隔离（A-02 修复），不进入备份列表；下载走 `/worlds/{world}/download`。世界导入先完整解压再原子换入，损坏 zip 保留旧世界（A-02/A-03 回归覆盖）。
+- **有缺陷 / 待验收**：世界重置后端直接 `remove_dir_all`，无服务端确认/自动备份（管理端已要求输入名称确认）；备份 ID 同秒冲突已修（时间戳 + 随机后缀，A-09）；世界导入先完整解压再原子替换、损坏 zip 保留旧世界；计划任务失败有 60s 重试与连续 5 次自动停用（A-04 已修），但失败历史仅进程内存。
 - 备份格式仅本地 zip；S3/WebDAV/内容寻址在 `experimental/`，**未接线**。
 
 ## 9. 插件宿主（WASM + .NET）
@@ -177,7 +177,7 @@ HTTP 请求
 | 实例崩溃 | 2s 无限重启，无退避 | **有缺陷**（未复核） |
 | 远端节点离线 | 120s 后回收 Starting/Stopping | 可用 |
 | 插件宿主崩溃 | 事件转发停止；autostart 负责重启 | 未验证 |
-| 服务停止 | 默认优雅，超时 force；容器 stop 失败仍写 inactive | **有缺陷**（B-03 未复核） |
+| 服务停止 | 默认优雅，超时 force；容器 stop 失败向上传播并保留 `failed` + last_error，不伪装 `inactive`（B-03 已修）；`DELETE` 默认 409/502，`?force=true` 才删 | 单测覆盖；真实容器未验证 |
 | 长任务超时 | Job `timed_out`；HTTP 请求同步等待（embedded） | 可用 |
 
 **未接线能力**（不得写入功能表）：SSO/OIDC/LDAP、自定义 RBAC/API Key、S3/WebDAV 备份、Prometheus/告警/诊断、Webhook 重试、OpenAPI 契约、i18n、workflow 引擎。清单见 `experimental/README.md`。

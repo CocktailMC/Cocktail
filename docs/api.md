@@ -1,6 +1,6 @@
 # Cocktail API 参考
 
-> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）D 章与 `crates/cocktail-control/src/api/mod.rs` 抽查。
+> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）D 章、`.review/修复报告.md` 与 AT-D 验收期间的代码修正。
 > `api/mod.rs` 当前有 **128 条 `.route(...)`**（链式 `.get().post()` 叠加后"方法+路径"组合更多）。**本文按分组覆盖主要端点，完整清单以 `src/api/mod.rs` 为准**；`experimental/` 中的 OpenAPI 契约未注册路由，不得引用。
 > 标注：**未验证** = 静态可见但未实测。
 
@@ -55,7 +55,7 @@
 | GET | `/auth/me` | view | 当前用户、角色、权限快照、过期时间 |
 | POST | `/auth/logout` | settings（见下注） | 清会话与 Cookie |
 | PUT | `/auth/password` | settings（见下注） | 改密码（校验旧密码） |
-| POST | `/auth/2fa/setup` | 2fa.manage | 生成 TOTP 密钥/二维码 |
+| POST | `/auth/2fa/setup` | 2fa.manage | 生成 TOTP 密钥/二维码；2FA 已启用时返回 400，需先关闭 2FA（密码 + 当前 TOTP）再重新绑定 |
 | POST | `/auth/2fa/verify` | 2fa.manage | 校验并启用 |
 | GET | `/auth/2fa/status` | view | 2FA 状态 |
 | POST | `/auth/2fa/disable` | 2fa.manage | 关闭（需密码 + TOTP） |
@@ -124,7 +124,7 @@
 |---|---|---|---|
 | GET / POST | `/instances/{id}/backups` | backups.read / backups | 列表 / 创建 |
 | DELETE | `/instances/{id}/backups/{backup_id}` | backups | 删除 |
-| POST | `/instances/{id}/backups/{backup_id}/restore` | backups | 恢复（staging→rename→失败回滚；恢复前自动快照**未验证**） |
+| POST | `/instances/{id}/backups/{backup_id}/restore` | backups | 恢复（运行中 / 启动中 / 停止中拒绝；先做运行时观测与自动快照，快照失败取消恢复；staging→rename→失败回滚；实际验证见验收报告） |
 | GET | `/instances/{id}/backups/{backup_id}/preview` | backups.read | 预览备份内容 |
 | GET | `/instances/{id}/worlds` | backups.read | 世界列表 |
 | POST | `/instances/{id}/worlds/{world}/reset` | backups | 重置（直接 `remove_dir_all`，无确认/备份） |
@@ -157,7 +157,7 @@
 | GET | `/schedules` | view | 计划任务列表 |
 | POST / DELETE | `/schedules`、`/schedules/{id}` | automations | 创建/删除（失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计；健康状态仅进程内，无查询端点） |
 | GET | `/fleet/summary` | view | 机群汇总 |
-| POST | `/fleet/bulk` | stop | 批量操作 |
+| POST | `/fleet/bulk` | stop（`delete` 另需 `settings`） | 批量 start / stop / restart / delete；`action=delete` 在 handler 内额外要求 `settings`，仅 `admin` / `superadmin` 可用 |
 
 ## 6. Unit / Job（`/system*`）
 

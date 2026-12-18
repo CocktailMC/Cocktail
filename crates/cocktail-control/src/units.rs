@@ -766,7 +766,7 @@ mod tests {
             })),
         )
         .await;
-        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(status, StatusCode::CREATED, "create instance: {body}");
         body["id"].as_str().unwrap().to_string()
     }
 

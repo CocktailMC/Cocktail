@@ -2,6 +2,22 @@
 
 规则在 [`rules.toml`](rules.toml)。版本字符串的定义在 [CocktailMC/docs 的 versioning.md](https://github.com/CocktailMC/docs/blob/main/versioning.md)。
 
+当前工作树版本：产品版本 **`26Q4.08.AT-D.01`**，对应 Cargo/npm semver **`26.4.8-AT-D-01`**。上一公开 tag 是 `v26Q4.07.DT.01`，下一版本目标为 `26Q4.08.AT-D.01`（AT-D 开发者验收测试）。
+
+## 版本字符串与 semver 映射
+
+| 位置 | 形态 | 当前值 |
+|:---|:---|:---|
+| 产品版本 / Git tag / 制品基名 | `YYQn.MAJOR.STAGE.MINOR` | `26Q4.08.AT-D.01` / `v26Q4.08.AT-D.01` |
+| Cargo / npm semver | `YY.Q.MAJOR-STAGE-MINOR` | `26.4.8-AT-D-01` |
+| 构建号（仅 CI 产物） | `+B<run_number>` | `26Q4.08.AT-D.01+B1842` |
+
+- `Cargo.toml` 的 workspace version、`Cargo.lock` 的工作区成员、`admin/package.json` 与 `admin/package-lock.json` 根版本统一使用 semver `26.4.8-AT-D-01`。
+- Cargo 不接受 `26Q4.08.AT-D.01`（不是 semver），也不接受数字字段带前导零的 `26.04.08`，所以用 `26.4.8-AT-D-01`：`major` 去零填，阶段和小版本放进 prerelease 标识符（`AT-D-01` 含字母，`01` 补零合法）。`cargo metadata` 已确认接受该版本。
+- `to_semver` 把产品版本规范成 `YY.Q.MAJOR-STAGE-MINOR`，带 build 时追加 `+Bxxxx`；阶段和小版本都不会丢。
+- `/api/v1/health` 与产品展示把 semver 规范回产品版本：`26.4.8-AT-D-01(+B1842)` → `version=26Q4.08.AT-D.01`、`release=26Q4`。旧格式 `26.4.11-DP` 仍可解析为 `26Q4.11.DP`。
+- 发布流水线在打包前调用 `set-version`，把 plan 算出的 semver（含本次构建号）写入 `Cargo.toml`、`Cargo.lock`、`admin/package.json`、`admin/package-lock.json`；提交进仓库的工作树版本不带构建号。Git tag 永远不带构建号。
+
 ## 自动 DT
 
 推到 `main` 时，[`.github/workflows/dt-release.yml`](../../.github/workflows/dt-release.yml) 会先跑检查，再执行：
@@ -18,22 +34,43 @@ python3 scripts/release/cocktail_release.py plan --mode auto --build-id "$GITHUB
 - 不计入：带 `release:skip` 或 `dt:skip` 标签。
 - Rust fmt、clippy、`cocktail-control` 测试、四个 WASM 插件、管理端 lint 和 build 都通过。
 
-一次流水线最多发一个 DT。tag 形如 `v26Q4.01.DT.01`，文件名才带 `+B12`。已有 tag 不会被覆盖。
+一次流水线最多发一个 DT。tag 形如 `v26Q4.08.DT.01`，文件名才带 `+B12`。已有 tag 不会被覆盖。
 
-`Cargo.toml` 里的 `26.4.11-DP` 仍是 Cargo 能接受的包版本。产品版本由这个脚本生成，不写回 `Cargo.toml`，因为 `26Q4.01.DT.01` 不是 Cargo semver。
+自动 DT 没有 `docs/releases/` 说明文件时，继续使用脚本自动生成的 Release 正文（版本、构建号、提交、计入的 PR）。如果为某个 DT 版本提交了说明文件，则优先使用该文件，并同样按下面的结构校验。
 
 ## 人工阶段
 
-DP、AT、BT、RC、GA、HF、LTS 不会因为 PR 数量自动升级。在 Actions 里手动运行 **DT release**，`confirm` 填 `release`。
+DP、AT-D、AT、BT-D、BT、RC-D、RC、GA、HF、LTS 不会因为 PR 数量自动升级。在 Actions 里手动运行 **DT release**，`confirm` 填 `release`。
 
 - `bump=major`：本季度主版本加一，小版本用输入的 `minor`。
 - `bump=minor`：沿用该阶段当前主版本，小版本加一。本季度还没有这个阶段时会失败。
+- 进入 AT-D 的首次人工发布示例：`stage=AT-D`、`bump=major`、`minor=01`，在 `v26Q4.07.DT.01` 之后得到 `26Q4.08.AT-D.01`。
+
+### 发布说明（人工阶段强制）
+
+人工阶段（非 DT）的 Release 正文来自仓库中按产品版本号定位的说明文件：
+
+```text
+docs/releases/<产品版本>.md
+例如 docs/releases/26Q4.08.AT-D.01.md
+```
+
+- **整个文件原样作为 GitHub Release 正文**（去掉首尾多余空行），不截取章节、不自动追加版本/构建头；tag 与标题仍由 plan 生成。
+- 文件必须满足：
+  - 第一个非空行是一级标题，例如 `# Cocktail Manager 26Q4.08.AT-D.01`；
+  - 包含三个二级标题：`## Changes`、`## Known issues`、`## Upgrade notes`（大小写不敏感；也容忍中文别名 `## 变更`、`## 已知问题`、`## 升级注意`）；
+  - `## Approval`、`## Verification` 等额外章节可选，原样保留。
+- **校验时机**：`plan` 在非 DT 阶段缺少该文件、缺少一级标题或缺少任一必需二级标题时直接失败（退出码 1），错误信息会指出 `docs/releases/<产品版本>.md` 或缺少的章节，不会进入打包/发布。启用 `workflow_dispatch` 的人工发布在 `plan` 阶段就会拦住。
+- **DT 行为**：没有说明文件时继续自动生成；有文件时按同一规则校验并使用。
+- plan 的 JSON / `GITHUB_OUTPUT` 增加 `notes_source`：人工阶段是 `docs/releases/<产品版本>.md`，自动生成时是 `generated`。
+- `plan --root <仓库根>` 指定读取 `docs/releases/` 的仓库根（默认脚本上级两级）。`--notes-file <路径>` 把最终正文写到该文件（工作流写到 `dist/notes.md`，再作为 Release body 上传）。
+- 样例与夹具：[`fixtures/at-d-manual.json`](fixtures/at-d-manual.json) 与 [`fixtures/notes/docs/releases/26Q4.08.AT-D.01.md`](fixtures/notes/docs/releases/26Q4.08.AT-D.01.md)。
 
 ## 本地试算
 
 ```bash
 python3 scripts/release/test_cocktail_release.py
-python3 scripts/release/cocktail_release.py validate '26Q4.18.AT-D.03+B1842'
+python3 scripts/release/cocktail_release.py validate '26Q4.08.AT-D.01+B1842'
 ```
 
 用夹具看会不会发版，不访问 GitHub：
@@ -44,6 +81,44 @@ python3 scripts/release/cocktail_release.py plan \
   --build-id 12 \
   --now 2026-10-04T00:00:00Z \
   --fixture path/to/prs.json
+```
+
+人工 AT-D 夹具（使用夹具目录里的说明源，不依赖真实 `docs/releases/`）：
+
+```bash
+python3 scripts/release/cocktail_release.py plan \
+  --mode manual \
+  --stage AT-D \
+  --bump major \
+  --minor 01 \
+  --build-id 1842 \
+  --now 2026-12-17T00:00:00Z \
+  --fixture scripts/release/fixtures/at-d-manual.json \
+  --root scripts/release/fixtures/notes \
+  --notes-file /tmp/notes.md
+```
+
+期望输出包含：
+
+```json
+{
+  "release": "true",
+  "version": "26Q4.08.AT-D.01",
+  "full": "26Q4.08.AT-D.01+B1842",
+  "tag": "v26Q4.08.AT-D.01",
+  "prerelease": "true",
+  "title": "Cocktail Manager 26Q4.08.AT-D.01",
+  "notes_source": "docs/releases/26Q4.08.AT-D.01.md"
+}
+```
+
+对真实工作树校验说明文件（不写文件）：
+
+```bash
+python3 scripts/release/cocktail_release.py plan \
+  --mode manual --stage AT-D --bump major --minor 01 \
+  --build-id 1842 --now 2026-12-17T00:00:00Z \
+  --fixture scripts/release/fixtures/at-d-manual.json
 ```
 
 夹具格式：
@@ -64,15 +139,29 @@ python3 scripts/release/cocktail_release.py plan \
 }
 ```
 
+## 回写版本号
+
+`set-version` 把产品版本转成 semver，并同步写入所有版本源：
+
+```bash
+python3 scripts/release/cocktail_release.py set-version \
+  --version 26Q4.08.AT-D.01 \
+  --build 1842
+```
+
+- 输出 `set-version: 26.4.8-AT-D-01+B1842`。
+- 写入 `Cargo.toml`（workspace version）、`Cargo.lock`（工作区成员）、`admin/package.json`、`admin/package-lock.json`（根与 `packages[""]`）；不传 `--build` 则写 `26.4.8-AT-D-01`。
+- 只改版本字段，不改依赖；外部依赖在 `Cargo.lock` 中的版本保持不动。
+
 ## 制品
 
 Linux 走 `scripts/package_linux.py`，再打一个 stage 目录的 tar.gz。Windows 走 `scripts/package-windows.ps1` 的 zip。装了 WiX 时脚本仍会顺带打 MSI。文件名由 `rename-dist` 改成：
 
 ```text
-Cocktail.26Q4.01.DT.01+B12.Linux.x86_64.deb
-Cocktail.26Q4.01.DT.01+B12.Linux.x86_64.rpm
-Cocktail.26Q4.01.DT.01+B12.Linux.x86_64.tar.gz
-Cocktail.26Q4.01.DT.01+B12.Windows.x86_64.zip
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.deb
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.rpm
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.tar.gz
+Cocktail.26Q4.08.AT-D.01+B1842.Windows.x86_64.zip
 ```
 
-包内的 deb/rpm 版本不带构建号。MSI 不是门禁：运行器上没有 WiX 时只发布 zip。
+包内的 deb/rpm 版本不带构建号。MSI 不是门禁：运行器上没有 WiX 时只发布 zip。**本文档不授权发布**；tag / GitHub Release 仍由维护者在 Actions 里手动执行并确认。

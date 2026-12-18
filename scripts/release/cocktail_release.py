@@ -28,6 +28,21 @@ TAG_RE = re.compile(
     rf"^v(?P<yy>\d{{2}})(?P<q>Q[1-4])\.(?P<major>\d+)\.(?P<stage>{STAGE_PATTERN})\.(?P<minor>\d{{2}})$"
 )
 
+# 人工阶段（非 DT）必须提交的发布说明，按产品版本号定位，整个文件原样作为 Release 正文。
+NOTES_DIR = Path("docs") / "releases"
+REQUIRED_NOTE_SECTIONS = ("Changes", "Known issues", "Upgrade notes")
+_SECTION_ALIASES = {
+    "changes": "Changes",
+    "变更": "Changes",
+    "known issues": "Known issues",
+    "known issue": "Known issues",
+    "已知问题": "Known issues",
+    "upgrade notes": "Upgrade notes",
+    "upgrade note": "Upgrade notes",
+    "升级注意": "Upgrade notes",
+    "升级说明": "Upgrade notes",
+}
+
 
 @dataclass(frozen=True)
 class Rules:
@@ -347,6 +362,62 @@ def release_notes(decision: Decision, rules: Rules, commit: str) -> str:
     return "\n".join(lines)
 
 
+def release_notes_relative(version: "Version", rules: Rules) -> str:
+    """发布说明相对仓库根目录的路径：docs/releases/<产品版本>.md。"""
+    return (NOTES_DIR / f"{version.base(rules)}.md").as_posix()
+
+
+def validate_release_notes(text: str, source: str) -> None:
+    """校验人工发布说明结构：首行 H1，且必须有变更、已知问题、升级注意三个 H2。"""
+    lines = text.splitlines()
+    first = next((line.strip() for line in lines if line.strip()), "")
+    if not re.match(r"^#\s+\S", first):
+        raise ValueError(
+            f"发布说明 {source} 的第一行必须是一级标题，"
+            "例如 `# Cocktail Manager 26Q4.08.AT-D.01`"
+        )
+    found: set[str] = set()
+    for line in lines:
+        match = re.match(r"^##\s+(.+?)\s*#*\s*$", line)
+        if not match:
+            continue
+        canonical = _SECTION_ALIASES.get(match.group(1).strip().lower())
+        if canonical:
+            found.add(canonical)
+    missing = [section for section in REQUIRED_NOTE_SECTIONS if section not in found]
+    if missing:
+        wanted = "、".join(f"`## {section}`" for section in missing)
+        raise ValueError(
+            f"发布说明 {source} 缺少必需章节 {wanted}；"
+            "Release 正文必须列出变更、已知问题和升级注意"
+        )
+
+
+def resolve_release_notes(
+    decision: Decision, rules: Rules, commit: str, root: Path
+) -> tuple[str, str]:
+    """返回 (Release 正文, 来源)。人工阶段要求 docs/releases/<版本>.md 存在且结构完整。
+
+    来源是相对仓库根目录的发布说明路径，或 `generated`（自动 DT / 未发版时）。
+    DT 阶段没有发布说明文件时继续使用自动生成的说明；有文件时优先使用并同样校验。
+    """
+    if not decision.release or decision.version is None:
+        return decision.reason + "\n", "generated"
+    version = decision.version
+    relative = release_notes_relative(version, rules)
+    path = root / relative
+    if path.is_file():
+        text = path.read_text(encoding="utf-8")
+        validate_release_notes(text, relative)
+        return text.rstrip("\n") + "\n", relative
+    if version.stage != rules.dt_stage:
+        raise ValueError(
+            f"缺少发布说明 {relative}：阶段 {version.stage} 必须提交该文件，"
+            "并在正文中包含 `## Changes`、`## Known issues`、`## Upgrade notes`"
+        )
+    return release_notes(decision, rules, commit), "generated"
+
+
 def write_github_output(path: Path, values: dict[str, str]) -> None:
     lines = []
     for key, value in values.items():
@@ -546,6 +617,12 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--commit", default=os.environ.get("GITHUB_SHA", ""))
     plan.add_argument("--github-output")
     plan.add_argument("--notes-file")
+    plan.add_argument(
+        "--root",
+        type=Path,
+        default=Path(__file__).resolve().parents[2],
+        help="仓库根目录（读取 docs/releases 下的发布说明，默认脚本上级两级）",
+    )
 
     asset = sub.add_parser("asset-name", help="打印规范制品文件名")
     asset.add_argument("--version", required=True)
@@ -562,7 +639,7 @@ def build_parser() -> argparse.ArgumentParser:
         "set-version",
         help="把 plan 出来的版本号回写到 Cargo.toml 与 package.json",
     )
-    setver.add_argument("--version", required=True, help="cocktail 格式，如 26Q4.11.DP")
+    setver.add_argument("--version", required=True, help="cocktail 格式，如 26Q4.08.AT-D.01")
     setver.add_argument("--build", default="", help="可选 build metadata，如 B1842")
     setver.add_argument(
         "--root",
@@ -574,19 +651,71 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def to_semver(version: "Version", build: str = "") -> str:
-    """26Q4.11.DP → 26.4.11-DP；带 build 则附加 +B1842。"""
-    base = f"{version.yy}.{version.quarter}.{version.major}-{version.stage}"
+    """26Q4.08.AT-D.01 → 26.4.8-AT-D-01；带 build 则附加 +B1842。
+
+    Cargo 只接受 semver：major/quarter 不能补零，阶段和小版本一起放进
+    prerelease 标识符（`AT-D-01` 含字母，所以允许 `01` 这样的补零小版本）。
+    """
+    base = (
+        f"{version.yy}.{version.quarter}.{version.major}"
+        f"-{version.stage}-{version.minor:02d}"
+    )
     if build:
         return f"{base}+{build}"
     return base
 
 
 _CARGO_VERSION_RE = re.compile(r'^(\s*version\s*=\s*")([^"]*)(")', re.MULTILINE)
+_CARGO_LOCK_PACKAGE_RE = re.compile(
+    r'(\[\[package\]\]\r?\nname = "(?P<name>[^"]+)"\r?\nversion = ")(?P<version>[^"]*)(")'
+)
 _PKGJSON_VERSION_RE = re.compile(r'"version"\s*:\s*"([^"]*)"')
 
 
+def _update_cargo_lock(path: Path, semver: str) -> None:
+    """Cargo.lock 里工作区成员（没有 source 的包）的 version 跟随 workspace。"""
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    data = tomllib.loads(text)
+    workspace_names = {
+        package["name"]
+        for package in data.get("package", [])
+        if "source" not in package
+    }
+    if not workspace_names:
+        return
+    updated = 0
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal updated
+        if match.group("name") not in workspace_names:
+            return match.group(0)
+        updated += 1
+        return f'{match.group(1)}{semver}{match.group(4)}'
+
+    new_text = _CARGO_LOCK_PACKAGE_RE.sub(replace, text)
+    if updated == 0:
+        raise RuntimeError(f"Cargo.lock 未找到工作区包版本：{path}")
+    path.write_text(new_text, encoding="utf-8")
+
+
+def _update_package_lock(path: Path, semver: str) -> None:
+    """package-lock.json 根版本与 packages[''] 同步，保留其余内容。"""
+    if not path.exists():
+        return
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["version"] = semver
+    packages = data.get("packages")
+    if isinstance(packages, dict) and isinstance(packages.get(""), dict):
+        packages[""]["version"] = semver
+    path.write_text(
+        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
 def set_version(root: Path, version: "Version", build: str) -> None:
-    """把 semver 版本号写到 Cargo.toml（workspace）与 admin/package.json。"""
+    """把 semver 版本号写到 Cargo.toml、Cargo.lock、admin/package.json 与 package-lock.json。"""
     semver = to_semver(version, build)
     cargo = root / "Cargo.toml"
     text = cargo.read_text(encoding="utf-8")
@@ -596,14 +725,18 @@ def set_version(root: Path, version: "Version", build: str) -> None:
     if n == 0:
         raise RuntimeError(f"Cargo.toml 未找到 workspace version 字段：{cargo}")
     cargo.write_text(new_text, encoding="utf-8")
+    _update_cargo_lock(root / "Cargo.lock", semver)
 
     pkg = root / "admin" / "package.json"
     if pkg.exists():
         text = pkg.read_text(encoding="utf-8")
-        new_text, n = _PKGJSON_VERSION_RE.subn(f'"version": "{semver}"', text, count=1)
+        new_text, n = _PKGJSON_VERSION_RE.subn(
+            lambda m: f'"version": "{semver}"', text, count=1
+        )
         if n == 0:
             raise RuntimeError(f"package.json 未找到 version 字段：{pkg}")
         pkg.write_text(new_text, encoding="utf-8")
+    _update_package_lock(root / "admin" / "package-lock.json", semver)
 
 
 
@@ -651,11 +784,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"set-version: {to_semver(version, build)}")
             return 0
         decision = plan_from_args(args, rules)
+        body, notes_source = resolve_release_notes(decision, rules, args.commit, args.root)
         payload = decision_outputs(decision, rules)
+        payload["notes_source"] = notes_source
         if args.notes_file:
             notes_path = Path(args.notes_file)
             notes_path.parent.mkdir(parents=True, exist_ok=True)
-            notes_path.write_text(release_notes(decision, rules, args.commit), encoding="utf-8")
+            notes_path.write_text(body, encoding="utf-8")
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         if args.github_output:
             write_github_output(Path(args.github_output), payload)

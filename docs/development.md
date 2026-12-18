@@ -1,6 +1,6 @@
 # 开发指南
 
-本文覆盖本地构建、运行、测试、lint、CI、打包、版本号与发布流程。事实来源为当前工作树与 `.review/doc-audit.md`（2026-12-13）；**CI 命令来自 workflow 定义，本次审计为只读，未实际执行**，绿/红状态以 Actions 运行结果为准。
+本文覆盖本地构建、运行、测试、lint、CI、打包、版本号与发布流程。事实来源为当前工作树（AT-D，2026-12-17）、`.review/doc-audit.md`（2026-12-13）与 `.review/修复报告.md`；**CI 命令来自 workflow 定义，本轮环境未实际执行**，绿/红状态以 Actions 运行结果与 [acceptance-report.md](./acceptance-report.md) 为准。
 
 ## 工具链
 
@@ -46,7 +46,7 @@ cd admin && npm ci && npm run build
 
 | 类型 | 命令/位置 | 说明与状态 |
 |:---|:---|:---|
-| Rust 单测 | `cargo test -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit` | CI 在 `ubuntu-latest` 与 `windows-latest` 各跑一次；本次未运行，测试数量未在本文件断言 |
+| Rust 单测 | `cargo test -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit` | CI 在 `ubuntu-latest` 与 `windows-latest` 各跑一次；AT-D 的 Windows 复跑结果与测试数量以 [acceptance-report.md](./acceptance-report.md) 为准，本文件不写死数量 |
 | E2E | `bash scripts/e2e_verify.sh` | 需要先构建 `target/release/cocktail-control`、`target/release/cocktail-init` 与 `admin/dist`；脚本设置 `COCKTAIL_BIND=127.0.0.1:11011`、`COCKTAIL_WEB_ROOT=admin/dist`；工作目录 `target/e2e-run`，日志 `/tmp/e2e`；失败以非 0 退出。未实测 |
 | RBAC 矩阵 | `bash scripts/rbac_matrix.sh` | 独立控制面端口 `11012`，工作目录 `target/rbac-run`，日志 `/tmp/rbac`。未实测 |
 | Windows 压测 | `powershell scripts/stress.ps1`、`scripts/stress2.ps1` | 默认 `http://127.0.0.1:11011`，使用 `stressadmin` 账号；CI `stress-windows.yml` 在内存峰值超过 1200 MB 时失败。未实测 |
@@ -115,36 +115,55 @@ SHA256SUMS
 
 ## 版本号
 
-- 单一来源：workspace `Cargo.toml` 的 `[workspace.package] version = "26.4.11-DP"`；`admin/package.json` 保持同值。
-- 管理端构建时由 `vite.config.ts` 注入 `__APP_VERSION__`（来自 `package.json`）与 `__BUILD_TAG__`（`git describe --tags --always`）。
-- 控制面 `/api/v1/health` 把 semver 转成 Cocktail 展示格式：`26.4.11-DP` → `26Q4.11.DP`。
+AT-D 工作树的版本口径：
+
+| 位置 | 值 | 说明 |
+|:---|:---|:---|
+| `Cargo.toml` `[workspace.package] version` | `26.4.8-AT-D-01` | Cargo 可接受的 semver；`Cargo.lock` 同步 |
+| `admin/package.json` / `admin/package-lock.json` 根 `version` | `26.4.8-AT-D-01` | 与 workspace 一致 |
+| 产品版本（`/api/v1/health`、发布 tag / 标题） | `26Q4.08.AT-D.01` | `YYQn.MAJOR.STAGE.MINOR`，release 为 `26Q4` |
+| 发布 tag | `v26Q4.08.AT-D.01` | 不含构建号 |
+| 制品文件名 | `Cocktail.26Q4.08.AT-D.01+B<run_number>.*` | 构建号只出现在文件名 / 二进制 |
+
+- 工作树 semver 到产品版本的映射：`YYQn.MAJOR.STAGE.MINOR` ↔ `YY.Q.MAJOR-STAGE-MINOR`，例如 `26Q4.08.AT-D.01` ↔ `26.4.8-AT-D-01`；`/api/v1/health` 与 `release_check` 按此解析 `AT-D` / `BT-D` / `RC-D` 与 minor ID。
+- 管理端构建时由 `vite.config.ts` 注入 `__APP_VERSION__`（来自 `package.json`）与 `__BUILD_TAG__`（`git describe --tags --always`）；About 页展示规范产品版本，不直接把未格式化 semver 当产品版本。
 - 发布版本由 `scripts/release/cocktail_release.py` 计算，格式为 `YYQn.MAJOR.STAGE.MINOR+BUILD`（规则见 `scripts/release/rules.toml`，tag 前缀 `v`）。
-- 发布流水线在打包前调用 `cocktail_release.py set-version`，把版本写回 `Cargo.toml` 与 `admin/package.json`。
-- 注意：`scripts/release/README.md` 里“版本不写回 Cargo.toml”的说法与当前 workflow（显式调用 `set-version`）不一致；以 workflow 与脚本实现为准（待维护者确认哪边是意图）。
+- 发布流水线在打包前调用 `cocktail_release.py set-version`，把版本写回 `Cargo.toml` 与 `admin/package.json`（`to_semver` 保留阶段与小版本号）；`scripts/release/README.md` 已同步为“**会写回** Cargo.toml / package.json”，不再保留“不写回 Cargo.toml”的旧说法。
+- 本地工作树不会自动跟随 tag；发布注入发生在 CI 打包阶段。**AT-D 的 `v26Q4.08.AT-D.01` 尚未发布**（最新公开 tag 为 `v26Q4.07.DT.01`），不要让文档暗示该 tag 已存在。
 
 ## 发布流程
 
-1. 合并 PR 到 `main`（自动 DT）或在 Actions 手动运行 **DT release**（`workflow_dispatch`，`confirm` 必须填 `release`，可选 `stage`、`bump`、`minor`）。
+阶段批准与冻结规则见 [feature-freeze.md](./feature-freeze.md) 与组织规范 [release.md](https://github.com/CocktailMC/docs/blob/main/process/release.md)：DP 及之后的阶段必须由维护者书面批准，CI 不会因日期或 PR 数量自动晋级。
+
+1. 合并 PR 到 `main`（自动 DT）或在 Actions 手动运行 **DT release**（`workflow_dispatch`）：`confirm` 必须填 `release`；`stage` 选择阶段；`bump=major` 开新的主版本（`minor` 指定小版本），`bump=minor` 在同一阶段内加小版本。
 2. `checks` 通过后执行 `plan`：
-   - 自动模式（push `main`）只在满足规则时发布：`rules.toml` 要求至少 2 个计入的合并 PR，且改动命中控制面/管理端/插件/打包；纯 Markdown、`design/**`、`docs/**`、`.github/**`、`logo.png`、`logo.ai` 不计入；带 `release:skip` / `dt:skip` 标签的 PR 不计入；一次流水线最多发一个 DT。
-   - 自动阶段只允许 `DT`；DP/AT/BT/RC/GA/HF/LTS 等需手动触发。
-3. `package-linux` 与 `package-windows` 注入版本并打包，`publish` 生成 `SHA256SUMS` 并创建 GitHub Release；已存在的 tag 不会被覆盖。
-4. 新 tag 形如 `v26Q4.01.DT.01`，文件名额外带 `+B<build>`。
+   - 自动模式（push `main`）只在满足规则时发布：`rules.toml` 要求至少 2 个计入的合并 PR，且改动命中控制面/管理端/插件/打包；纯 Markdown、`design/**`、`docs/**`、`.github/**`、`logo.png`、`logo.ai` 不计入；带 `release:skip` / `dt:skip` 标签的 PR 不计入；一次流水线最多发一个 DT。自动阶段只允许 `DT`。
+   - 手动模式（`--mode manual --stage <stage> --bump major|minor --minor NN`）发布 DP/AT-D/AT/BT-D/BT/RC-D/RC/GA/HF/LTS；`bump=minor` 要求本季度已有该阶段，否则失败。
+3. **发布说明源文件**：非 DT 阶段必须存在 `docs/releases/<version-base>.md`（例如 `docs/releases/26Q4.08.AT-D.01.md`），否则 `plan` 失败。该文件整篇作为 GitHub Release 正文；首行必须是 H1（如 `# Cocktail Manager 26Q4.08.AT-D.01`），且含 H2 小节 `## Changes`、`## Known issues`、`## Upgrade notes`（`## Approval` 可选但推荐）；其余小节保留。DT 自动发布在无该文件时使用脚本生成的说明，有文件时覆盖并校验。AT-D 的说明文件已写好：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)。
+4. `package-linux` 与 `package-windows` 注入版本并打包，`publish` 生成 `SHA256SUMS` 并创建 GitHub Release；已存在的 tag 不会被覆盖。
+5. 新 tag 形如 `v26Q4.08.AT-D.01`，文件名额外带 `+B<build>`。发布后抽查资产大小与校验和，不替换已上传文件。
+
+**发布 AT-D（待维护者执行，尚未发生）**：在 Actions 手动运行 **DT release**，`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`，检查通过且发布说明校验通过后由 `publish` 创建 `v26Q4.08.AT-D.01`。CI 不会自动创建该版本；AT-D 入口已获维护者批准（2026-12-17），但当前不存在 `v26Q4.08.AT-D.01` tag / Release。
 
 本地试算与校验（不访问 GitHub）：
 
 ```bash
 python3 scripts/release/test_cocktail_release.py
-python3 scripts/release/cocktail_release.py validate '26Q4.18.AT-D.03+B1842'
+python3 scripts/release/cocktail_release.py validate '26Q4.08.AT-D.01+B1842'
 python3 scripts/release/cocktail_release.py plan --mode auto --build-id 12 \
   --now 2026-10-04T00:00:00Z --fixture path/to/prs.json
 ```
 
-完整规则、fixture 格式与制品命名见 `scripts/release/README.md` 与 `scripts/release/rules.toml`。
+手动阶段的 fixture 试算（例如 AT-D）见 `scripts/release/README.md`；`plan` 会在非 DT 阶段检查发布说明文件。完整规则、fixture 格式与制品命名见 `scripts/release/README.md` 与 `scripts/release/rules.toml`。
+
+**AT-D → AT**：需满足 [acceptance.md](./acceptance.md) §14 的退出标准、完成验收报告并由维护者另行书面批准；AT-D 验收结果见 [acceptance-report.md](./acceptance-report.md)。
 
 ## 相关文档
 
 - 架构与进程模型：[architecture.md](./architecture.md)
 - 部署、环境变量与排障：[operations.md](./operations.md)
 - 发布产物与安装：[../README.md](../README.md)、[operations.md](./operations.md)
+- 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
+- 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
+- 本版本发布说明：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)
 - 审计事实与未验证项：`.review/doc-audit.md`

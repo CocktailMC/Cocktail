@@ -1,47 +1,39 @@
 use crate::api::handlers::db_conn;
 use crate::platform;
+use crate::release_check::CocktailVersion;
 use crate::state::SharedState;
 use axum::Json;
 use axum::extract::State;
 use serde::Serialize;
 use std::sync::OnceLock;
 
-/// 把 Cargo.toml 的 semver 版本（如 `26.4.11-DP` 或 `26.4.11-DP+B1842`）
-/// 转成 Cocktail 自定义格式 `26Q4.11.DP`。build metadata 不出现在 version 字段。
-fn version_string() -> &'static str {
-    static V: OnceLock<String> = OnceLock::new();
-    V.get_or_init(|| {
-        let raw = env!("CARGO_PKG_VERSION");
-        // 去掉 build metadata（+B1842）
-        let base = raw.split('+').next().unwrap_or(raw);
-        // 拆 major.minor.<patch>-<pre>
-        let mut parts = base.splitn(3, '.');
-        let major = parts.next().unwrap_or("");
-        let minor = parts.next().unwrap_or("");
-        let rest = parts.next().unwrap_or("");
-        let (patch, pre) = match rest.split_once('-') {
-            Some((p, s)) => (p, s),
-            None => (rest, ""),
-        };
-        if pre.is_empty() {
-            format!("{major}Q{minor}.{patch}")
-        } else {
-            format!("{major}Q{minor}.{patch}.{pre}")
-        }
-    })
+/// 把 Cargo/npm semver 版本（如 `26.4.8-AT-D-01` 或 `26.4.8-AT-D-01+B1842`）
+/// 规范成 Cocktail 产品版本 `26Q4.08.AT-D.01`。build metadata 不出现在 version 字段。
+pub(crate) fn product_version_from_semver(raw: &str) -> String {
+    match CocktailVersion::parse(raw) {
+        Some(version) => version.display_base(),
+        None => raw.to_string(),
+    }
 }
 
-/// `26.4.11-DP` → `26Q4`（年份+季度）
+/// `26.4.8-AT-D-01` → `26Q4`（年份+季度）。
+pub(crate) fn release_from_semver(raw: &str) -> String {
+    match CocktailVersion::parse(raw) {
+        Some(version) => format!("{:02}Q{}", version.year, version.quarter),
+        None => raw.split('+').next().unwrap_or(raw).to_string(),
+    }
+}
+
+/// `/api/v1/health` 的 `version` 字段：产品版本，不含 build metadata。
+fn version_string() -> &'static str {
+    static V: OnceLock<String> = OnceLock::new();
+    V.get_or_init(|| product_version_from_semver(env!("CARGO_PKG_VERSION")))
+}
+
+/// `/api/v1/health` 的 `release` 字段：`YYQn`。
 fn release_string() -> &'static str {
     static R: OnceLock<String> = OnceLock::new();
-    R.get_or_init(|| {
-        let raw = env!("CARGO_PKG_VERSION");
-        let base = raw.split('+').next().unwrap_or(raw);
-        let mut parts = base.splitn(3, '.');
-        let major = parts.next().unwrap_or("");
-        let minor = parts.next().unwrap_or("");
-        format!("{major}Q{minor}")
-    })
+    R.get_or_init(|| release_from_semver(env!("CARGO_PKG_VERSION")))
 }
 
 #[derive(Serialize)]
@@ -117,6 +109,36 @@ mod tests {
     use super::super::testutil::{request, setup_and_login};
     use crate::state::test_state;
     use axum::http::StatusCode;
+
+    #[test]
+    fn semver_maps_to_canonical_product_version() {
+        assert_eq!(
+            super::product_version_from_semver("26.4.8-AT-D-01"),
+            "26Q4.08.AT-D.01"
+        );
+        assert_eq!(
+            super::product_version_from_semver("26.4.8-AT-D-01+B1842"),
+            "26Q4.08.AT-D.01"
+        );
+        assert_eq!(
+            super::product_version_from_semver("26.4.11-DP"),
+            "26Q4.11.DP"
+        );
+        assert_eq!(
+            super::product_version_from_semver("26.4.11-DP+B1842"),
+            "26Q4.11.DP"
+        );
+        assert_eq!(super::release_from_semver("26.4.8-AT-D-01"), "26Q4");
+        assert_eq!(super::release_from_semver("26.4.11-DP"), "26Q4");
+    }
+
+    #[test]
+    fn worktree_version_is_first_atd_release() {
+        // 发布身份守卫：进入 AT-D 的首个版本，升级下一个版本时同步更新此断言。
+        let raw = env!("CARGO_PKG_VERSION");
+        assert_eq!(super::product_version_from_semver(raw), "26Q4.08.AT-D.01");
+        assert_eq!(super::release_from_semver(raw), "26Q4");
+    }
 
     #[tokio::test]
     async fn health_reports_identity() {

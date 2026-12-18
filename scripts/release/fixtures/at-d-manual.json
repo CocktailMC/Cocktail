@@ -1,0 +1,18 @@
+{
+  "since": null,
+  "tags": [
+    {
+      "name": "v26Q4.05.DT.01",
+      "committed_at": "2026-11-20T00:00:00Z"
+    },
+    {
+      "name": "v26Q4.06.DT.01",
+      "committed_at": "2026-12-01T00:00:00Z"
+    },
+    {
+      "name": "v26Q4.07.DT.01",
+      "committed_at": "2026-12-16T00:00:00Z"
+    }
+  ],
+  "prs": []
+}

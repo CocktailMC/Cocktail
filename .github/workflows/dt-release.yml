@@ -62,6 +62,7 @@ jobs:
       prerelease: ${{ steps.plan.outputs.prerelease }}
       title: ${{ steps.plan.outputs.title }}
       reason: ${{ steps.plan.outputs.reason }}
+      notes_source: ${{ steps.plan.outputs.notes_source }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -70,6 +71,9 @@ jobs:
       - name: Require manual confirmation
         if: github.event_name == 'workflow_dispatch'
         run: test "${{ github.event.inputs.confirm }}" = "release"
+      # 非 DT 阶段必须先提交 docs/releases/<产品版本>.md（首行 H1，含 ## Changes、
+      # ## Known issues、## Upgrade notes）；plan 校验后原样复制为 dist/notes.md。
+      # DT 没有该文件时继续使用自动生成的说明。
       - name: Plan release
         id: plan
         env:
@@ -89,6 +93,7 @@ jobs:
             --build-id "${{ github.run_number }}"
             --repo "${{ github.repository }}"
             --commit "${{ github.sha }}"
+            --root "$GITHUB_WORKSPACE"
             --notes-file dist/notes.md
             --github-output "$GITHUB_OUTPUT"
           )

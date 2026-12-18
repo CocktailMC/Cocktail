@@ -34,3 +34,9 @@ pub use cocktail_shared::stdin_bridge;
 use cocktail_shared::{runtime_util as util, wincompat, winnet};
 
 pub mod progress;
+
+/// 测试中会临时切换进程 cwd 的用例（secrets/files 等）共用此锁。
+/// cwd 是进程级全局状态，同一 crate 的测试默认并行执行，必须串行化，
+/// 否则一个用例切到临时目录会破坏另一个用例的相对路径（`data/backups` 等）。
+#[cfg(test)]
+pub(crate) static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

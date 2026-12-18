@@ -424,7 +424,10 @@ pub fn security_headers() -> Vec<(&'static str, String)> {
     vec![
         (
             "content-security-policy",
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'".to_string(),
+            // 管理端目前从 cdn.jsdelivr.net 加载 Font Awesome 样式 / 字体，教程页使用
+            // YouTube / Bilibili 的嵌入 iframe 与外部 <video>；CSP 必须显式放行这些
+            // 既有依赖，否则把安全头套到静态站点后会直接打断图标与视频播放。
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; img-src 'self' data: https:; font-src 'self' data: https://cdn.jsdelivr.net; media-src 'self' https:; connect-src 'self' ws: wss:; frame-src 'self' https://www.youtube.com https://player.bilibili.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'".to_string(),
         ),
         ("x-content-type-options", "nosniff".to_string()),
         ("x-frame-options", "DENY".to_string()),
@@ -539,7 +542,9 @@ mod tests {
 
     #[tokio::test]
     async fn resolved_guard_rejects_unresolvable_host() {
-        assert!(!external_url_allowed_resolved("https://no-such-host.invalid/x").await);
+        // 用非法 DNS 标签（空标签）保证解析失败；.invalid 在某些决议器 /
+        // 代理环境下会被解析成地址，不适合作为“不可解析”的稳定断言。
+        assert!(!external_url_allowed_resolved("https://bad..invalid/x").await);
     }
 
     #[test]

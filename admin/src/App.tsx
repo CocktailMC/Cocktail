@@ -1319,7 +1319,7 @@ export default function App() {
                       if (
                         !confirmDanger({
                           title: `批量删除 ${names.length} 个实例？`,
-                          detail: `${preview}${names.length > 5 ? ` 等 ${names.length} 个` : ''}\n将同时删除它们的工作目录、备份与定时任务，且无法恢复。`,
+                          detail: `${preview}${names.length > 5 ? ` 等 ${names.length} 个` : ''}\n将停止并移除实例记录；工作目录、备份与计划任务会保留，但无法通过面板恢复。`,
                         })
                       ) {
                         return
@@ -1547,7 +1547,7 @@ export default function App() {
                           !confirmDanger({
                             title: `删除实例「${name}」？`,
                             detail:
-                              '将同时移除工作目录、备份、计划任务与自动化规则，且无法恢复。',
+                              '将停止进程并移除实例记录；工作目录、备份与计划任务会保留，但无法通过面板恢复。',
                             requireText: name,
                           })
                         ) {

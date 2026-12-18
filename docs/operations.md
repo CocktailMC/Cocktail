@@ -1,6 +1,6 @@
 # Cocktail 运维手册
 
-> 事实基线：2026-12-13 工作树，依据 `.review/doc-audit.md`（下称"审计"）H/E/F 章与打包脚本。
+> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）H/E/F 章、`.review/修复报告.md` 与打包脚本。
 > 标注约定：**未验证** = 静态可见但本轮未实测；**待确认** = 审计未逐行核对的目标环境细节。
 > 本手册不重复 [README](../README.md) 的功能与安全说明，只写部署、配置与排障。
 
@@ -14,7 +14,7 @@
 
 - 打包入口：Linux `python3 scripts/package_linux.py`（deb/rpm，缺 `nfpm` 自动下载）；Windows `scripts/package-windows.ps1`（zip）、`scripts/package-windows-msi.ps1` + `packaging/windows/Cocktail.wxs`（WiX v3，CI 视为 optional）。
 - Linux 安装包 payload 至少包含 `cocktail-control`、`cocktail-init`、`cocktail-runtime` 三个二进制与管理端静态站点（`install-smoke.yml` 断言）。
-- 版本来源：发布流水线从 git tag 计算并注入 `Cargo.toml` / `admin/package.json` / `/health`；本地工作树版本固定为 `26.4.11-DP`，**不会自动跟随 tag**。
+- 版本来源：发布流水线从 git tag 计算并注入 `Cargo.toml` / `admin/package.json` / `/health`；本地工作树 semver 为 `26.4.8-AT-D-01`（映射到产品版本 `26Q4.08.AT-D.01`），**不会自动跟随 tag**。当前阶段 AT-D；最新公开版本 `v26Q4.07.DT.01`，`v26Q4.08.AT-D.01` **尚未发布**（需维护者在 Actions 手动发布，见 [development.md](./development.md)）。
 
 ## 2. Linux 安装与 systemd
 
@@ -81,12 +81,12 @@ cocktail-control stop-runtime
 
 ## 4. 数据目录与迁移
 
-主存储是 SQLite `data/cocktail.db`，`data/state.json` 仅为兼容快照。完整布局见 [架构文档 §5](./architecture.md#5-状态与持久化)，要点：
+主存储是 SQLite `data/cocktail.db`（实例 / Unit / Job / 审计等 20 张表）。**注意：计划任务（`schedules` 及其 `next_run` / `enabled`）目前只存于 `data/state.json`，没有 SQLite 表**；`state.json` 缺失或损坏会丢计划任务，因此它必须随 `data/` 一起备份。`state.json` 写入已改为 tmp + rename 原子替换（AT-D），降低截断风险。完整布局见 [架构文档 §5](./architecture.md#5-状态与持久化)，要点：
 
 ```text
 data/
   cocktail.db            # 主存储（20 张表）
-  state.json             # 兼容快照，非主存储
+  state.json             # 兼容快照；计划任务（schedules / next_run / enabled）的唯一存储，必须备份
   master.key             # 加密主密钥（迁移必须带上）
   master.salt            # 仅 passphrase 模式存在
   audit.jsonl            # 审计兼容追加文件（主查询在 SQLite audit_log）
@@ -112,6 +112,7 @@ sudo systemctl start cocktail-runtime cocktail-control
 ```
 
 - 目录根可通过 `COCKTAIL_DATA_DIR` 改到其他路径；打包与 systemd 默认值不一定同步，改前先确认服务单元。
+- 迁移 / 备份必须包含 `data/state.json`：计划任务（`schedules` / `next_run` / `enabled`）只存于此，缺失或损坏会丢计划任务；`data/master.key` 同样必须随数据迁移。
 - **未验证**：跨版本 SQLite schema 迁移脚本（`db.rs` 启动时建表，未见显式 migration 框架）。
 
 ## 5. 环境变量全表
@@ -190,9 +191,9 @@ sudo systemctl start cocktail-runtime cocktail-control
 ### 9.1 实例备份（产品功能）
 
 - 创建/删除/恢复/预览：管理端"备份"页，或 `/api/v1/instances/{id}/backups*`。
-- 实际落盘：`data/backups/<instance_id>/*.zip`；世界导出落 `data/exports/`。
-- 恢复流程：解压到 `.cocktail/tmp` → 原子替换 → 失败回滚；"恢复前自动快照"**未验证**，不要当作保证。
-- 限制：仅本地 zip，无 S3/WebDAV；上传/下载当前全量读入内存（body 上限 2 GiB），大文件注意内存峰值；备份 ID 同秒覆盖风险未复核。
+- 实际落盘：`data/backups/<instance_id>/<timestamp-millis>-<8hex>.zip`（同秒不冲突）；世界导出 / 下载落 `data/exports/<instance_id>/<world>-<stamp>-<rand>.zip`（随机后缀，24h 清理，不进入备份列表）。备份 / 恢复 / 删除 / 预览会拒绝含路径穿越的备份 ID（400 `非法备份名`）。
+- 恢复流程：要求实例已停止，并再做一次运行时观测确认无存活进程；先创建**恢复前自动快照**（快照失败则取消恢复；工作目录不存在时跳过并告警；快照不裁剪保留数，可能增加磁盘占用；快照不会覆盖被恢复的那个备份），随后先完整解压到 `.cocktail/tmp` staging → 旧目录改名 `.pre-restore-<ts>` → 原子替换 → 失败回滚；损坏备份失败时原 workdir 保留。该流程的实际验证状态见 [acceptance-report.md](./acceptance-report.md)，未见验收证据前不要当作已保证。
+- 限制：仅本地 zip，无 S3/WebDAV；上传/下载当前全量读入内存（body 上限 2 GiB），大文件注意内存峰值；世界重置 API 直接删除目录、无服务端确认（管理端要求输入名称确认），删除前请先备份；世界导入先完整解压再原子替换，损坏 zip 不会先删旧世界。
 
 ### 9.2 整机备份（运维功能）
 
@@ -202,22 +203,25 @@ sudo tar -C /var/lib -czf cocktail-full-$(date +%F).tar.gz cocktail
 sudo systemctl start cocktail-runtime cocktail-control
 ```
 
-- 必须包含 `data/master.key`；丢失后加密字段不可恢复。
+- 必须包含 `data/master.key` 与 `data/state.json`：前者丢失后加密字段不可恢复；后者是计划任务（`schedules` / `next_run` / `enabled`）的唯一存储，缺失或损坏会丢计划任务（AT-D 已把 `state.json` 写入改为 tmp + rename 原子替换，但仍不是 SQLite 级持久化）。
 - 热备份不可靠：SQLite 需用 `sqlite3 data/cocktail.db ".backup ..."` 或停机复制。
 - 恢复后检查 `data/` 属主与 `master.key` 权限（Unix 0600）。
 
 ## 10. 升级与回滚
 
+**升级到 AT-D（`26Q4.08.AT-D.01`）**：本版本是 AT-D 开发者验收版，不是 GA；升级前先读 [releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md) 的 `Upgrade notes`。本版本没有显式 SQLite schema 迁移脚本；跨版本 schema 反向兼容未验证，升级 / 回滚前必须备份 `data/`（含 `master.key` 与 `state.json`）。升级后 `/api/v1/health` 应显示 `26Q4.08.AT-D.01` / release `26Q4`。
+
 1. 停止 `cocktail-control`（detached 模式下 `cocktail-runtime` 可继续跑实例）。
-2. 备份 `data/`（含 `master.key`）。
+2. 备份 `data/`（含 `master.key` 与 `state.json`；计划任务只存于 `state.json`）。
 3. 安装新版本包（deb/rpm）或替换 zip 内二进制与 `web/` 静态目录。
-4. 启动服务，检查 `/api/v1/health`、管理端可打开、实例热接管是否正常。
+4. 启动服务，检查 `/api/v1/health` 的版本与 `status=ok`、管理端可打开、实例热接管是否正常。
 5. 回滚：装回旧版本包 + 恢复备份的 `data/`；**未验证**：跨版本 SQLite 反向兼容性。
 
 注意：
 
 - 只替换二进制而不替换 `web/` 会出现新旧前端/后端不匹配（API 变更时页面报错）。
 - detached manager 版本与 control 不一致时行为未验证；升级建议同时重启两个服务。
+- 升级到 AT-D 的行为变化（Cookie 变为 HttpOnly + SameSite=Strict、关闭 / 重绑 2FA 需密码 + TOTP、插件 Token 降权、`fleet/bulk` 删除需 `settings`、世界导出 / 下载改落 `data/exports/`、备份恢复要求实例已停止并先做快照、计划任务仍只存 `state.json` 等）见发布说明的 `Upgrade notes`；升级前先核对自动化脚本与插件。
 
 ## 11. 日志与排障
 
@@ -259,4 +263,7 @@ sudo systemctl start cocktail-runtime cocktail-control
 - 安全模型与限制：[security.md](./security.md)
 - Unit/Job 运维：[units.md](./units.md)
 - API 调用：[api.md](./api.md)
+- 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
+- 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
+- 本版本升级注意：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)
 - 项目总览：[../README.md](../README.md)
