@@ -58,15 +58,6 @@ fn job_timeout() -> Duration {
 /// 收敛为 cancelled；进程重启后靠 [`recover`] 的 Unknown 收敛兜底。
 static CANCEL_FLAGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn mark_cancel_requested(job_id: &str) {
-    let mut flags = CANCEL_FLAGS
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !flags.iter().any(|id| id == job_id) {
-        flags.push(job_id.to_string());
-    }
-}
-
 fn cancel_requested(job_id: &str) -> bool {
     let flags = CANCEL_FLAGS
         .lock()
@@ -175,12 +166,12 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 /// 插入 Job。返回 `true` 表示新行；`false` 表示幂等键已存在。
 pub fn insert(conn: &Connection, job: &Job) -> anyhow::Result<bool> {
     let changed = conn.execute(
-        "INSERT OR IGNORE INTO jobs (
+        "INSERT INTO jobs (
             id, unit_id, action, generation, parent_id, replica, state, blocked_reason,
             priority, node_id, allocation_id, idempotency_key, attempts, max_attempts,
             created_at, started_at, finished_at, error, result, actor, actor_role
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                   ?16, ?17, ?18, ?19, ?20, ?21)",
+                   ?16, ?17, ?18, ?19, ?20, ?21) ON CONFLICT(idempotency_key) DO NOTHING",
         params![
             &job.id,
             job.unit.as_str(),
@@ -219,7 +210,13 @@ pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Option<Job>> {
 }
 
 /// 按 `expected` 做乐观并发更新；返回 `false` 表示状态已被其他执行者推进。
-pub fn persist(conn: &Connection, job: &Job, expected: JobState) -> anyhow::Result<bool> {
+fn persist(
+    conn: &rusqlite::Transaction<'_>,
+    job: &Job,
+    expected: JobState,
+) -> anyhow::Result<bool> {
+    cocktail_unit::ensure_transition(expected, job.state)?;
+    anyhow::ensure!(expected != job.state, "job state unchanged");
     let changed = conn.execute(
         "UPDATE jobs SET
             unit_id = ?1, action = ?2, generation = ?3, parent_id = ?4, replica = ?5,
@@ -251,7 +248,20 @@ pub fn persist(conn: &Connection, job: &Job, expected: JobState) -> anyhow::Resu
             expected.as_str(),
         ],
     )?;
-    Ok(changed == 1)
+    if changed != 1 {
+        return Ok(false);
+    }
+    conn.execute(
+        "INSERT INTO job_events (at, job_id, unit_id, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            Utc::now().to_rfc3339(),
+            &job.id,
+            &job.unit,
+            job.state.as_str(),
+            job.error.as_deref()
+        ],
+    )?;
+    Ok(true)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -260,20 +270,6 @@ pub struct JobEvent {
     pub at: String,
     pub kind: String,
     pub data: Option<String>,
-}
-
-pub fn append_event(
-    conn: &Connection,
-    unit: &str,
-    job: &Job,
-    kind: &str,
-    data: Option<&str>,
-) -> anyhow::Result<()> {
-    conn.execute(
-        "INSERT INTO job_events (at, job_id, unit_id, kind, data) VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![Utc::now().to_rfc3339(), &job.id, unit, kind, data],
-    )?;
-    Ok(())
 }
 
 pub fn events(conn: &Connection, id: &str) -> anyhow::Result<Vec<JobEvent>> {
@@ -347,6 +343,44 @@ impl JobSpec<'_> {
         };
         idempotency_key(self.action, self.unit, self.generation, &trigger)
     }
+
+    fn previous_instance_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
+        let (Some(client), Some(id)) = (self.client_key, self.unit.strip_prefix("service:")) else {
+            return Ok(None);
+        };
+        let steps = match self.action {
+            JobAction::Activate | JobAction::Deactivate => 1,
+            JobAction::Restart => 2,
+            _ => return Ok(None),
+        };
+        let trigger = format!("client:{}", client.trim());
+        for delta in 1..=steps {
+            let Some(generation) = self.generation.checked_sub(delta) else {
+                break;
+            };
+            let key = idempotency_key(self.action, self.unit, generation, &trigger);
+            let Some(job) = by_key(conn, &key)? else {
+                continue;
+            };
+            if job.unit != self.unit || job.action != self.action {
+                continue;
+            }
+            if job.state.is_active() {
+                return Ok(Some(job));
+            }
+            if job.state == JobState::Succeeded {
+                let view: crate::instance::InstanceView = serde_json::from_str(
+                    job.result
+                        .as_deref()
+                        .context("stored instance result is missing")?,
+                )?;
+                if view.id == id && view.generation == self.generation {
+                    return Ok(Some(job));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// 执行一次操作并记录 Job。`T` 必须可序列化（落库）且可反序列化
@@ -378,30 +412,19 @@ where
     let deadline = job.created_at
         + chrono::Duration::from_std(timeout).unwrap_or_else(|_| chrono::Duration::seconds(1800));
 
-    let inserted = {
-        let conn = state.db.try_conn().context("jobs: pool unavailable")?;
-        let inserted = insert(&conn, &job)?;
-        if inserted {
-            set_deadline(&conn, &job.id, deadline)?;
-        }
-        inserted
-    };
-    if !inserted {
-        let existing = {
-            let conn = state.db.try_conn().context("jobs: pool unavailable")?;
-            by_key(&conn, &key)?
-        };
-        return replay(existing, &key);
-    }
-
-    let queued_state = job.state;
-    job.start()?;
     {
-        let conn = state.db.try_conn().context("jobs: pool unavailable")?;
-        if !persist(&conn, &job, queued_state)? {
-            anyhow::bail!("job {} was superseded before start", job.id);
+        let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(existing) = spec.previous_instance_job(&tx)? {
+            return replay(Some(existing), &key);
         }
-        append_event(&conn, spec.unit, &job, JobState::Running.as_str(), None)?;
+        if !insert(&tx, &job)? {
+            return replay(by_key(&tx, &key)?, &key);
+        }
+        set_deadline(&tx, &job.id, deadline)?;
+        job.start()?;
+        write_transition(&tx, &job, JobState::Queued)?;
+        tx.commit()?;
     }
 
     let job_id = job.id.clone();
@@ -411,44 +434,59 @@ where
     let mut op_future = Box::pin(op());
     let outcome = tokio::select! {
         biased;
-        // 优先采纳已完成的操作（避免边界上把成功误判为超时）；取消标志在
-        // 操作完成后的分支里再检查一次。
         result = &mut op_future => Outcome::Finished(result),
         interrupt = wait_interrupt(&job_id, deadline) => Outcome::Interrupted(interrupt),
     };
     drop(op_future);
 
-    match outcome {
+    let result = match outcome {
         Outcome::Interrupted(interrupt) => {
             let err = finish_interrupted(state, &job_id, interrupt);
-            abort_runtime(state, &unit, action);
-            Err(err)
+            abort_runtime(state, &unit, action, job.generation);
+            return Err(err);
         }
-        Outcome::Finished(Ok(value)) => {
-            if cancel_requested(&job_id) {
-                let err = finish_interrupted(state, &job_id, Interrupt::Cancelled);
-                abort_runtime(state, &unit, action);
-                return Err(err);
-            }
-            let raw = serde_json::to_string(&value).context("jobs: serialize result")?;
-            let running = job.state;
+        Outcome::Finished(result) => result,
+    };
+    let result = result.and_then(|value| {
+        let raw = serde_json::to_string(&value)
+            .context("operation completed but result could not be serialized")?;
+        Ok((value, raw))
+    });
+    let result = match result {
+        Ok((value, raw)) => {
             job.finish(JobState::Succeeded, Some(raw), None)?;
-            finish_persist(state, &job, running, None);
             Ok(value)
         }
-        Outcome::Finished(Err(err)) => {
-            if cancel_requested(&job_id) {
-                let cancelled = finish_interrupted(state, &job_id, Interrupt::Cancelled);
-                abort_runtime(state, &unit, action);
-                return Err(cancelled);
-            }
-            let message = err.to_string();
-            let running = job.state;
-            job.finish(JobState::Failed, None, Some(message.clone()))?;
-            finish_persist(state, &job, running, Some(&message));
+        Err(err) => {
+            job.finish(JobState::Failed, None, Some(err.to_string()))?;
             Err(err)
         }
+    };
+    let saved = (|| -> anyhow::Result<bool> {
+        let mut conn = state.db.try_conn()?;
+        let tx = conn.transaction()?;
+        if !persist(&tx, &job, JobState::Running)? {
+            let current = get(&tx, &job.id)?.context("job disappeared before finalisation")?;
+            anyhow::ensure!(
+                current.state == JobState::Cancelling,
+                "job is already {}",
+                current.state.as_str()
+            );
+            return Ok(false);
+        }
+        tx.commit()?;
+        Ok(true)
+    })()
+    .with_context(|| match &result {
+        Ok(_) => format!("job {job_id} completed but its result was not saved"),
+        Err(err) => format!("job {job_id} failed ({err}) and its error was not saved"),
+    })?;
+    if !saved {
+        let err = finish_interrupted(state, &job_id, Interrupt::Cancelled);
+        abort_runtime(state, &unit, action, job.generation);
+        return Err(err);
     }
+    result
 }
 
 enum Outcome<T> {
@@ -484,69 +522,67 @@ async fn wait_interrupt(job_id: &str, deadline: DateTime<Utc>) -> Interrupt {
     }
 }
 
-fn load_job(state: &SharedState, id: &str) -> Option<Job> {
-    let conn = state.db.try_conn().ok()?;
-    get(&conn, id).ok().flatten()
+fn write_transition(
+    tx: &rusqlite::Transaction<'_>,
+    job: &Job,
+    expected: JobState,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        persist(tx, job, expected)?,
+        "job {} changed concurrently",
+        job.id
+    );
+    Ok(())
 }
 
-/// 以 CAS 方式把 Job 推进到 `to`，并写 job_events。
-fn transition_to(state: &SharedState, job: &mut Job, to: JobState, detail: Option<&str>) -> bool {
-    let previous = job.state;
-    if job.finish(to, None, detail.map(str::to_string)).is_err() {
-        return false;
-    }
-    let Ok(conn) = state.db.try_conn() else {
-        return false;
-    };
-    if !persist(&conn, job, previous).unwrap_or(false) {
-        return false;
-    }
-    let _ = append_event(&conn, &job.unit, job, to.as_str(), detail);
-    true
+fn commit_transition(state: &SharedState, job: &Job, expected: JobState) -> anyhow::Result<()> {
+    let mut conn = state.db.try_conn()?;
+    let tx = conn.transaction()?;
+    write_transition(&tx, job, expected)?;
+    tx.commit()?;
+    Ok(())
 }
 
-/// 把被 watchdog 打断的 Job 收敛为 TimedOut / Cancelled；返回给调用方的错误。
 fn finish_interrupted(state: &SharedState, job_id: &str, interrupt: Interrupt) -> anyhow::Error {
+    let result = persist_interrupt(state, job_id, interrupt);
     clear_cancel_flag(job_id);
-    let Some(mut job) = load_job(state, job_id) else {
-        return anyhow::anyhow!("job {job_id} disappeared before finalisation");
-    };
-    if job.state.is_terminal() {
-        return anyhow::anyhow!("job {} is already {}", job_id, job.state.as_str());
+    match result {
+        Ok(detail) => anyhow::anyhow!("{detail} (job {job_id})"),
+        Err(err) => err.context(format!(
+            "job {job_id} interrupted but final state was not saved"
+        )),
     }
-    let detail = match interrupt {
-        Interrupt::Cancelled => "cancelled by user".to_string(),
-        Interrupt::TimedOut => "job exceeded its deadline".to_string(),
-    };
-    let (first, terminal) = match (interrupt, job.state) {
-        (Interrupt::Cancelled, _) => (JobState::Cancelling, JobState::Cancelled),
-        (Interrupt::TimedOut, JobState::Cancelling) => {
-            // 用户取消优先于超时，直接收敛为 cancelled。
-            (JobState::Cancelled, JobState::Cancelled)
+}
+
+fn persist_interrupt(
+    state: &SharedState,
+    job_id: &str,
+    interrupt: Interrupt,
+) -> anyhow::Result<&'static str> {
+    let mut conn = state.db.try_conn()?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut job = get(&tx, job_id)?.context("job disappeared before finalisation")?;
+    let previous = job.state;
+    let (target, detail) = match (previous, interrupt) {
+        (JobState::Cancelling, _) => (JobState::Cancelled, "cancelled by user"),
+        (JobState::Running, Interrupt::TimedOut) => {
+            (JobState::TimedOut, "job exceeded its deadline")
         }
-        (Interrupt::TimedOut, _) => (JobState::TimedOut, JobState::TimedOut),
+        _ => anyhow::bail!("unexpected state {} for interrupted job", previous.as_str()),
     };
-    if job.state != first && job.state != terminal {
-        if !transition_to(state, &mut job, first, Some(&detail)) {
-            return anyhow::anyhow!(
-                "job {job_id}: failed to persist {} (concurrent state change)",
-                first.as_str()
-            );
-        }
-    }
-    if first != terminal {
-        let _ = transition_to(state, &mut job, terminal, Some(&detail));
-    }
-    anyhow::anyhow!("{detail} (job {job_id})")
+    job.finish(target, None, Some(detail.into()))?;
+    write_transition(&tx, &job, previous)?;
+    tx.commit()?;
+    Ok(detail)
 }
 
 /// 超时/取消后 best-effort 停止 runtime 侧执行体；失败只记 warn。
-fn abort_runtime(state: &SharedState, unit: &str, action: JobAction) {
+fn abort_runtime(state: &SharedState, unit: &str, action: JobAction, generation: u64) {
     let state = Arc::clone(state);
     let unit = unit.to_string();
     tokio::spawn(async move {
         if crate::units::is_generic(&unit) {
-            crate::unit_driver::abort_after_timeout(&state, &unit).await;
+            crate::unit_driver::abort_after_timeout(&state, &unit, generation).await;
         } else if matches!(
             action,
             JobAction::Activate | JobAction::Restart | JobAction::Deactivate
@@ -590,21 +626,6 @@ where
             job.id,
             job.state.as_str()
         ),
-    }
-}
-
-fn finish_persist(state: &SharedState, job: &Job, expected: JobState, data: Option<&str>) {
-    let result = (|| -> anyhow::Result<()> {
-        let conn = state.db.try_conn().context("jobs: pool unavailable")?;
-        if !persist(&conn, job, expected)? {
-            tracing::warn!(job = %job.id, "job state changed before finish; skip overwrite");
-            return Ok(());
-        }
-        append_event(&conn, &job.unit, job, job.state.as_str(), data)?;
-        Ok(())
-    })();
-    if let Err(err) = result {
-        tracing::warn!(error = %err, job = %job.id, "failed to persist job terminal state");
     }
 }
 
@@ -729,47 +750,30 @@ pub async fn create_backup(
 ///   在操作返回/被丢弃后写 `cancelled`（HTTP 调用方可立即拿到 cancelling）；
 /// - `cancelling`：幂等返回；终态返回错误。
 pub fn cancel(state: &SharedState, id: &str) -> anyhow::Result<Job> {
-    let conn = state.db.try_conn().context("jobs: pool unavailable")?;
-    let mut job = get(&conn, id)?.ok_or_else(|| anyhow::anyhow!("job not found"))?;
+    let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut job = get(&tx, id)?.context("job not found")?;
+    let previous = job.state;
     if job.is_terminal() {
-        anyhow::bail!("job {} is already {}", job.id, job.state.as_str());
+        anyhow::bail!("job {} is already {}", job.id, previous.as_str());
     }
-    match job.state {
-        JobState::Running => {
-            let previous = job.state;
-            job.finish(
-                JobState::Cancelling,
-                None,
-                Some("cancellation requested".into()),
-            )?;
-            if !persist(&conn, &job, previous)? {
-                anyhow::bail!("job {} changed concurrently", job.id);
-            }
-            append_event(
-                &conn,
-                &job.unit,
-                &job,
-                JobState::Cancelling.as_str(),
-                Some("cancellation requested"),
-            )?;
-            mark_cancel_requested(&job.id);
-            Ok(job)
-        }
-        JobState::Cancelling => {
-            mark_cancel_requested(&job.id);
-            Ok(job)
-        }
-        // 未派发/已派发但未执行/Unknown：可以直接落到 cancelled。
-        _ => {
-            let previous = job.state;
-            job.finish(JobState::Cancelled, None, Some("cancelled by user".into()))?;
-            if !persist(&conn, &job, previous)? {
-                anyhow::bail!("job {} changed concurrently", job.id);
-            }
-            append_event(&conn, &job.unit, &job, JobState::Cancelled.as_str(), None)?;
-            Ok(job)
-        }
+    if previous == JobState::Cancelling {
+        return Ok(job);
     }
+    if previous == JobState::Running {
+        job.request_cancel()?;
+    } else {
+        job.finish(JobState::Cancelled, None, Some("cancelled by user".into()))?;
+    }
+    write_transition(&tx, &job, previous)?;
+    if job.state == JobState::Cancelling {
+        let mut flags = CANCEL_FLAGS.lock().unwrap_or_else(|e| e.into_inner());
+        tx.commit()?;
+        flags.push(job.id.clone());
+    } else {
+        tx.commit()?;
+    }
+    Ok(job)
 }
 
 /// 控制面启动时调用：把重启前未完成的 Job 收敛掉。
@@ -777,205 +781,159 @@ pub fn cancel(state: &SharedState, id: &str) -> anyhow::Result<Job> {
 /// - 尚未派发的（queued/blocked/ready/leased）→ `cancelled`；
 /// - 已派发/执行中的 → `unknown`，再按实例观测状态尝试判定。
 pub async fn recover(state: &SharedState) {
-    let pending = {
-        let Ok(conn) = state.db.try_conn() else {
-            tracing::warn!("jobs: recovery skipped, database pool unavailable");
+    let pending = match pending_jobs(state) {
+        Ok(jobs) => jobs,
+        Err(err) => {
+            tracing::warn!(error = %err, "jobs: recovery scan failed");
             return;
-        };
-        let sql = format!(
-            "SELECT {JOB_COLUMNS} FROM jobs
-             WHERE state IN ('queued','blocked','ready','leased','dispatched','running','cancelling')
-             ORDER BY created_at ASC"
-        );
-        let mut stmt = match conn.prepare(&sql) {
-            Ok(stmt) => stmt,
-            Err(err) => {
-                tracing::warn!(error = %err, "jobs: recovery query failed");
-                return;
-            }
-        };
-        let rows = stmt.query_map([], read_job);
-        match rows {
-            Ok(rows) => rows.filter_map(Result::ok).collect::<Vec<_>>(),
-            Err(err) => {
-                tracing::warn!(error = %err, "jobs: recovery scan failed");
-                return;
-            }
         }
     };
-
     for mut job in pending {
-        let previous = job.state;
-        let (next, error) = match previous {
-            JobState::Dispatched | JobState::Running | JobState::Cancelling => (
-                JobState::Unknown,
-                "control restarted before job completion".to_string(),
-            ),
-            _ => (
-                JobState::Cancelled,
-                "control restarted before dispatch".to_string(),
-            ),
-        };
-        if job.finish(next, None, Some(error.clone())).is_err() {
-            continue;
-        }
-        {
-            let Ok(conn) = state.db.try_conn() else {
-                continue;
-            };
-            if !persist(&conn, &job, previous).unwrap_or(false) {
-                continue;
-            }
-            let _ = append_event(&conn, &job.unit, &job, next.as_str(), Some(&error));
-        }
-        if next == JobState::Unknown {
-            resolve_unknown(state, job).await;
+        if let Err(err) = recover_job(state, &mut job).await {
+            tracing::warn!(job = %job.id, error = %err, "job recovery failed");
         }
     }
 }
 
-/// 把仍停留在 `unknown` 的 Job 按**当前**观测状态再收敛一次（由 reconcile 周期调用）。
+/// 把仍停留在 `unknown` 的 Job 按当前观测状态再收敛一次（由 reconcile 周期调用）。
 ///
 /// `recover()` 只在控制面启动时执行一次；如果当时实例/Unit 还处于 `starting`/
-/// `stopping` 等过渡态（例如远端节点尚未上报、init 暂时不可达），`resolve_unknown`
-/// 会返回 `None` 并让 Job 永久停在 `unknown`。之后实例真正变成 running/stopped
-/// 时，这里负责补做延迟收敛；仍无法判定的继续保持 unknown（可取消、不自动重放）。
+/// `stopping` 等过渡态（例如远端节点尚未上报、init 暂时不可达），`recover_job`
+/// 会保持 `unknown`。之后状态可观测时，这里补做延迟收敛；仍无法判定的继续保持
+/// `unknown`（可取消、不自动重放）。
 pub async fn converge_unknown(state: &SharedState) {
-    let jobs: Vec<Job> = {
-        let Ok(conn) = state.db.try_conn() else {
+    let jobs = match pending_jobs(state) {
+        Ok(jobs) => jobs
+            .into_iter()
+            .filter(|job| job.state == JobState::Unknown)
+            .collect::<Vec<_>>(),
+        Err(err) => {
+            tracing::warn!(error = %err, "jobs: unknown convergence scan failed");
             return;
-        };
-        let sql = format!(
-            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'unknown' ORDER BY created_at ASC"
-        );
-        let Ok(mut stmt) = conn.prepare(&sql) else {
-            return;
-        };
-        let rows = stmt.query_map([], read_job);
-        match rows {
-            Ok(rows) => rows.filter_map(Result::ok).collect(),
-            Err(err) => {
-                tracing::warn!(error = %err, "jobs: unknown convergence scan failed");
-                return;
-            }
         }
     };
-    for job in jobs {
-        resolve_unknown(state, job).await;
+    for mut job in jobs {
+        if let Err(err) = recover_job(state, &mut job).await {
+            tracing::warn!(job = %job.id, error = %err, "job unknown convergence failed");
+        }
     }
 }
 
-fn status_label(status: crate::instance::InstanceStatus) -> &'static str {
-    use crate::instance::InstanceStatus;
-    match status {
-        InstanceStatus::Created => "created",
-        InstanceStatus::Starting => "starting",
-        InstanceStatus::Running => "running",
-        InstanceStatus::Stopping => "stopping",
-        InstanceStatus::Stopped => "stopped",
-        InstanceStatus::Crashed => "crashed",
+fn pending_jobs(state: &SharedState) -> anyhow::Result<Vec<Job>> {
+    let conn = state.db.try_conn()?;
+    let sql = format!(
+        "SELECT {JOB_COLUMNS} FROM jobs
+         WHERE state IN ('queued','blocked','ready','leased','dispatched','running','cancelling','unknown')
+         ORDER BY created_at ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let mut jobs = Vec::new();
+    for row in stmt.query_map([], read_job)? {
+        match row {
+            Ok(job) => jobs.push(job),
+            Err(err) => tracing::warn!(error = %err, "cannot decode pending job"),
+        }
     }
+    Ok(jobs)
 }
 
-async fn resolve_unknown(state: &SharedState, job: Job) {
-    // B-07：通用 Unit（P3a）没有 instances 行，按 unit_state + desired 收敛。
-    if crate::units::is_generic(&job.unit) {
-        resolve_unknown_generic(state, job).await;
-        return;
-    }
-    let instance_id = instance_from_unit(&job.unit).to_string();
-    let Some(view) = crate::instance::get_instance(state, &instance_id).await else {
-        return;
-    };
-    use crate::instance::InstanceStatus;
-    let target = match job.action {
-        JobAction::Activate | JobAction::Restart => match view.status {
-            InstanceStatus::Running => Some(JobState::Succeeded),
-            InstanceStatus::Created | InstanceStatus::Stopped | InstanceStatus::Crashed => {
-                Some(JobState::Failed)
-            }
-            _ => None,
-        },
-        JobAction::Deactivate => match view.status {
-            InstanceStatus::Stopped | InstanceStatus::Created | InstanceStatus::Crashed => {
-                Some(JobState::Succeeded)
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(target) = target else {
-        return;
-    };
-    let error = (target == JobState::Failed).then(|| {
-        format!(
-            "instance is {} after restart; activation did not complete",
-            status_label(view.status)
-        )
-    });
-    conclude_job(state, job, target, error).await;
-}
-
-async fn resolve_unknown_generic(state: &SharedState, job: Job) {
-    let unit = {
-        let Ok(conn) = state.db.try_conn() else {
-            return;
-        };
-        crate::units::get(&conn, &job.unit).ok().flatten()
-    };
-    let Some(unit) = unit else {
-        conclude_job(
-            state,
-            job,
-            JobState::Failed,
-            Some("unit no longer exists after control restart".to_string()),
-        )
-        .await;
-        return;
-    };
-    let active = unit
-        .state
-        .as_ref()
-        .map(|state| state.active_state.as_str())
-        .unwrap_or("unknown");
-    let target = match job.action {
-        JobAction::Activate | JobAction::Restart => match active {
-            "active" | "running" => Some(JobState::Succeeded),
-            "inactive" | "failed" | "unknown" => Some(JobState::Failed),
-            _ => None,
-        },
-        JobAction::Deactivate => match active {
-            "inactive" | "dead" | "failed" | "unknown" => Some(JobState::Succeeded),
-            "active" | "running" => Some(JobState::Failed),
-            _ => None,
-        },
-        _ => None,
-    };
-    let Some(target) = target else {
-        return;
-    };
-    let error = (target == JobState::Failed).then(|| {
-        format!(
-            "unit is {active} after control restart; {} did not complete",
-            job.action.as_str()
-        )
-    });
-    conclude_job(state, job, target, error).await;
-}
-
-/// 以 CAS 收敛 Unknown Job 到终态并写事件。
-async fn conclude_job(state: &SharedState, mut job: Job, target: JobState, error: Option<String>) {
+async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
+    const INTERRUPTED_CANCEL: &str = "control restarted during cancellation";
     let previous = job.state;
-    if job.finish(target, None, error.clone()).is_err() {
-        return;
+    match previous {
+        JobState::Unknown if job.error.as_deref() == Some(INTERRUPTED_CANCEL) => return Ok(()),
+        JobState::Unknown => {}
+        JobState::Cancelling => {
+            job.finish(JobState::Unknown, None, Some(INTERRUPTED_CANCEL.into()))?;
+            return commit_transition(state, job, previous);
+        }
+        JobState::Dispatched | JobState::Running => {
+            job.finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )?;
+            commit_transition(state, job, previous)?;
+        }
+        _ => {
+            job.finish(
+                JobState::Cancelled,
+                None,
+                Some("control restarted before dispatch".into()),
+            )?;
+            return commit_transition(state, job, previous);
+        }
     }
-    let Ok(conn) = state.db.try_conn() else {
-        return;
+    let active = match job.action {
+        JobAction::Activate => true,
+        JobAction::Deactivate => false,
+        // 通用 Unit 的 Restart 不能仅凭当前 active 观测判定（无法区分重启前后），
+        // 保持 Unknown；实例 Restart 是 stop + start，可通过 Running 观测收敛。
+        JobAction::Restart if !crate::units::is_generic(&job.unit) => true,
+        _ => return Ok(()),
     };
-    if !persist(&conn, &job, previous).unwrap_or(false) {
-        return;
+    if crate::units::is_generic(&job.unit) {
+        let mut conn = state.db.try_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let Some(unit) = crate::units::get(&tx, &job.unit)? else {
+            return Ok(());
+        };
+        let Some(observed) = unit.state else {
+            return Ok(());
+        };
+        let expected = if active {
+            ("active", "running")
+        } else {
+            ("inactive", "dead")
+        };
+        let observed_at = observed
+            .observed_at
+            .as_deref()
+            .map(DateTime::parse_from_rfc3339)
+            .transpose()?;
+        if unit.generation != job.generation
+            || unit.desired != expected.0
+            || observed.active_state != expected.0
+            || observed.sub_state != expected.1
+            || observed.last_error.is_some()
+            || observed.healthy == Some(false)
+            || !observed_at.is_some_and(|at| at >= job.started_at.unwrap_or(job.created_at))
+        {
+            return Ok(());
+        }
+        job.finish(JobState::Succeeded, Some(serde_json::to_string(&())?), None)?;
+        write_transition(&tx, job, JobState::Unknown)?;
+        tx.commit()?;
+        return Ok(());
     }
-    let _ = append_event(&conn, &job.unit, &job, target.as_str(), error.as_deref());
+    use crate::instance::InstanceStatus;
+    let Some(view) = crate::instance::get_instance(state, instance_from_unit(&job.unit)).await
+    else {
+        return Ok(());
+    };
+    let expected = if active {
+        InstanceStatus::Running
+    } else {
+        InstanceStatus::Stopped
+    };
+    // 实例 Job 记录的是操作前 generation；成功操作后它会 +1（restart 可能 +2），
+    // 而 no-op（例如已经 Running 时再次 start）不会推进 generation，也不会更新
+    // updated_at。因此这里不能要求 generation 相等，也不能无条件要求 updated_at
+    // 晚于 started_at——只拒绝比 Job 更旧的观测，并在观测确实推进后检查时间。
+    let generation_advanced = view.generation > job.generation;
+    if view.generation < job.generation
+        || view.desired_running != active
+        || view.status != expected
+        || (generation_advanced && view.updated_at < job.started_at.unwrap_or(job.created_at))
+    {
+        return Ok(());
+    }
+    job.finish(
+        JobState::Succeeded,
+        Some(serde_json::to_string(&view)?),
+        None,
+    )?;
+    commit_transition(state, job, JobState::Unknown)
 }
 
 // ---------------------------------------------------------------------------
@@ -1245,6 +1203,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn instance_retry_uses_the_generation_returned_by_stop() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "JobReplay", "port": 26624})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let id = body["id"].as_str().unwrap();
+        let first = stop_instance(&state, id, "test", Some("stop-once"))
+            .await
+            .unwrap();
+        let replayed = stop_instance(&state, id, "test", Some("stop-once"))
+            .await
+            .unwrap();
+        assert_eq!(first.generation, replayed.generation);
+        assert_eq!(first.updated_at, replayed.updated_at);
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(id).unwrap();
+            instance.generation += 1;
+        }
+        let next = stop_instance(&state, id, "test", Some("stop-once"))
+            .await
+            .unwrap();
+        assert!(next.generation > replayed.generation);
+    }
+
+    #[tokio::test]
+    async fn failed_event_rolls_back_job_transition() {
+        let (_tmp, state) = state().await;
+        let spec = JobSpec {
+            unit: "unit-event",
+            action: JobAction::Backup,
+            generation: 1,
+            trigger: "test",
+            client_key: Some("event-error"),
+        };
+        let key = spec.key();
+        {
+            let conn = state.db.try_conn().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_event BEFORE INSERT ON job_events
+                BEGIN SELECT RAISE(ABORT, 'event rejected'); END;",
+            )
+            .unwrap();
+        }
+        let failure = run::<(), _, _>(&state, spec.clone(), || async {
+            panic!("operation dispatched")
+        })
+        .await
+        .unwrap_err();
+        assert!(format!("{failure:#}").contains("event rejected"));
+        {
+            let conn = state.db.try_conn().unwrap();
+            assert!(by_key(&conn, &key).unwrap().is_none());
+            conn.execute_batch(
+                "DROP TRIGGER fail_event;
+                CREATE TRIGGER fail_success BEFORE INSERT ON job_events WHEN NEW.kind = 'succeeded'
+                BEGIN SELECT RAISE(ABORT, 'event rejected'); END;",
+            )
+            .unwrap();
+        }
+        let failure = run(&state, spec, || async { Ok(()) }).await.unwrap_err();
+        assert!(failure.to_string().contains("result was not saved"));
+        let conn = state.db.try_conn().unwrap();
+        let job = by_key(&conn, &key).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Running);
+        assert!(job.result.is_none());
+        assert_eq!(events(&conn, &job.id).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancellation_committed_before_completion_wins() {
+        let (_tmp, state) = state().await;
+        let spec = JobSpec {
+            unit: "unit-race",
+            action: JobAction::Backup,
+            generation: 1,
+            trigger: "test",
+            client_key: Some("cancel-on-return"),
+        };
+        let key = spec.key();
+        let failure = run(&state, spec, || async {
+            let id = {
+                let conn = state.db.try_conn()?;
+                by_key(&conn, &key)?.unwrap().id
+            };
+            cancel(&state, &id)?;
+            cancel(&state, &id)?;
+            Ok(())
+        })
+        .await
+        .unwrap_err();
+        assert!(failure.to_string().contains("cancelled"));
+        let conn = state.db.try_conn().unwrap();
+        let job = by_key(&conn, &key).unwrap().unwrap();
+        assert_eq!(job.state, JobState::Cancelled);
+        assert!(!cancel_requested(&job.id));
+        let history = events(&conn, &job.id).unwrap();
+        assert_eq!(
+            history
+                .iter()
+                .map(|event| event.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["running", "cancelling", "cancelled"]
+        );
+    }
+
+    #[tokio::test]
     async fn generic_unknown_job_converges_from_unit_state() {
         let (_tmp, state) = state().await;
         let spec = cocktail_unit::UnitSpec {
@@ -1261,18 +1332,6 @@ mod tests {
         let unit_id = {
             let conn = state.db.try_conn().unwrap();
             let unit = crate::units::create_generic(&conn, "unknown-test", &spec).unwrap();
-            crate::units::set_observed(
-                &conn,
-                &unit.id,
-                "active",
-                "running",
-                Some(true),
-                None,
-                None,
-                None,
-                None,
-            )
-            .unwrap();
             unit.id
         };
 
@@ -1287,15 +1346,72 @@ mod tests {
         job.start().unwrap();
         job.finish(JobState::Unknown, None, None).unwrap();
         {
-            let conn = state.db.try_conn().unwrap();
+            let mut conn = state.db.try_conn().unwrap();
             insert(&conn, &job).unwrap();
+            let mut restart = job.clone();
+            restart.id = "unknown-restart".into();
+            restart.idempotency_key = "unknown-restart".into();
+            restart.action = JobAction::Restart;
+            insert(&conn, &restart).unwrap();
+            let mut stale = job.clone();
+            stale.id = "unknown-stale".into();
+            stale.idempotency_key = "unknown-stale".into();
+            stale.generation = 9;
+            insert(&conn, &stale).unwrap();
+            let unit = crate::units::get(&conn, &unit_id).unwrap().unwrap();
+            crate::units::set_observed(
+                &mut conn,
+                &unit,
+                "active",
+                "running",
+                Some(true),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
         }
 
-        resolve_unknown(&state, job).await;
+        recover(&state).await;
+        recover(&state).await;
 
         let conn = state.db.try_conn().unwrap();
         let job = get(&conn, "unknown-generic-1").unwrap().unwrap();
         assert_eq!(job.state, JobState::Succeeded);
+        assert_eq!(job.result.as_deref(), Some("null"));
+        replay::<()>(Some(job), "test").unwrap();
+        assert_eq!(events(&conn, "unknown-generic-1").unwrap().len(), 1);
+        assert_eq!(
+            get(&conn, "unknown-restart").unwrap().unwrap().state,
+            JobState::Unknown
+        );
+        assert_eq!(
+            get(&conn, "unknown-stale").unwrap().unwrap().state,
+            JobState::Unknown
+        );
+        drop(conn);
+        let desired = cocktail_unit::DesiredState::Inactive;
+        let generation = generic_generation(&state, &unit_id, desired).unwrap();
+        let mut conn = state.db.try_conn().unwrap();
+        let mut unit = crate::units::get(&conn, &unit_id).unwrap().unwrap();
+        let stale = unit.clone();
+        crate::units::set_desired(&conn, &mut unit, desired).unwrap();
+        crate::units::set_desired(&conn, &mut unit, desired).unwrap();
+        assert_eq!(unit.generation, generation);
+        assert_eq!(crate::units::generic_spec(&unit).unwrap().desired, desired);
+        assert!(
+            crate::units::set_observed(
+                &mut conn,
+                &stale,
+                "active",
+                "running",
+                Some(true),
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
     }
 
     /// B-07 回归：控制面重启收敛时实例仍处于过渡态（Starting），Job 会停在
@@ -1365,20 +1481,118 @@ mod tests {
         let job = get(&conn, "unknown-inst-1").unwrap().unwrap();
         assert_eq!(job.state, JobState::Succeeded);
     }
+
+    /// 实例 Job 记录的是操作前 generation；成功启动 / 重启后 generation 会推进
+    /// （+1 / +2），不能再用 `view.generation != job.generation` 判过期。
+    #[tokio::test]
+    async fn instance_unknown_jobs_converge_after_generation_advances() {
+        let (_tmp, state) = state().await;
+        let id = "inst-generation";
+        let mut inst = crate::instance::Instance::with_id(
+            id.into(),
+            crate::instance::InstanceSpec {
+                name: id.into(),
+                workdir: format!("data/instances/{id}"),
+                command: None,
+                args: Vec::new(),
+                memory_mib: 1024,
+                core: "vanilla".into(),
+                port: 26625,
+                auto_restart: false,
+                eula_accepted: false,
+                webhook_url: None,
+                runtime: crate::instance::RuntimeKind::Process,
+                docker_image: None,
+                cpu_limit: None,
+                tags: Vec::new(),
+                group: None,
+                node_id: "local".into(),
+                desired_running: true,
+                backup_keep: 7,
+                backup_hour: None,
+                java_major: None,
+                mc_version: None,
+            },
+        );
+        inst.status = crate::instance::InstanceStatus::Starting;
+        inst.generation = 1;
+        state.instances.write().await.insert(id.into(), inst);
+
+        let mut activate = Job::new(
+            "unknown-activate-generation",
+            "service:inst-generation",
+            JobAction::Activate,
+            1,
+            "activate:inst-generation:1",
+            None,
+        );
+        activate.start().unwrap();
+        activate.finish(JobState::Unknown, None, None).unwrap();
+        let mut restart = Job::new(
+            "unknown-restart-generation",
+            "service:inst-generation",
+            JobAction::Restart,
+            1,
+            "restart:inst-generation:1",
+            None,
+        );
+        restart.start().unwrap();
+        restart.finish(JobState::Unknown, None, None).unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &activate).unwrap();
+            insert(&conn, &restart).unwrap();
+        }
+
+        converge_unknown(&state).await;
+        {
+            let conn = state.db.try_conn().unwrap();
+            assert_eq!(
+                get(&conn, "unknown-activate-generation")
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                JobState::Unknown
+            );
+            assert_eq!(
+                get(&conn, "unknown-restart-generation")
+                    .unwrap()
+                    .unwrap()
+                    .state,
+                JobState::Unknown
+            );
+        }
+
+        // 模拟成功操作：generation 推进，状态变为 Running，updated_at 晚于 Job 开始时间。
+        {
+            let mut guard = state.instances.write().await;
+            let inst = guard.get_mut(id).unwrap();
+            inst.generation = 3;
+            inst.status = crate::instance::InstanceStatus::Running;
+            inst.updated_at = Utc::now();
+        }
+        converge_unknown(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        for job_id in ["unknown-activate-generation", "unknown-restart-generation"] {
+            let job = get(&conn, job_id).unwrap().unwrap();
+            assert_eq!(job.state, JobState::Succeeded, "{job_id}");
+            assert!(job.result.as_deref().unwrap().contains("\"generation\":3"));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // P3a：通用 Unit 的 Job 包装
 // ---------------------------------------------------------------------------
 
-fn generic_generation(state: &SharedState, id: &str) -> u64 {
-    state
-        .db
-        .try_conn()
-        .ok()
-        .and_then(|conn| crate::units::get(&conn, id).ok().flatten())
-        .map(|unit| unit.generation)
-        .unwrap_or(0)
+fn generic_generation(
+    state: &SharedState,
+    id: &str,
+    desired: cocktail_unit::DesiredState,
+) -> anyhow::Result<u64> {
+    let conn = state.db.try_conn()?;
+    let unit = crate::units::get(&conn, id)?.context("unit not found")?;
+    Ok(crate::units::target_generation(&unit, desired))
 }
 
 pub async fn activate_generic_unit(
@@ -1387,7 +1601,8 @@ pub async fn activate_generic_unit(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    let generation = generic_generation(state, id);
+    let desired = cocktail_unit::DesiredState::Active;
+    let generation = generic_generation(state, id, desired)?;
     run(
         state,
         JobSpec {
@@ -1397,7 +1612,7 @@ pub async fn activate_generic_unit(
             trigger,
             client_key,
         },
-        || crate::unit_driver::activate(state, id),
+        || crate::unit_driver::apply_desired(state, id, desired, Some(generation)),
     )
     .await
 }
@@ -1408,7 +1623,8 @@ pub async fn deactivate_generic_unit(
     trigger: &str,
     client_key: Option<&str>,
 ) -> anyhow::Result<()> {
-    let generation = generic_generation(state, id);
+    let desired = cocktail_unit::DesiredState::Inactive;
+    let generation = generic_generation(state, id, desired)?;
     run(
         state,
         JobSpec {
@@ -1418,7 +1634,7 @@ pub async fn deactivate_generic_unit(
             trigger,
             client_key,
         },
-        || crate::unit_driver::deactivate(state, id),
+        || crate::unit_driver::apply_desired(state, id, desired, Some(generation)),
     )
     .await
 }

@@ -284,15 +284,45 @@ impl ContainerRuntime {
         Ok(())
     }
 
-    pub async fn running(&self, name: &str) -> bool {
-        match self
+    pub async fn inspect_unit(&self, name: &str) -> Result<Option<(String, bool)>> {
+        let info = match self
             .docker
             .inspect_container(name, None::<InspectContainerOptions>)
             .await
         {
-            Ok(info) => info.state.and_then(|s| s.running).unwrap_or(false),
-            Err(_) => false,
+            Ok(info) => info,
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(None),
+            Err(err) => return Err(err).with_context(|| format!("inspect container {name}")),
+        };
+        let id = info
+            .id
+            .filter(|id| !id.is_empty())
+            .context("missing container id")?;
+        let running = info
+            .state
+            .and_then(|state| state.running)
+            .context("missing container state")?;
+        Ok(Some((id, running)))
+    }
+
+    pub async fn remove_stopped_unit(&self, id: &str) -> Result<()> {
+        match self
+            .docker
+            .remove_container(id, None::<RemoveContainerOptions>)
+            .await
+        {
+            Ok(())
+            | Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(err) => Err(err).with_context(|| format!("remove stopped container {id}")),
         }
+    }
+
+    pub async fn running(&self, name: &str) -> bool {
+        matches!(self.inspect_unit(name).await, Ok(Some((_, true))))
     }
 
     pub async fn pid_of(&self, name: &str) -> Option<u32> {
