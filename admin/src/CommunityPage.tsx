@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, type ActionRow, type BanRow, type TicketRow } from './api'
 
@@ -71,13 +72,15 @@ export default function CommunityPage({ onBack, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void loadBans()
     void loadTickets()
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
+  const refreshActions = useEffectEvent(loadActions)
   useEffect(() => {
-    if (tab === 'actions') void loadActions()
+    if (tab === 'actions') return scheduleLoad(() => void refreshActions())
   }, [tab])
 
   const submitBan = async (e: FormEvent) => {

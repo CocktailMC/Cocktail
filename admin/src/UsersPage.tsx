@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, getPermissions, type PanelUser } from './api'
 
@@ -42,9 +43,10 @@ export default function UsersPage({ onBack, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const create = async (e: FormEvent) => {
     e.preventDefault()

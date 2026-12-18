@@ -1,6 +1,7 @@
+import { BrandImg } from './BrandImg'
 import { useEffect, useState } from 'react'
 import { api, type HealthInfo, type PanelSettings } from './api'
-import { BRAND, BrandImg, distroLabel } from './brandIcons'
+import { BRAND, distroLabel } from './brandIcons'
 import Wordmark from './Wordmark'
 import VersionBadge from './VersionBadge'
 import './about.css'

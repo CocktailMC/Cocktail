@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { api, type AuditEntry, type Instance } from './api'
 
 const ACTION_LABEL: Record<string, string> = {
@@ -107,9 +108,10 @@ export default function AuditPage({
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [offset, action, instanceId, q])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [offset, action, instanceId, q])
 
   const page = Math.floor(offset / limit) + 1
   const pages = Math.max(1, Math.ceil(total / limit))

@@ -11,11 +11,9 @@ pub use cocktail_shared::model::{
     BackupInfo, BulkActionRequest, BulkActionResult, BulkFailure, CloneInstanceRequest,
     CommandRequest, CreateInstanceRequest, CreateScheduleRequest, EulaRequest, FileContent,
     FileEntry, GroupCount, InstanceEvent, InstanceSpec, InstanceStatus, InstanceView, LogLine,
-    MetricSample, NetPeer, PlayerActionRequest, PlayerInfo, PluginInfo, PreflightReport,
-    PropertiesUpdate, PropertyEntry, RestorePreview, RuntimeCount, RuntimeKind, Schedule,
-    ScheduleKind, UpdateInstanceRequest, VersionCompare, WorldDownloadInfo, WriteFileRequest,
-    default_backup_keep, default_core, default_memory_mib, default_node_id, default_port,
-    default_true, default_view_node, is_local_node, new_instance_id,
+    MetricSample, PlayerActionRequest, PlayerInfo, PluginInfo, PreflightReport, PropertiesUpdate,
+    PropertyEntry, RestorePreview, RuntimeCount, RuntimeKind, Schedule, ScheduleKind,
+    UpdateInstanceRequest, VersionCompare, WriteFileRequest, is_local_node,
 };
 
 use chrono::Utc;

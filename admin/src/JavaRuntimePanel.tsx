@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { BrandImg } from './BrandImg'
+import { useEffect, useEffectEvent, useState } from 'react'
 import {
   api,
   formatBytes,
   type JavaImageType,
   type JavaInventory,
 } from './api'
-import { BrandImg, BRAND } from './brandIcons'
+import { BRAND } from './brandIcons'
 import { JAVA_MAJORS } from './cores'
 
 type Props = {
@@ -21,9 +23,10 @@ export default function JavaRuntimePanel({ busy, onBusy, onError }: Props) {
     setInv(await api.javaInventory())
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     load().catch((e: Error) => onError(e.message))
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const run = async (fn: () => Promise<unknown>, label: string) => {
     onBusy(true, label)

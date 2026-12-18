@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import {
   api,
   type NetopsRule,
@@ -40,9 +41,10 @@ export default function NetOpsPanel({
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const run = async (label: string, fn: () => Promise<unknown>) => {
     setBusy(true)

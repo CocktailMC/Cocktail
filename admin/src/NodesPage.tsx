@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, type NodeInfo } from './api'
 
@@ -23,11 +24,10 @@ export default function NodesPage({ onBack, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-    const t = setInterval(() => void load(), 8000)
-    return () => clearInterval(t)
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange(), 8000), [])
 
   const create = async (e: FormEvent) => {
     e.preventDefault()

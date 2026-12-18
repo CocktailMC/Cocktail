@@ -1,6 +1,9 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+#[cfg(unix)]
+use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+#[cfg(unix)]
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -311,6 +314,7 @@ fn byte_counters(port: u16, pid: u32, docker: bool) -> Traffic {
     }
 }
 
+#[cfg(unix)]
 fn parse_proc_table(path: &Path, port: u16, udp: bool, out: &mut Vec<Sock>) {
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
@@ -346,6 +350,7 @@ fn parse_proc_table(path: &Path, port: u16, udp: bool, out: &mut Vec<Sock>) {
     }
 }
 
+#[cfg(unix)]
 fn parse_addr(raw: &str) -> Option<(IpAddr, u16)> {
     let (ip, port) = raw.split_once(':')?;
     let port = u16::from_str_radix(port, 16).ok()?;
@@ -365,6 +370,7 @@ fn parse_addr(raw: &str) -> Option<(IpAddr, u16)> {
     }
 }
 
+#[cfg(unix)]
 fn read_proc_net_dev(path: &Path) -> Option<Traffic> {
     let text = std::fs::read_to_string(path).ok()?;
     let mut t = Traffic {
@@ -398,6 +404,7 @@ fn read_proc_net_dev(path: &Path) -> Option<Traffic> {
     Some(t)
 }
 
+#[cfg(unix)]
 fn ss_bytes(port: u16) -> Option<(u64, u64)> {
     let out = std::process::Command::new("ss")
         .args([

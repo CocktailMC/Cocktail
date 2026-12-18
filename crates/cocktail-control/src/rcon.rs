@@ -23,7 +23,7 @@ pub struct RconClient {
 
 impl RconClient {
     pub fn connect(host: &str, port: u16, password: &str) -> anyhow::Result<Self> {
-        let mut s = TcpStream::connect_timeout(
+        let s = TcpStream::connect_timeout(
             &std::net::SocketAddr::from((
                 host.parse()
                     .unwrap_or_else(|_| std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),

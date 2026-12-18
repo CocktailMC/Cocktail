@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   api,
@@ -86,9 +86,7 @@ export default function CreateInstancePage({
       .listNodes()
       .then((list) => {
         setNodes(list)
-        if (!list.some((n) => n.id === nodeId) && list[0]) {
-          setNodeId(list[0].id)
-        }
+        setNodeId((id) => list.some((n) => n.id === id) ? id : list[0]?.id ?? id)
       })
       .catch(() => undefined)
   }, [])
@@ -101,18 +99,22 @@ export default function CreateInstancePage({
       .catch(() => setDockerImages([]))
   }, [dockerAvailable])
 
-  useEffect(() => {
-    if (!isInstallableCore(core)) {
-      setGameVersions([])
-      setGameVersion('')
-      setLoaders([])
-      setLoader('')
-      return
-    }
-    let cancelled = false
-    setVersionsLoading(true)
+  const reportVersionError = useEffectEvent(onError)
+  const chooseVersion = (version: string) => {
+    setGameVersion(version)
     setLoaders([])
     setLoader('')
+  }
+  const chooseCore = (next: string) => {
+    setCore(next)
+    chooseVersion('')
+    setGameVersions([])
+    setVersionsLoading(isInstallableCore(next))
+  }
+
+  useEffect(() => {
+    if (!isInstallableCore(core)) return
+    let cancelled = false
     api
       .listCoreVersions(core)
       .then((list) => {
@@ -124,7 +126,7 @@ export default function CreateInstancePage({
         if (cancelled) return
         setGameVersions([])
         setGameVersion('')
-        onError(err.message)
+        reportVersionError(err.message)
       })
       .finally(() => {
         if (!cancelled) setVersionsLoading(false)
@@ -135,11 +137,7 @@ export default function CreateInstancePage({
   }, [core])
 
   useEffect(() => {
-    if (!isInstallableCore(core) || !gameVersion || !coreHasLoaders(core)) {
-      setLoaders([])
-      setLoader('')
-      return
-    }
+    if (!isInstallableCore(core) || !gameVersion || !coreHasLoaders(core)) return
     let cancelled = false
     api
       .listCoreLoaders(core, gameVersion)
@@ -494,7 +492,7 @@ export default function CreateInstancePage({
               服务端类型
               <select
                 value={core}
-                onChange={(e) => setCore(e.target.value)}
+                onChange={(e) => chooseCore(e.target.value)}
               >
                 <option value="custom">自定义导入（压缩包 / jar / 命令）</option>
                 {INSTALLABLE_CORE_GROUPS.map((g) => (
@@ -628,7 +626,7 @@ export default function CreateInstancePage({
                   游戏版本（可选，默认最新）
                   <select
                     value={gameVersion}
-                    onChange={(e) => setGameVersion(e.target.value)}
+                    onChange={(e) => chooseVersion(e.target.value)}
                     disabled={versionsLoading}
                   >
                     <option value="">稍后安装</option>

@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use anyhow::Context;
 use tokio::sync::broadcast;
 
@@ -101,26 +99,6 @@ pub async fn list_images() -> anyhow::Result<Vec<DockerImage>> {
 pub async fn pull_image(image: &str) -> anyhow::Result<()> {
     let rt = runtime::require_runtime().await?;
     rt.pull_image(image).await
-}
-
-pub(crate) fn docker_mount_path(abs: &PathBuf) -> String {
-    let mut s = abs.to_string_lossy().to_string();
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        s = rest.to_string();
-    } else if let Some(rest) = s.strip_prefix("//?/") {
-        s = rest.to_string();
-    }
-
-    #[cfg(windows)]
-    {
-        let b = s.as_bytes();
-        if b.len() >= 2 && b[1] == b':' {
-            let drive = s.chars().next().unwrap().to_ascii_lowercase();
-            let rest = s[2..].replace('\\', "/");
-            return format!("/{drive}{rest}");
-        }
-    }
-    s.replace('\\', "/")
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

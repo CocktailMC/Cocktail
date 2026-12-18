@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { BrandImg } from './BrandImg'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, setSession, type AuthSession, type HealthInfo, type PanelSettings } from './api'
-import { BrandImg, BRAND } from './brandIcons'
+import { BRAND } from './brandIcons'
 import EnvBrandBar from './EnvBrandBar'
 import JavaRuntimePanel from './JavaRuntimePanel'
 import UpdatePanel from './UpdatePanel'
@@ -71,9 +73,10 @@ export default function HomeSettings({
     onAdminName(s.admin_username)
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     load().catch((e: Error) => onError(e.message))
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const savePanel = async (e: FormEvent) => {
     e.preventDefault()

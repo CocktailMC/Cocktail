@@ -5,6 +5,7 @@ use crate::state::AppState;
 use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 use uuid::Uuid;
 
@@ -518,6 +519,7 @@ fn apply_netsh(rules: &[(NetopsRule, Vec<u16>)]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn apply_nft(rules: &[(NetopsRule, Vec<u16>)]) -> anyhow::Result<()> {
     let _ = run_nft("add table inet cocktail\n");
     let _ = run_nft(
@@ -554,6 +556,7 @@ fn apply_nft(rules: &[(NetopsRule, Vec<u16>)]) -> anyhow::Result<()> {
     run_nft(&script)
 }
 
+#[cfg(not(windows))]
 fn run_nft(script: &str) -> anyhow::Result<()> {
     let mut child = Command::new("nft")
         .arg("-f")
@@ -575,6 +578,7 @@ fn run_nft(script: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn apply_iptables(rules: &[(NetopsRule, Vec<u16>)]) -> anyhow::Result<()> {
     ensure_ipt_chain("iptables")?;
     if has_cmd("ip6tables") {
@@ -619,6 +623,7 @@ fn apply_iptables(rules: &[(NetopsRule, Vec<u16>)]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn ensure_ipt_chain(tool: &str) -> anyhow::Result<()> {
     let _ = Command::new(tool).args(["-N", "COCKTAIL"]).output();
     let _ = Command::new(tool).args(["-F", "COCKTAIL"]).output();
@@ -664,6 +669,7 @@ fn kick_conns(cidr: &str, ports: &[u16]) {
     }
 }
 
+#[cfg(not(windows))]
 fn has_cmd(name: &str) -> bool {
     crate::wincompat::command_exists(name)
 }

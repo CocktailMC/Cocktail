@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { api, type UpdateResponse } from './api'
 
 type Props = {
@@ -29,9 +30,10 @@ export default function UpdatePanel({ onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load(false)
-  }, [channel])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [channel])
 
   const status = data?.status
   const hasUpdate = status?.update_available === true

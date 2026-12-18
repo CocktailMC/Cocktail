@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { api, type ExtensionInfo, type PluginUiView } from './api'
 
 type Props = {
@@ -64,15 +65,16 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-    const t = setInterval(() => void load(), 8000)
-    return () => clearInterval(t)
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange(), 8000), [])
 
-  useEffect(() => {
+  const [previousFocus, setPreviousFocus] = useState(focusId)
+  if (previousFocus !== focusId) {
+    setPreviousFocus(focusId)
     if (focusId) setActive(focusId)
-  }, [focusId])
+  }
 
   const ext = items.find((i) => i.id === active) ?? null
   const views: PluginUiView[] = useMemo(() => {
@@ -111,7 +113,7 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
     }
   }
 
-  useEffect(() => {
+  const refreshView = useEffectEvent(() => {
     if (!active || !online) {
       setPayload(null)
       setRawText('')
@@ -123,7 +125,8 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
       setRawText(msg)
       setLoadError(msg)
     })
-  }, [active, online, ext?.id])
+  })
+  useEffect(() => scheduleLoad(() => refreshView()), [active, online, ext?.id])
 
   const reload = async () => {
     setBusy(true)

@@ -19,6 +19,7 @@ mod netops;
 mod ops;
 mod platform;
 mod plugin_bridge;
+#[cfg(test)]
 mod plugins;
 mod proto;
 mod qqbot;
@@ -56,7 +57,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
@@ -466,8 +467,6 @@ async fn shutdown_signal() {
 }
 
 pub fn run_reset_password() -> anyhow::Result<()> {
-    use std::io::{self, Write};
-
     let conn = db::open()?;
     let admin = db::superadmin(&conn)?
         .ok_or_else(|| anyhow::anyhow!("尚未初始化,请先启动控制面完成 setup"))?;
@@ -1263,7 +1262,7 @@ mod security_tests {
         csrf: &str,
         body: Option<serde_json::Value>,
     ) -> (StatusCode, serde_json::Value) {
-        let mut builder = Request::builder()
+        let builder = Request::builder()
             .method(method)
             .uri(uri)
             .header("Authorization", format!("Bearer {token}"))

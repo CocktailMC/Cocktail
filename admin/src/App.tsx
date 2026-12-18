@@ -1,3 +1,4 @@
+import { scheduleLoad } from './scheduleLoad'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
@@ -244,6 +245,7 @@ export default function App() {
       selectionEpoch.current += 1
       fileReadEpoch.current += 1
       propsReadEpoch.current += 1
+      setLogs([])
       setFilePath('')
       setFiles([])
       setEditPath(null)
@@ -357,9 +359,9 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
+  useEffect(() => scheduleLoad(() => {
     boot().catch(() => setGate('offline'))
-  }, [])
+  }), [])
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -383,9 +385,11 @@ export default function App() {
   }, [gate])
 
   // 切换页面或实例标签时清空成功/信息提示，避免旧提示串到新页面。
-  useEffect(() => {
+  const [noticePage, setNoticePage] = useState({ tab, homeTab })
+  if (noticePage.tab !== tab || noticePage.homeTab !== homeTab) {
+    setNoticePage({ tab, homeTab })
     setNotice(null)
-  }, [tab, homeTab])
+  }
 
   // 事件 WS 的刷新合并定时器（跨渲染保存；卸载时清掉）。
   const statusRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -567,9 +571,7 @@ export default function App() {
   }, [gate, homeTab])
 
   // 切换实例时清空旧实例日志，避免串台。
-  useEffect(() => {
-    setLogs([])
-  }, [selectedId])
+
 
   const logsLiveDown = useLiveSocket({
     url: gate === 'app' && selectedId ? logsWsUrl(selectedId) : null,
@@ -596,30 +598,35 @@ export default function App() {
   })
   const liveDown = eventsLiveDown || logsLiveDown
 
-  useEffect(() => {
-    if (!selected) return
-    setSetNameVal(selected.spec.name)
-    setSetMem(selected.spec.memory_mib)
-    setSetPort(selected.spec.port)
-    setSetAuto(selected.spec.auto_restart)
-    setSetEula(selected.spec.eula_accepted)
-    setSetRuntime(selected.spec.runtime ?? 'process')
-    setSetImage(selected.spec.docker_image || 'eclipse-temurin:21-jre')
-    setSetCpu(selected.spec.cpu_limit ?? 1)
-    setSetGroup(selected.spec.group || 'default')
-    setSetTags((selected.spec.tags ?? []).join(','))
-    setSetBackupKeep(selected.spec.backup_keep ?? 7)
-    setSetBackupHour(
-      selected.spec.backup_hour == null ? '' : selected.spec.backup_hour,
-    )
-    setSetJavaMajor(selected.spec.java_major ?? 0)
-    setSetCommand(selected.spec.command || 'java')
-    setSetArgs(
-      (selected.spec.args ?? []).length
-        ? selected.spec.args.join(' ')
-        : '-jar server.jar nogui',
-    )
-  }, [selected?.id])
+  const [settingsOwner, setSettingsOwner] = useState<string>()
+  if (settingsOwner !== selected?.id) {
+    setSettingsOwner(selected?.id)
+    if (selected) {
+      const core = selected.spec.core
+      if (core && isInstallableCore(core)) setInstallCore(core)
+      setSetNameVal(selected.spec.name)
+      setSetMem(selected.spec.memory_mib)
+      setSetPort(selected.spec.port)
+      setSetAuto(selected.spec.auto_restart)
+      setSetEula(selected.spec.eula_accepted)
+      setSetRuntime(selected.spec.runtime ?? 'process')
+      setSetImage(selected.spec.docker_image || 'eclipse-temurin:21-jre')
+      setSetCpu(selected.spec.cpu_limit ?? 1)
+      setSetGroup(selected.spec.group || 'default')
+      setSetTags((selected.spec.tags ?? []).join(','))
+      setSetBackupKeep(selected.spec.backup_keep ?? 7)
+      setSetBackupHour(
+        selected.spec.backup_hour == null ? '' : selected.spec.backup_hour,
+      )
+      setSetJavaMajor(selected.spec.java_major ?? 0)
+      setSetCommand(selected.spec.command || 'java')
+      setSetArgs(
+        (selected.spec.args ?? []).length
+          ? selected.spec.args.join(' ')
+          : '-jar server.jar nogui',
+      )
+    }
+  }
 
   useEffect(() => {
     if (!selectedId || tab !== 'properties') return
@@ -632,21 +639,26 @@ export default function App() {
 
   useEffect(() => {
     if (tab !== 'version') return
+    let cancelled = false
     api
       .listCoreVersions(installCore)
       .then((list) => {
+        if (cancelled) return
         setCoreVersions(list)
         setInstallVer(list.find((v) => v.latest)?.id ?? list[0]?.id ?? '')
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => { if (!cancelled) setError(e.message) })
+    return () => { cancelled = true }
   }, [tab, installCore])
 
+  const [loaderSource, setLoaderSource] = useState({ installCore, installVer, tab })
+  if (loaderSource.installCore !== installCore || loaderSource.installVer !== installVer || loaderSource.tab !== tab) {
+    setLoaderSource({ installCore, installVer, tab })
+    setInstallLoaders([])
+    setInstallLoader('')
+  }
   useEffect(() => {
-    if (tab !== 'version' || !installVer || !coreHasLoaders(installCore)) {
-      setInstallLoaders([])
-      setInstallLoader('')
-      return
-    }
+    if (tab !== 'version' || !installVer || !coreHasLoaders(installCore)) return
     let cancelled = false
     api
       .listCoreLoaders(installCore, installVer)
@@ -665,13 +677,6 @@ export default function App() {
     }
   }, [tab, installCore, installVer])
 
-  useEffect(() => {
-    if (!selectedId) return
-    const core = instances.find((i) => i.id === selectedId)?.spec.core
-    if (core && isInstallableCore(core)) {
-      setInstallCore(core)
-    }
-  }, [selectedId])
 
   useEffect(() => {
     if (!selectedId || (tab !== 'network' && tab !== 'dashboard')) return
@@ -716,7 +721,6 @@ export default function App() {
     if (!selectedId || tab !== 'files') return
     const epoch = selectionEpoch.current
     let cancelled = false
-    setFiles([])
     api
       .listFiles(selectedId, filePath)
       .then((value) => { if (!cancelled && isCurrentInstance(selectedId, epoch)) setFiles(value) })

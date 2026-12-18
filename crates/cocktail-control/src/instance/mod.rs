@@ -13,8 +13,6 @@ mod versions;
 mod worlds;
 
 pub use archive::{ImportArchiveOpts, MAX_ARCHIVE_BYTES, import_archive};
-pub use container::{DockerImage, DockerStatus};
-pub use files::BackupScan;
 pub use hangar::{InstallRequest as InstallHangarRequest, VersionsQuery as HangarVersionsQuery};
 pub use model::*;
 pub use modrinth::{InstallModrinthRequest, SearchQuery, VersionsQuery as ModrinthVersionsQuery};
@@ -22,4 +20,3 @@ pub use process::ProcessHandle;
 pub use registry::*;
 pub use spiget::InstallRequest as InstallSpigetRequest;
 pub use versions::{InstallRequest, list_loaders, list_versions};
-pub use worlds::WorldInfo;

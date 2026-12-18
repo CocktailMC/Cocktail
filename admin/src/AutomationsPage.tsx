@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, type Automation, type Instance } from './api'
 import { confirmDanger } from './confirm'
@@ -39,9 +40,10 @@ export default function AutomationsPage({
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [instance.id])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [instance.id])
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()

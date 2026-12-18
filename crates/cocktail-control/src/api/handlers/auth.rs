@@ -188,7 +188,7 @@ pub async fn setup(
         }
     }
 
-    let mut conn = match db_conn(&state) {
+    let conn = match db_conn(&state) {
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };

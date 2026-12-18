@@ -1,6 +1,6 @@
+import { BrandImg } from './BrandImg'
 import type { HealthInfo } from './api'
 import {
-  BrandImg,
   PROJECT_LOGO,
   distroIcon,
   distroLabel,

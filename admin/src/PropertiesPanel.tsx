@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { PropertyEntry } from './api'
 
 type FieldKind = 'bool' | 'number' | 'text' | 'select'
@@ -374,13 +374,12 @@ export default function PropertiesPanel({
   const [mode, setMode] = useState<'form' | 'raw'>('form')
   const [newKey, setNewKey] = useState('')
   const [newVal, setNewVal] = useState('')
-  const [baseline, setBaseline] = useState(() => JSON.stringify(entries))
-
-  useEffect(() => {
-    setBaseline(JSON.stringify(entries))
-  }, [cleanEpoch])
-
-  const dirty = JSON.stringify(entries) !== baseline
+  const serialized = JSON.stringify(entries)
+  const [baseline, setBaseline] = useState({ epoch: cleanEpoch, serialized })
+  if (baseline.epoch !== cleanEpoch) {
+    setBaseline({ epoch: cleanEpoch, serialized })
+  }
+  const dirty = serialized !== baseline.serialized
 
   const knownKeys = useMemo(
     () => new Set(GROUPS.flatMap((g) => g.fields.map((f) => f.key))),

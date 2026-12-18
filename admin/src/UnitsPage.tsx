@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { Fragment, useEffect, useEffectEvent, useState } from 'react'
 import {
   api,
   can,
@@ -119,9 +120,10 @@ export default function UnitsPage({ onBack, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const loadUnitExtras = async (id: string) => {
     setLogs({ unitId: id, loading: true, lines: [], error: null })

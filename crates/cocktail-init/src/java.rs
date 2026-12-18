@@ -948,7 +948,7 @@ fn hide_console(cmd: &mut tokio::process::Command) {
     {
         // tokio::process::Command 在 windows 上同样用 creation_flags，
         // 通过 OsStringExt / CommandExt 暴露；与 std 版本一致用 CREATE_NO_WINDOW。
-        use std::os::windows::process::CommandExt;
+
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }

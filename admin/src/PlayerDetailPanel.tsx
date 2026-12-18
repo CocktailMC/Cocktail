@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { api } from './api'
 
 type Detail = Awaited<ReturnType<typeof api.playerDetail>>
@@ -83,9 +84,10 @@ export default function PlayerDetailPanel({
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [instanceId, player])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [instanceId, player])
 
   const exec = async (command: string) => {
     if (!command) return

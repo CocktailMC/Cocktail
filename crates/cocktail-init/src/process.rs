@@ -792,6 +792,7 @@ async fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
     !pid_is_alive(pid)
 }
 
+#[cfg(unix)]
 fn fifo_path(workdir: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(workdir)
         .join(".cocktail")

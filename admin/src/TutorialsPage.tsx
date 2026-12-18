@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api, type TutorialView } from './api'
 
 type Props = {
@@ -33,9 +34,10 @@ export default function TutorialsPage({ onBack, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
   const chapters = Array.from(new Set(items.map((i) => i.chapter)))
 

@@ -1,3 +1,4 @@
+import { BrandImg } from './BrandImg'
 import { useState } from 'react'
 import {
   api,
@@ -8,7 +9,7 @@ import {
   type SpigetHit,
   type SpigetVersion,
 } from './api'
-import { BrandImg, BRAND } from './brandIcons'
+import { BRAND } from './brandIcons'
 
 type Source = 'modrinth' | 'hangar' | 'spiget'
 

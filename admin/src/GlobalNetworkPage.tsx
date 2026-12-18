@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import {
   api,
   formatBps,
@@ -53,11 +54,10 @@ export default function GlobalNetworkPage({
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-    const t = setInterval(() => void load(), 5000)
-    return () => clearInterval(t)
-  }, [])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange(), 5000), [])
 
   const live: HostNetSample | null = data?.live ?? null
   const history = data?.history ?? []

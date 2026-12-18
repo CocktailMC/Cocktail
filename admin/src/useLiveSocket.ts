@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useState } from 'react'
 
 /**
  * 带指数退避重连的只读 WebSocket。
@@ -30,17 +30,12 @@ export function useLiveSocket({
   onMessage,
   onReconnect,
 }: LiveSocketOptions): boolean {
-  const [liveDown, setLiveDown] = useState(false)
-  const messageRef = useRef(onMessage)
-  const reconnectRef = useRef(onReconnect)
-  messageRef.current = onMessage
-  reconnectRef.current = onReconnect
+  const [downUrl, setDownUrl] = useState<string | null>(null)
+  const receive = useEffectEvent(onMessage)
+  const reconnected = useEffectEvent(() => onReconnect?.())
 
   useEffect(() => {
-    if (!enabled || !url) {
-      setLiveDown(false)
-      return
-    }
+    if (!enabled || !url) return
     let disposed = false
     let socket: WebSocket | null = null
     let timer: ReturnType<typeof setTimeout> | null = null
@@ -70,21 +65,21 @@ export function useLiveSocket({
       ws.onopen = () => {
         if (disposed) return
         attempt = 0
-        setLiveDown(false)
+        setDownUrl(null)
         if (wasDown) {
           wasDown = false
-          reconnectRef.current?.()
+          reconnected()
         }
       }
       ws.onmessage = (ev) => {
         if (disposed) return
-        messageRef.current(String(ev.data))
+        receive(String(ev.data))
       }
       ws.onclose = () => {
         if (disposed) return
         socket = null
         wasDown = true
-        setLiveDown(true)
+        setDownUrl(url)
         schedule()
       }
       // onerror 之后浏览器通常还会触发 onclose，这里不重复调度。
@@ -110,5 +105,5 @@ export function useLiveSocket({
     }
   }, [url, enabled])
 
-  return liveDown
+  return enabled && url !== null && downUrl === url
 }

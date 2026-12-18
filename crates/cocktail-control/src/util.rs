@@ -6,10 +6,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-pub use cocktail_shared::runtime_util::{
-    ParsedGameStats, inject_jvm_memory, is_java_command, merge_game_stats, minecraft_ready,
-    parse_game_stats,
-};
+pub use cocktail_shared::runtime_util::is_java_command;
+#[cfg(test)]
+use cocktail_shared::runtime_util::{inject_jvm_memory, minecraft_ready};
 
 pub fn parse_command_line(line: &str) -> anyhow::Result<(String, Vec<String>)> {
     let parts = split_command_line(line);

@@ -1,5 +1,6 @@
 use serde::Serialize;
 use std::fs;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,6 +121,7 @@ fn enrich_windows(info: &mut PlatformInfo) {
     info.distro_version = ver;
 }
 
+#[cfg(target_os = "linux")]
 fn non_empty(s: String) -> Option<String> {
     let t = s.trim();
     if t.is_empty() {
@@ -129,6 +131,7 @@ fn non_empty(s: String) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn normalize_distro_id(id: &str) -> String {
     let id = id.trim().to_lowercase().replace('"', "");
     match id.as_str() {
@@ -148,6 +151,7 @@ fn normalize_distro_id(id: &str) -> String {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn parse_os_release() -> Option<std::collections::HashMap<String, String>> {
     for path in ["/etc/os-release", "/usr/lib/os-release"] {
         if !Path::new(path).exists() {
@@ -173,6 +177,7 @@ fn parse_os_release() -> Option<std::collections::HashMap<String, String>> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn detect_wsl() -> bool {
     if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some() {
         return true;

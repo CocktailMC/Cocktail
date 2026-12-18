@@ -491,7 +491,7 @@ where
         + chrono::Duration::from_std(timeout).unwrap_or_else(|_| chrono::Duration::seconds(1800));
 
     {
-        let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
+        let conn = state.db.try_conn().context("jobs: pool unavailable")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         if let Some(existing) = spec.previous_client_job(&tx)? {
             return replay(Some(existing), &key);
@@ -548,7 +548,7 @@ where
         }
     };
     let saved = (|| -> anyhow::Result<bool> {
-        let mut conn = state.db.try_conn()?;
+        let conn = state.db.try_conn()?;
         let tx = conn.transaction()?;
         if !persist(&tx, &job, JobState::Running)? {
             let current = get(&tx, &job.id)?.context("job disappeared before finalisation")?;
@@ -630,7 +630,7 @@ fn write_transition(
 }
 
 fn commit_transition(state: &SharedState, job: &Job, expected: JobState) -> anyhow::Result<()> {
-    let mut conn = state.db.try_conn()?;
+    let conn = state.db.try_conn()?;
     let tx = conn.transaction()?;
     write_transition(&tx, job, expected)?;
     tx.commit()?;
@@ -653,7 +653,7 @@ fn persist_interrupt(
     job_id: &str,
     interrupt: Interrupt,
 ) -> anyhow::Result<&'static str> {
-    let mut conn = state.db.try_conn()?;
+    let conn = state.db.try_conn()?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut job = get(&tx, job_id)?.context("job disappeared before finalisation")?;
     let previous = job.state;
@@ -872,7 +872,7 @@ pub async fn create_backup(
 ///   在操作返回/被丢弃后写 `cancelled`（HTTP 调用方可立即拿到 cancelling）；
 /// - `cancelling`：幂等返回；终态返回错误。
 pub fn cancel(state: &SharedState, id: &str) -> anyhow::Result<Job> {
-    let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
+    let conn = state.db.try_conn().context("jobs: pool unavailable")?;
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut job = get(&tx, id)?.context("job not found")?;
     let previous = job.state;
@@ -1001,7 +1001,7 @@ async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
             JobAction::Deactivate => false,
             _ => return Ok(()),
         };
-        let mut conn = state.db.try_conn()?;
+        let conn = state.db.try_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(unit) = crate::units::get(&tx, &job.unit)? else {
             return Ok(());

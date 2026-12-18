@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { scheduleLoad } from './scheduleLoad'
+import { useEffect, useEffectEvent, useState } from 'react'
 import { api } from './api'
 
 type Props = {
@@ -39,9 +40,10 @@ export default function RconPanel({ instanceId, running, onError }: Props) {
     }
   }
 
-  useEffect(() => {
+  const loadOnChange = useEffectEvent(() => {
     void load()
-  }, [instanceId])
+  })
+  useEffect(() => scheduleLoad(() => loadOnChange()), [instanceId])
 
   const toggle = async (next: boolean) => {
     setBusy(true)
