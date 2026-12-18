@@ -164,14 +164,23 @@ fn read_job(row: &Row<'_>) -> rusqlite::Result<Job> {
 }
 
 /// 插入 Job。返回 `true` 表示新行；`false` 表示幂等键已存在。
+#[cfg(test)]
 pub fn insert(conn: &Connection, job: &Job) -> anyhow::Result<bool> {
+    insert_with_client(conn, job, None)
+}
+
+fn insert_with_client(
+    conn: &Connection,
+    job: &Job,
+    client_key: Option<&str>,
+) -> anyhow::Result<bool> {
     let changed = conn.execute(
         "INSERT INTO jobs (
             id, unit_id, action, generation, parent_id, replica, state, blocked_reason,
             priority, node_id, allocation_id, idempotency_key, attempts, max_attempts,
-            created_at, started_at, finished_at, error, result, actor, actor_role
+            created_at, started_at, finished_at, error, result, actor, actor_role, client_key
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                   ?16, ?17, ?18, ?19, ?20, ?21) ON CONFLICT(idempotency_key) DO NOTHING",
+                   ?16, ?17, ?18, ?19, ?20, ?21, ?22) ON CONFLICT(idempotency_key) DO NOTHING",
         params![
             &job.id,
             job.unit.as_str(),
@@ -194,6 +203,7 @@ pub fn insert(conn: &Connection, job: &Job) -> anyhow::Result<bool> {
             job.result.as_deref(),
             job.actor.as_deref(),
             job.actor_role.as_deref(),
+            client_key,
         ],
     )?;
     Ok(changed == 1)
@@ -344,39 +354,47 @@ impl JobSpec<'_> {
         idempotency_key(self.action, self.unit, self.generation, &trigger)
     }
 
-    fn previous_instance_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
-        let (Some(client), Some(id)) = (self.client_key, self.unit.strip_prefix("service:")) else {
+    fn client_column(&self) -> Option<&str> {
+        self.client_key.map(str::trim).filter(|raw| !raw.is_empty())
+    }
+
+    fn previous_client_job(&self, conn: &Connection) -> anyhow::Result<Option<Job>> {
+        let (Some(client), Some(id)) = (self.client_column(), self.unit.strip_prefix("service:"))
+        else {
             return Ok(None);
         };
-        let steps = match self.action {
-            JobAction::Activate | JobAction::Deactivate => 1,
-            JobAction::Restart => 2,
-            _ => return Ok(None),
+        if !matches!(
+            self.action,
+            JobAction::Activate | JobAction::Deactivate | JobAction::Restart
+        ) {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs
+             WHERE unit_id = ?1 AND action = ?2 AND client_key = ?3
+             ORDER BY rowid DESC LIMIT 1"
+        );
+        let job = conn
+            .query_row(
+                &sql,
+                params![self.unit, self.action.as_str(), client],
+                read_job,
+            )
+            .optional()?;
+        let Some(job) = job else {
+            return Ok(None);
         };
-        let trigger = format!("client:{}", client.trim());
-        for delta in 1..=steps {
-            let Some(generation) = self.generation.checked_sub(delta) else {
-                break;
-            };
-            let key = idempotency_key(self.action, self.unit, generation, &trigger);
-            let Some(job) = by_key(conn, &key)? else {
-                continue;
-            };
-            if job.unit != self.unit || job.action != self.action {
-                continue;
-            }
-            if job.state.is_active() {
+        if job.state.is_active() {
+            return Ok(Some(job));
+        }
+        if job.state == JobState::Succeeded {
+            let view: crate::instance::InstanceView = serde_json::from_str(
+                job.result
+                    .as_deref()
+                    .context("stored instance result is missing")?,
+            )?;
+            if view.id == id && view.generation == self.generation {
                 return Ok(Some(job));
-            }
-            if job.state == JobState::Succeeded {
-                let view: crate::instance::InstanceView = serde_json::from_str(
-                    job.result
-                        .as_deref()
-                        .context("stored instance result is missing")?,
-                )?;
-                if view.id == id && view.generation == self.generation {
-                    return Ok(Some(job));
-                }
             }
         }
         Ok(None)
@@ -415,10 +433,10 @@ where
     {
         let mut conn = state.db.try_conn().context("jobs: pool unavailable")?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let Some(existing) = spec.previous_instance_job(&tx)? {
+        if let Some(existing) = spec.previous_client_job(&tx)? {
             return replay(Some(existing), &key);
         }
-        if !insert(&tx, &job)? {
+        if !insert_with_client(&tx, &job, spec.client_column())? {
             return replay(by_key(&tx, &key)?, &key);
         }
         set_deadline(&tx, &job.id, deadline)?;
@@ -429,6 +447,7 @@ where
 
     let job_id = job.id.clone();
     let unit = spec.unit.to_string();
+    claim_run_owner(&unit, &job_id).await;
     let action = spec.action;
 
     let mut op_future = Box::pin(op());
@@ -442,7 +461,7 @@ where
     let result = match outcome {
         Outcome::Interrupted(interrupt) => {
             let err = finish_interrupted(state, &job_id, interrupt);
-            abort_runtime(state, &unit, action, job.generation);
+            abort_runtime(state, &job_id, &unit, action, job.generation);
             return Err(err);
         }
         Outcome::Finished(result) => result,
@@ -480,12 +499,20 @@ where
     .with_context(|| match &result {
         Ok(_) => format!("job {job_id} completed but its result was not saved"),
         Err(err) => format!("job {job_id} failed ({err}) and its error was not saved"),
-    })?;
+    });
+    let saved = match saved {
+        Ok(saved) => saved,
+        Err(err) => {
+            release_run_owner(&unit, &job_id).await;
+            return Err(err);
+        }
+    };
     if !saved {
         let err = finish_interrupted(state, &job_id, Interrupt::Cancelled);
-        abort_runtime(state, &unit, action, job.generation);
+        abort_runtime(state, &job_id, &unit, action, job.generation);
         return Err(err);
     }
+    release_run_owner(&unit, &job_id).await;
     result
 }
 
@@ -576,22 +603,60 @@ fn persist_interrupt(
     Ok(detail)
 }
 
+static RUN_OWNERS: std::sync::LazyLock<
+    tokio::sync::Mutex<std::collections::HashMap<String, String>>,
+> = std::sync::LazyLock::new(|| tokio::sync::Mutex::new(std::collections::HashMap::new()));
+
+async fn claim_run_owner(unit: &str, job_id: &str) {
+    let mut owners = RUN_OWNERS.lock().await;
+    owners.insert(unit.to_string(), job_id.to_string());
+}
+
+async fn release_run_owner(unit: &str, job_id: &str) {
+    let mut owners = RUN_OWNERS.lock().await;
+    if owners.get(unit).is_some_and(|owner| owner == job_id) {
+        owners.remove(unit);
+    }
+}
+
+async fn abort_runtime_owned(
+    state: &SharedState,
+    job_id: &str,
+    unit: &str,
+    action: JobAction,
+    generation: u64,
+) {
+    let mut owners = RUN_OWNERS.lock().await;
+    if owners.get(unit).map(String::as_str) != Some(job_id) {
+        return;
+    }
+    if crate::units::is_generic(unit) {
+        crate::unit_driver::abort_after_timeout(state, unit, generation).await;
+    } else if matches!(
+        action,
+        JobAction::Activate | JobAction::Restart | JobAction::Deactivate
+    ) {
+        let instance_id = instance_from_unit(unit);
+        if let Err(err) = crate::instance::stop_instance(state, instance_id).await {
+            tracing::warn!(error = %err, %instance_id, "best-effort stop after job interrupt failed");
+        }
+    }
+    owners.remove(unit);
+}
+
 /// 超时/取消后 best-effort 停止 runtime 侧执行体；失败只记 warn。
-fn abort_runtime(state: &SharedState, unit: &str, action: JobAction, generation: u64) {
+fn abort_runtime(
+    state: &SharedState,
+    job_id: &str,
+    unit: &str,
+    action: JobAction,
+    generation: u64,
+) {
     let state = Arc::clone(state);
+    let job_id = job_id.to_string();
     let unit = unit.to_string();
     tokio::spawn(async move {
-        if crate::units::is_generic(&unit) {
-            crate::unit_driver::abort_after_timeout(&state, &unit, generation).await;
-        } else if matches!(
-            action,
-            JobAction::Activate | JobAction::Restart | JobAction::Deactivate
-        ) {
-            let instance_id = instance_from_unit(&unit).to_string();
-            if let Err(err) = crate::instance::stop_instance(&state, &instance_id).await {
-                tracing::warn!(error = %err, %instance_id, "best-effort stop after job interrupt failed");
-            }
-        }
+        abort_runtime_owned(&state, &job_id, &unit, action, generation).await;
     });
 }
 
@@ -795,30 +860,6 @@ pub async fn recover(state: &SharedState) {
     }
 }
 
-/// 把仍停留在 `unknown` 的 Job 按当前观测状态再收敛一次（由 reconcile 周期调用）。
-///
-/// `recover()` 只在控制面启动时执行一次；如果当时实例/Unit 还处于 `starting`/
-/// `stopping` 等过渡态（例如远端节点尚未上报、init 暂时不可达），`recover_job`
-/// 会保持 `unknown`。之后状态可观测时，这里补做延迟收敛；仍无法判定的继续保持
-/// `unknown`（可取消、不自动重放）。
-pub async fn converge_unknown(state: &SharedState) {
-    let jobs = match pending_jobs(state) {
-        Ok(jobs) => jobs
-            .into_iter()
-            .filter(|job| job.state == JobState::Unknown)
-            .collect::<Vec<_>>(),
-        Err(err) => {
-            tracing::warn!(error = %err, "jobs: unknown convergence scan failed");
-            return;
-        }
-    };
-    for mut job in jobs {
-        if let Err(err) = recover_job(state, &mut job).await {
-            tracing::warn!(job = %job.id, error = %err, "job unknown convergence failed");
-        }
-    }
-}
-
 fn pending_jobs(state: &SharedState) -> anyhow::Result<Vec<Job>> {
     let conn = state.db.try_conn()?;
     let sql = format!(
@@ -835,6 +876,39 @@ fn pending_jobs(state: &SharedState) -> anyhow::Result<Vec<Job>> {
         }
     }
     Ok(jobs)
+}
+
+/// 把仍停留在 `unknown` 的 Job 按**当前**观测状态再收敛一次（由 reconcile 周期调用）。
+///
+/// `recover()` 只在控制面启动时执行一次；如果当时实例/Unit 还处于 `starting`/
+/// `stopping` 等过渡态（例如远端节点尚未上报、init 暂时不可达），`resolve_unknown`
+/// 会返回 `None` 并让 Job 永久停在 `unknown`。之后实例真正变成 running/stopped
+/// 时，这里负责补做延迟收敛；仍无法判定的继续保持 unknown（可取消、不自动重放）。
+pub async fn converge_unknown(state: &SharedState) {
+    let jobs: Vec<Job> = {
+        let Ok(conn) = state.db.try_conn() else {
+            return;
+        };
+        let sql = format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE state = 'unknown' ORDER BY created_at ASC"
+        );
+        let Ok(mut stmt) = conn.prepare(&sql) else {
+            return;
+        };
+        let rows = stmt.query_map([], read_job);
+        match rows {
+            Ok(rows) => rows.filter_map(Result::ok).collect(),
+            Err(err) => {
+                tracing::warn!(error = %err, "jobs: unknown convergence scan failed");
+                return;
+            }
+        }
+    };
+    for mut job in jobs {
+        if let Err(err) = recover_job(state, &mut job).await {
+            tracing::warn!(job = %job.id, error = %err, "job convergence failed");
+        }
+    }
 }
 
 async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
@@ -864,15 +938,12 @@ async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
             return commit_transition(state, job, previous);
         }
     }
-    let active = match job.action {
-        JobAction::Activate => true,
-        JobAction::Deactivate => false,
-        // 通用 Unit 的 Restart 不能仅凭当前 active 观测判定（无法区分重启前后），
-        // 保持 Unknown；实例 Restart 是 stop + start，可通过 Running 观测收敛。
-        JobAction::Restart if !crate::units::is_generic(&job.unit) => true,
-        _ => return Ok(()),
-    };
     if crate::units::is_generic(&job.unit) {
+        let active = match job.action {
+            JobAction::Activate => true,
+            JobAction::Deactivate => false,
+            _ => return Ok(()),
+        };
         let mut conn = state.db.try_conn()?;
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let Some(unit) = crate::units::get(&tx, &job.unit)? else {
@@ -906,6 +977,11 @@ async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
         tx.commit()?;
         return Ok(());
     }
+    let active = match job.action {
+        JobAction::Activate | JobAction::Restart => true,
+        JobAction::Deactivate => false,
+        _ => return Ok(()),
+    };
     use crate::instance::InstanceStatus;
     let Some(view) = crate::instance::get_instance(state, instance_from_unit(&job.unit)).await
     else {
@@ -916,16 +992,22 @@ async fn recover_job(state: &SharedState, job: &mut Job) -> anyhow::Result<()> {
     } else {
         InstanceStatus::Stopped
     };
-    // 实例 Job 记录的是操作前 generation；成功操作后它会 +1（restart 可能 +2），
-    // 而 no-op（例如已经 Running 时再次 start）不会推进 generation，也不会更新
-    // updated_at。因此这里不能要求 generation 相等，也不能无条件要求 updated_at
-    // 晚于 started_at——只拒绝比 Job 更旧的观测，并在观测确实推进后检查时间。
-    let generation_advanced = view.generation > job.generation;
-    if view.generation < job.generation
-        || view.desired_running != active
-        || view.status != expected
-        || (generation_advanced && view.updated_at < job.started_at.unwrap_or(job.created_at))
-    {
+    let started_at = job.started_at.unwrap_or(job.created_at);
+    let generation_matches = match job.action {
+        JobAction::Activate => {
+            view.generation == job.generation
+                || (view.generation == job.generation.saturating_add(1)
+                    && view.updated_at >= started_at)
+        }
+        JobAction::Deactivate => {
+            view.generation == job.generation.saturating_add(1) && view.updated_at >= started_at
+        }
+        JobAction::Restart => {
+            view.generation == job.generation.saturating_add(2) && view.updated_at >= started_at
+        }
+        _ => false,
+    };
+    if !generation_matches || view.desired_running != active || view.status != expected {
         return Ok(());
     }
     job.finish(
@@ -1235,6 +1317,64 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_key_replay_finds_job_independently_of_generation_distance() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "FarReplay", "port": 26634})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let id = body["id"].as_str().unwrap();
+        let unit = instance_unit(id);
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(id).unwrap();
+            instance.generation = 5;
+            instance.status = crate::instance::InstanceStatus::Stopped;
+            instance.updated_at = Utc::now();
+        }
+        let view = crate::instance::get_instance(&state, id).await.unwrap();
+        let mut job = Job::new(
+            "far-replay-job",
+            &unit,
+            JobAction::Deactivate,
+            1,
+            idempotency_key(JobAction::Deactivate, &unit, 1, "client:far-key"),
+            None,
+        );
+        job.start().unwrap();
+        job.finish(
+            JobState::Succeeded,
+            Some(serde_json::to_string(&view).unwrap()),
+            None,
+        )
+        .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert_with_client(&conn, &job, Some("far-key")).unwrap();
+        }
+        let replayed = stop_instance(&state, id, "test", Some("far-key"))
+            .await
+            .unwrap();
+        assert_eq!(replayed.generation, 5);
+        assert_eq!(replayed.updated_at, view.updated_at);
+        let conn = state.db.try_conn().unwrap();
+        let jobs = list(
+            &conn,
+            &JobFilter {
+                unit: Some(unit.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(jobs.len(), 1);
+    }
+
+    #[tokio::test]
     async fn failed_event_rolls_back_job_transition() {
         let (_tmp, state) = state().await;
         let spec = JobSpec {
@@ -1414,6 +1554,244 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn instance_unknown_jobs_follow_generation_bumps() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "RecoverJob", "port": 26631})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let instance_id = body["id"].as_str().unwrap();
+        let source = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        let mut activate = Job::new(
+            "unknown-instance-activate",
+            instance_unit(instance_id),
+            JobAction::Activate,
+            source.generation,
+            "activate:instance:unknown",
+            None,
+        );
+        activate.start().unwrap();
+        activate
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &activate).unwrap();
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = true;
+            instance.generation += 1;
+            instance.status = crate::instance::InstanceStatus::Running;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let recovered = get(&conn, &activate.id).unwrap().unwrap();
+        assert_eq!(recovered.state, JobState::Succeeded);
+        let view: crate::instance::InstanceView =
+            serde_json::from_str(recovered.result.as_deref().unwrap()).unwrap();
+        assert_eq!(view.id, instance_id);
+        assert_eq!(view.generation, source.generation + 1);
+        assert!(view.status == crate::instance::InstanceStatus::Running);
+        replay::<crate::instance::InstanceView>(Some(recovered), "test").unwrap();
+        drop(conn);
+
+        let mut deactivate = Job::new(
+            "unknown-instance-deactivate",
+            instance_unit(instance_id),
+            JobAction::Deactivate,
+            view.generation,
+            "deactivate:instance:unknown",
+            None,
+        );
+        deactivate.start().unwrap();
+        deactivate
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &deactivate).unwrap();
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = false;
+            instance.generation += 1;
+            instance.status = crate::instance::InstanceStatus::Stopped;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let recovered = get(&conn, &deactivate.id).unwrap().unwrap();
+        assert_eq!(recovered.state, JobState::Succeeded);
+        let view: crate::instance::InstanceView =
+            serde_json::from_str(recovered.result.as_deref().unwrap()).unwrap();
+        assert_eq!(view.generation, source.generation + 2);
+        drop(conn);
+
+        let mut stale = Job::new(
+            "unknown-instance-stale",
+            instance_unit(instance_id),
+            JobAction::Deactivate,
+            view.generation,
+            "deactivate:instance:stale",
+            None,
+        );
+        stale.start().unwrap();
+        stale
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &stale).unwrap();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        assert_eq!(
+            get(&conn, &stale.id).unwrap().unwrap().state,
+            JobState::Unknown
+        );
+    }
+
+    #[tokio::test]
+    async fn instance_restart_unknown_requires_completed_generation() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "RestartRecover", "port": 26632})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let instance_id = body["id"].as_str().unwrap();
+        let source = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        let mut restart = Job::new(
+            "unknown-instance-restart",
+            instance_unit(instance_id),
+            JobAction::Restart,
+            source.generation,
+            "restart:instance:unknown",
+            None,
+        );
+        restart.start().unwrap();
+        restart
+            .finish(
+                JobState::Unknown,
+                None,
+                Some("control restarted before job completion".into()),
+            )
+            .unwrap();
+        {
+            let conn = state.db.try_conn().unwrap();
+            insert(&conn, &restart).unwrap();
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = false;
+            instance.generation = source.generation + 1;
+            instance.status = crate::instance::InstanceStatus::Stopped;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        {
+            let conn = state.db.try_conn().unwrap();
+            assert_eq!(
+                get(&conn, &restart.id).unwrap().unwrap().state,
+                JobState::Unknown
+            );
+        }
+        {
+            let mut instances = state.instances.write().await;
+            let instance = instances.get_mut(instance_id).unwrap();
+            instance.spec.desired_running = true;
+            instance.generation = source.generation + 2;
+            instance.status = crate::instance::InstanceStatus::Running;
+            instance.updated_at = Utc::now();
+        }
+        recover(&state).await;
+        let conn = state.db.try_conn().unwrap();
+        let recovered = get(&conn, &restart.id).unwrap().unwrap();
+        assert_eq!(recovered.state, JobState::Succeeded);
+        let view: crate::instance::InstanceView =
+            serde_json::from_str(recovered.result.as_deref().unwrap()).unwrap();
+        assert_eq!(view.generation, source.generation + 2);
+        replay::<crate::instance::InstanceView>(Some(recovered), "test").unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_job_cleanup_skips_unit_owned_by_newer_job() {
+        let (_tmp, state) = state().await;
+        let (status, body) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/instances",
+            None,
+            Some(json!({"name": "CleanupOwner", "port": 26633})),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::CREATED);
+        let instance_id = body["id"].as_str().unwrap();
+        let unit = instance_unit(instance_id);
+        let source = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        claim_run_owner(&unit, "job-a").await;
+        claim_run_owner(&unit, "job-b").await;
+        abort_runtime_owned(
+            &state,
+            "job-a",
+            &unit,
+            JobAction::Activate,
+            source.generation,
+        )
+        .await;
+        let untouched = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        assert_eq!(untouched.generation, source.generation);
+        assert!(untouched.status == crate::instance::InstanceStatus::Created);
+        abort_runtime_owned(
+            &state,
+            "job-b",
+            &unit,
+            JobAction::Activate,
+            source.generation,
+        )
+        .await;
+        let stopped = crate::instance::get_instance(&state, instance_id)
+            .await
+            .unwrap();
+        assert_eq!(stopped.generation, source.generation + 1);
+        assert!(stopped.status == crate::instance::InstanceStatus::Stopped);
+    }
+
     /// B-07 回归：控制面重启收敛时实例仍处于过渡态（Starting），Job 会停在
     /// Unknown；等实例真正变成 Running 后，reconcile 周期里的 converge_unknown
     /// 必须把它补收敛为终态，而不是永久 Unknown。
@@ -1480,104 +1858,6 @@ mod tests {
         let conn = state.db.try_conn().unwrap();
         let job = get(&conn, "unknown-inst-1").unwrap().unwrap();
         assert_eq!(job.state, JobState::Succeeded);
-    }
-
-    /// 实例 Job 记录的是操作前 generation；成功启动 / 重启后 generation 会推进
-    /// （+1 / +2），不能再用 `view.generation != job.generation` 判过期。
-    #[tokio::test]
-    async fn instance_unknown_jobs_converge_after_generation_advances() {
-        let (_tmp, state) = state().await;
-        let id = "inst-generation";
-        let mut inst = crate::instance::Instance::with_id(
-            id.into(),
-            crate::instance::InstanceSpec {
-                name: id.into(),
-                workdir: format!("data/instances/{id}"),
-                command: None,
-                args: Vec::new(),
-                memory_mib: 1024,
-                core: "vanilla".into(),
-                port: 26625,
-                auto_restart: false,
-                eula_accepted: false,
-                webhook_url: None,
-                runtime: crate::instance::RuntimeKind::Process,
-                docker_image: None,
-                cpu_limit: None,
-                tags: Vec::new(),
-                group: None,
-                node_id: "local".into(),
-                desired_running: true,
-                backup_keep: 7,
-                backup_hour: None,
-                java_major: None,
-                mc_version: None,
-            },
-        );
-        inst.status = crate::instance::InstanceStatus::Starting;
-        inst.generation = 1;
-        state.instances.write().await.insert(id.into(), inst);
-
-        let mut activate = Job::new(
-            "unknown-activate-generation",
-            "service:inst-generation",
-            JobAction::Activate,
-            1,
-            "activate:inst-generation:1",
-            None,
-        );
-        activate.start().unwrap();
-        activate.finish(JobState::Unknown, None, None).unwrap();
-        let mut restart = Job::new(
-            "unknown-restart-generation",
-            "service:inst-generation",
-            JobAction::Restart,
-            1,
-            "restart:inst-generation:1",
-            None,
-        );
-        restart.start().unwrap();
-        restart.finish(JobState::Unknown, None, None).unwrap();
-        {
-            let conn = state.db.try_conn().unwrap();
-            insert(&conn, &activate).unwrap();
-            insert(&conn, &restart).unwrap();
-        }
-
-        converge_unknown(&state).await;
-        {
-            let conn = state.db.try_conn().unwrap();
-            assert_eq!(
-                get(&conn, "unknown-activate-generation")
-                    .unwrap()
-                    .unwrap()
-                    .state,
-                JobState::Unknown
-            );
-            assert_eq!(
-                get(&conn, "unknown-restart-generation")
-                    .unwrap()
-                    .unwrap()
-                    .state,
-                JobState::Unknown
-            );
-        }
-
-        // 模拟成功操作：generation 推进，状态变为 Running，updated_at 晚于 Job 开始时间。
-        {
-            let mut guard = state.instances.write().await;
-            let inst = guard.get_mut(id).unwrap();
-            inst.generation = 3;
-            inst.status = crate::instance::InstanceStatus::Running;
-            inst.updated_at = Utc::now();
-        }
-        converge_unknown(&state).await;
-        let conn = state.db.try_conn().unwrap();
-        for job_id in ["unknown-activate-generation", "unknown-restart-generation"] {
-            let job = get(&conn, job_id).unwrap().unwrap();
-            assert_eq!(job.state, JobState::Succeeded, "{job_id}");
-            assert!(job.result.as_deref().unwrap().contains("\"generation\":3"));
-        }
     }
 }
 

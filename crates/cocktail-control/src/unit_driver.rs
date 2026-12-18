@@ -556,11 +556,11 @@ pub async fn apply_desired(
             units::target_generation(&unit, desired) == generation,
             "unit {id} changed before dispatch"
         );
-        // 显式 activate（API/Job/人工操作）重新获得完整的重启尝试预算；
-        // reconcile 内部调用（expected=None）保留计数。
-        if matches!(desired, DesiredState::Active) {
-            clear_restart(id);
-        }
+    }
+    // 显式 activate（API/Job/人工操作）重新获得完整的重启尝试预算；
+    // reconcile 内部的重启直接调 activate_process，不会经过这里，因而保留计数。
+    if desired == DesiredState::Active {
+        clear_restart(id);
     }
     {
         let conn = state.db.try_conn()?;
