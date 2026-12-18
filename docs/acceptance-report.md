@@ -5,7 +5,8 @@
 > 目标版本：`26Q4.08.AT-D.01`（工作树 semver `26.4.8-AT-D-01`）；上一公开版本：`v26Q4.07.DT.01`
 > 验收计划：[acceptance.md](./acceptance.md)；冻结范围：[feature-freeze.md](./feature-freeze.md)
 > 发布说明：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)
-> 验收基线：`main` @ `86626d9` + 本 AT-D 改动；被测二进制与静态资源由该工作树构建。本轮不创建 tag / GitHub Release
+> 验收基线：`main` @ `86626d9` + 本 AT-D 改动（验收代码提交 `039b9de`，已推送）；被测二进制与静态资源由该工作树构建。本轮不创建 tag / GitHub Release
+> CI：`DT release` run [50211366134](https://github.com/CocktailMC/Cocktail/actions/runs/50211366134)（checks 全绿，自动规划未发布）与 `E2E verify` run [50211366075](https://github.com/CocktailMC/Cocktail/actions/runs/50211366075) 在 `039b9de` 上均 success（2026-12-18 02:44 UTC）
 
 ## 1. 结论
 
@@ -49,9 +50,9 @@
 | 发布 fixture 试算 | `--mode manual --stage AT-D --bump major --minor 01 --build-id 1842` → `26Q4.08.AT-D.01` / tag `v26Q4.08.AT-D.01` / notes source `docs/releases/26Q4.08.AT-D.01.md` |
 | `cargo clippy -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit --all-targets` | **0 errors**；仍有 warnings（仓库规则 `clippy_deny_warnings=false`，不作为门禁失败） |
 | 管理端 | `oxlint`：0 errors / 67 warnings；`tsc -p tsconfig.app.json --noEmit`：exit 0；构建产物通过 `ACC-ID-02` / `ACC-ID-03`（版本 26.4.8-AT-D-01，无旧 26.4.11 字符串） |
-| WASM 插件构建 | 本机未执行（`.github/workflows/checks.yml` 门禁）；标记为验证缺口 |
-| Windows zip / MSI / Linux 包 / 升级回滚 / 迁移 | 本轮未执行（SKIP，见 §5） |
-| GitHub Actions CI | 未推送、未触发；发布前必须在发布提交上跑通 `checks` |
+| WASM 插件构建 | 本机未重复执行；CI `WASM plugins` job 在 `039b9de` 上通过（run 50211366134） |
+| Windows zip / MSI / Linux 包 / 升级回滚 / 迁移 | 本轮未执行（SKIP，见 §5）；Windows zip 由 CI `windows-smoke` 门禁覆盖（本次 main 推送未触发该 workflow） |
+| GitHub Actions CI | **已通过**：`DT release` run 50211366134 全绿（Rust fmt / clippy / 四包测试、WASM 插件、admin lint+build、Windows tests；自动规划未发布）；`E2E verify` run 50211366075 success；两者均在 `039b9de` 上（2026-12-18 02:44 UTC） |
 
 **沙箱对 `cargo test` 的影响（必须区分环境与代码）**：本会话的 Windows 沙箱不允许 shell 向 `crates/`、`data/` 等目录写入。直接在本仓库执行 `cargo test -p cocktail-control --lib` 时，7 个测试因为 `data/instances` 无法创建而失败（`os error 5`，`拒绝访问`），不是断言失败；同一份当前源码构建出的 test exe 从可写工作目录（`.tmp-testcwd/`）运行得到 **182 passed / 0 failed**。GitHub Actions runner（Linux / Windows）的工作区可写，按 `checks.yml` 正常执行即可；本轮不把沙箱 ACL 失败计为产品失败。`hardening` 的“不可解析主机”测试已改为使用非法 DNS 标签，避免依赖本地 DNS 对 `.invalid` 的解析行为。
 
@@ -173,7 +174,7 @@ python scripts/acceptance_atd.py `
 **本轮未验证（不得表述为通过）**
 
 - Docker / Podman 容器路径（实例 console / player / stop、container Unit、workdir、日志采集、podman 兼容）。
-- Linux 本地验收与 Linux CI 的实际运行；aarch64；systemd 双服务。
+- Linux 本地实机验收（未执行）；aarch64；systemd 双服务。Linux CI 单测 / E2E 已在 `039b9de` 上通过（见 §2.1），但不能替代本地实机验收。
 - Windows zip / MSI 安装、Linux deb / rpm 安装、升级 / 回滚、整目录迁移、跨版本 SQLite schema 迁移。
 - 真实 JRE 下载与 `java -version` 校验；真实 Minecraft 服务端启动 / 停止 / 装核。
 - 内容仓库安装、WASM 插件构建、.NET 插件宿主、netops 管理员操作、浏览器 UI 逐页交互、WebSocket UI 重连、运行中实例 / Unit 的 abrupt-kill 热接管、自动化规则实际触发。
@@ -190,7 +191,7 @@ python scripts/acceptance_atd.py `
 1. **AT-D 开发者验收（Windows 已执行范围）通过**：33 PASS / 0 FAIL / 24 SKIP，277/277 checks；首轮发现的产品缺陷已全部关闭并复验。建议记录为 `26Q4.08.AT-D.01` 的入口验收结果。
 2. **发布前**：维护者需将当前工作树提交到 `main`，在发布提交上跑通 CI `checks`（含 WASM、admin、Windows / Linux 测试），再在 Actions 手动运行 `DT release`：`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`。tag / Release 目前尚未创建，本报告不构成已发布声明。
 3. **AT-D → AT 未批准**：需关闭 / 由维护者书面接受 §8 的缺口（尤其安装升级、Linux CI、Docker / Podman 与真实 MC 路径），并满足 [acceptance.md](./acceptance.md) §14 的 EXIT 条件。24 个 SKIP 项在晋级前须逐项给出“补验 / 接受 / 延期”。
-4. **提交与发布状态**：验收在 `86626d9` 基线的 AT-D 工作树上完成，该改动已作为 `release: freeze scope and enter AT-D (26Q4.08.AT-D.01)` 提交到 `main`（提交哈希见 `git log`）；本轮**未创建 tag / GitHub Release**，发布仍由维护者在 Actions 手动执行 `DT release`。验收证据文件与报告随该提交落库。
+4. **提交、CI 与发布状态**：验收在 `86626d9` 基线的 AT-D 工作树上完成，验收代码已作为 `039b9de`（`release: freeze scope and enter AT-D (26Q4.08.AT-D.01)`）推送到 `main`；`DT release` run 50211366134（checks 全绿，自动规划判定不发布）与 `E2E verify` run 50211366075 均 success。本轮**未创建 tag / GitHub Release**，AT-D 发布仍由维护者在 Actions 手动执行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）。验收证据文件与报告随 `039b9de` 落库；本文的 CI 记录随后以 docs 提交补充。
 
 ## 10. 证据文件
 

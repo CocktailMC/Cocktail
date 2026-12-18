@@ -42,7 +42,7 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 | [docs/acceptance-report.md](docs/acceptance-report.md) | Windows 本机验收的实际结果、缺陷与结论（QA 维护；结果不复制到计划文档） |
 | [docs/releases/26Q4.08.AT-D.01.md](docs/releases/26Q4.08.AT-D.01.md) | 本版本发布说明：变更、已知问题、升级注意与 AT-D 入口批准行（也是 GitHub Release 正文来源） |
 
-- AT-D 入口已获维护者批准（2026-12-17），但 **tag / GitHub Release 尚未创建**。发布需维护者在 Actions 手动运行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）。
+- AT-D 入口已获维护者批准（2026-12-17）；Windows 开发者验收最终结果 **33 PASS / 0 FAIL / 24 SKIP**（277/277 checks），验收提交 `039b9de` 已推送到 `main`，CI 检查全绿（[报告](docs/acceptance-report.md)）。但 **tag / GitHub Release 尚未创建**；发布需维护者在 Actions 手动运行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）。
 - 本环境只有 Windows：**不声称** Docker / Podman 已真实验证，也**不声称** Linux 已本地验证；Linux 仅有 CI `ubuntu-latest` 的测试与工作流覆盖。验收环境边界见 [docs/acceptance.md](docs/acceptance.md)。
 - README 的能力表区分“AT-D 冻结范围内”的能力与其已知缺陷；“冻结范围外 / 延期”单列，不作为 AT-D 通过条件。
 

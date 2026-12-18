@@ -7,7 +7,7 @@
 > 批准：维护者 2026-12-17 指令（开始 feature freeze 并进入 AT-D）；**AT-D 尚未发布**，tag / GitHub Release 需维护者在 Actions 手动创建。
 > 范围依据：[feature-freeze.md](./feature-freeze.md)
 
-本文是**验收计划与检查矩阵**：定义检查项、预期行为、验证方法、证据位置与平台差异。**实际执行结果、缺陷与结论只在 [acceptance-report.md](./acceptance-report.md) 中记录**，本文不复制运行结果。Windows 最终复跑为 **33 PASS / 0 FAIL / 24 SKIP，277/277 checks**（2026-12-18）；矩阵中的“Windows 状态”列保持计划口径或“见报告”，逐 case 的最终状态、证据与未决项以验收报告为准。
+本文是**验收计划与检查矩阵**：定义检查项、预期行为、验证方法、证据位置与平台差异。**实际执行结果、缺陷与结论只在 [acceptance-report.md](./acceptance-report.md) 中记录**，本文不复制运行结果。Windows 最终复跑为 **33 PASS / 0 FAIL / 24 SKIP，277/277 checks**（2026-12-18）；验收代码提交 `039b9de` 已推送，CI `DT release` run 50211366134（checks 全绿、自动规划不发布）与 `E2E verify` run 50211366075 均 success。矩阵中的“Windows 状态”列保持计划口径或“见报告”，逐 case 的最终状态、证据与未决项以验收报告为准。
 
 ## 1. 目的与范围
 
