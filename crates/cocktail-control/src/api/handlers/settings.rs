@@ -16,6 +16,8 @@ pub struct SettingsResponse {
     pub admin_created_at: String,
     pub bind: String,
     pub db_path: String,
+    pub database_redundant: bool,
+    pub database_endpoint: &'static str,
     pub plugin_host: String,
     pub qq_app_id: String,
     pub qq_app_secret_set: bool,
@@ -63,7 +65,15 @@ pub async fn get_settings(State(state): State<SharedState>, headers: HeaderMap) 
         admin_username: admin.username,
         admin_created_at: admin.created_at,
         bind: state.bind.clone(),
-        db_path: crate::db::db_path().to_string_lossy().into_owned(),
+        db_path: match state.db.kind() {
+            crate::db_backend::DatabaseKind::Sqlite => {
+                crate::db::db_path().to_string_lossy().into_owned()
+            }
+            crate::db_backend::DatabaseKind::Postgresql => "PostgreSQL".into(),
+            crate::db_backend::DatabaseKind::Mysql => "MySQL".into(),
+        },
+        database_redundant: state.db.redundant(),
+        database_endpoint: state.db.active_endpoint(),
         plugin_host: state.plugin_host.clone(),
         qq_app_id: panel.qq_app_id.clone(),
         qq_app_secret_set: !panel.qq_app_secret.is_empty(),

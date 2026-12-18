@@ -40,7 +40,7 @@ serde_yaml.workspace = true
 tokio-tungstenite.workspace = true
 extism = "1.10"
 r2d2 = "0.8"
-r2d2_sqlite = "0.25"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "mysql"] }
 tempfile = "3"
 cocktail-shared = { path = "../cocktail-shared" }
 cocktail-unit = { path = "../cocktail-unit" }

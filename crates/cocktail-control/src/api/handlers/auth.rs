@@ -13,6 +13,8 @@ pub struct SetupRequest {
     pub password: String,
     #[serde(default)]
     pub panel_name: Option<String>,
+    #[serde(default)]
+    pub database: Option<crate::db_config::DatabaseConfig>,
 }
 
 #[derive(Deserialize)]
@@ -69,7 +71,7 @@ fn session_payload(
     }
 }
 
-fn panel_name_of(conn: &rusqlite::Connection) -> String {
+fn panel_name_of(conn: &crate::db_backend::Connection) -> String {
     crate::db::panel(conn)
         .map(|p| p.panel_name)
         .unwrap_or_else(|_| "Cocktail Manager".into())
@@ -130,6 +132,7 @@ pub async fn setup(
     State(state): State<SharedState>,
     Json(body): Json<SetupRequest>,
 ) -> impl IntoResponse {
+    let _setup = state.setup_lock.lock().await;
     let username = match crate::auth::validate_username(&body.username) {
         Ok(u) => u,
         Err(e) => return bad_request(e.to_string()).into_response(),
@@ -137,10 +140,53 @@ pub async fn setup(
     if let Err(e) = crate::auth::validate_password(&body.password) {
         return bad_request(e.to_string()).into_response();
     }
+    {
+        let conn = match db_conn(&state) {
+            Ok(conn) => conn,
+            Err(resp) => return resp.into_response(),
+        };
+        match crate::auth::setup_required(&conn) {
+            Ok(true) => {}
+            Ok(false) => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(ErrorBody {
+                        error: "最高管理员已初始化".into(),
+                    }),
+                )
+                    .into_response();
+            }
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(ErrorBody {
+                        error: "无法读取初始化状态".into(),
+                    }),
+                )
+                    .into_response();
+            }
+        }
+    }
     let hash = match crate::auth::hash_password(&body.password) {
         Ok(h) => h,
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
+    if let Some(config) = body.database {
+        let _persist = state.persist_lock.lock().await;
+        if state.db.kind() == crate::db_backend::DatabaseKind::Sqlite
+            && config.kind != crate::db_backend::DatabaseKind::Sqlite
+            && (!state.instances.read().await.is_empty()
+                || !state.schedules.read().await.is_empty())
+        {
+            return bad_request("已有实例或计划任务，请先迁移数据库").into_response();
+        }
+        let pool = state.db.clone();
+        match tokio::task::spawn_blocking(move || pool.configure(config)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return bad_request(e.to_string()).into_response(),
+            Err(_) => return bad_request("数据库初始化任务失败").into_response(),
+        }
+    }
 
     let mut conn = match db_conn(&state) {
         Ok(c) => c,
@@ -195,6 +241,44 @@ pub async fn setup(
     with_session_cookie(Json(payload).into_response(), &token)
 }
 
+pub async fn test_database(
+    State(state): State<SharedState>,
+    Json(config): Json<crate::db_config::DatabaseConfig>,
+) -> Response {
+    let _setup = state.setup_lock.lock().await;
+    let conn = match db_conn(&state) {
+        Ok(conn) => conn,
+        Err(resp) => return resp.into_response(),
+    };
+    match crate::auth::setup_required(&conn) {
+        Ok(true) => {}
+        Ok(false) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(ErrorBody {
+                    error: "数据库仅可在首次部署时配置".into(),
+                }),
+            )
+                .into_response();
+        }
+        Err(_) => {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorBody {
+                    error: "无法读取初始化状态".into(),
+                }),
+            )
+                .into_response();
+        }
+    }
+    drop(conn);
+    match tokio::task::spawn_blocking(move || crate::db_config::test_connection(&config)).await {
+        Ok(Ok(())) => Json(serde_json::json!({"ok": true})).into_response(),
+        Ok(Err(e)) => bad_request(e.to_string()).into_response(),
+        Err(_) => bad_request("数据库连接检测失败").into_response(),
+    }
+}
+
 pub async fn login(
     State(state): State<SharedState>,
     connect_info: axum::extract::ConnectInfo<std::net::SocketAddr>,
@@ -222,7 +306,11 @@ pub async fn login(
         Ok(c) => c,
         Err(resp) => return resp.into_response(),
     };
-    if crate::auth::setup_required(&conn).unwrap_or(true) {
+    let setup_required = match crate::auth::setup_required(&conn) {
+        Ok(required) => required,
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
+    if setup_required {
         return (
             StatusCode::FORBIDDEN,
             Json(ErrorBody {
@@ -253,9 +341,10 @@ pub async fn login(
         )
             .into_response();
     }
-    let found = crate::db::admin_by_username(&conn, &username)
-        .ok()
-        .flatten();
+    let found = match crate::db::admin_by_username(&conn, &username) {
+        Ok(admin) => admin,
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
     let ok = found
         .as_ref()
         .map(|a| crate::auth::verify_password(&body.password, &a.password_hash))
@@ -706,6 +795,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn database_selection_is_available_only_before_initialization() {
+        let (_tmp, state) = setup_state().await;
+        let (status, _) = request(
+            &state,
+            "POST",
+            "/api/v1/setup/database/test",
+            None,
+            Some(serde_json::json!({"kind":"postgresql","primary_url":"invalid"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let (status, _) = request(
+            &state,
+            "POST",
+            "/api/v1/setup/database/test",
+            None,
+            Some(serde_json::json!({"kind":"sqlite"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(&state, "POST", "/api/v1/setup", None, Some(serde_json::json!({"username":"database-owner","password":"test-password-123","database":{"kind":"sqlite"}}))).await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = request(
+            &state,
+            "POST",
+            "/api/v1/setup/database/test",
+            None,
+            Some(serde_json::json!({"kind":"sqlite"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
     async fn enabled_totp_with_missing_or_invalid_database_secret_blocks_login() {
         let (_tmp, state) = setup_state().await;
         let credentials =
@@ -727,7 +850,7 @@ mod tests {
                 let conn = state.db.get().unwrap();
                 conn.execute(
                     "UPDATE admins SET totp_enabled = 1, totp_secret = ?1",
-                    [secret],
+                    rusqlite::params![secret],
                 )
                 .unwrap();
             }

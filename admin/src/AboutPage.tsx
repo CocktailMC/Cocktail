@@ -28,8 +28,10 @@ const BUILD_TAG = typeof __BUILD_TAG__ === 'string' ? __BUILD_TAG__ : ''
 const REPO = 'https://github.com/CocktailMC/Cocktail'
 
 const DATA_TREE = `data/
-  cocktail.db        # 管理员、会话、面板设置
-  state.json         # 实例与计划任务
+  cocktail.db        # SQLite 数据库
+  state.json         # SQLite 兼容快照
+  database.json      # 外部数据库加密连接配置
+  .database.key      # 外部数据库配置密钥
   master.key         # 加密主密钥（首次启动随机生成）
   master.salt        # passphrase 模式下的随机盐
   audit.jsonl        # 审计日志（按操作追加）
@@ -339,7 +341,7 @@ export default function AboutPage() {
           <ul className="about-facts">
             <li>
               控制面用 Rust 管进程与 Docker，实例状态落在{' '}
-              <code>data/state.json</code>，账号与会话在 SQLite。
+              所选数据库，SQLite 模式额外保留 <code>data/state.json</code> 兼容快照。
             </li>
             <li>
               Windows 网络防护：防火墙分组 <code>Cocktail</code>，踢连接走 IP Helper

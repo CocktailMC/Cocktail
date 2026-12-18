@@ -1,9 +1,8 @@
-use std::fs;
+use crate::db_backend::{Connection, DatabaseKind, OptionalExtension, Row, Transaction, params};
+#[cfg(test)]
+pub use crate::db_config::pool_at;
+pub use crate::db_config::{DbConn, DbPool, pool};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
-
-use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Connection, OptionalExtension, params};
 
 pub fn db_path() -> PathBuf {
     cocktail_shared::paths::data_dir().join("cocktail.db")
@@ -12,6 +11,9 @@ pub fn db_path() -> PathBuf {
 /// Older releases kept metadata in the default directory even when instances
 /// lived under a custom root. Avoid creating an empty database for that layout.
 pub fn check_legacy_data_layout() -> anyhow::Result<()> {
+    if crate::db_config::has_saved_config() {
+        return Ok(());
+    }
     let legacy = Path::new("data").join("cocktail.db");
     let target = db_path();
     if target.exists() || !legacy.exists() {
@@ -32,8 +34,6 @@ pub fn check_legacy_data_layout() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub type DbPool = r2d2::Pool<SqliteConnectionManager>;
-
 #[derive(Debug)]
 pub struct PoolUnavailable {
     pub detail: String,
@@ -48,29 +48,22 @@ impl std::fmt::Display for PoolUnavailable {
 impl std::error::Error for PoolUnavailable {}
 
 pub trait TryConn {
-    fn try_conn(&self) -> Result<r2d2::PooledConnection<SqliteConnectionManager>, PoolUnavailable>;
+    fn try_conn(&self) -> Result<DbConn, PoolUnavailable>;
 }
 
 impl TryConn for DbPool {
-    fn try_conn(&self) -> Result<r2d2::PooledConnection<SqliteConnectionManager>, PoolUnavailable> {
+    fn try_conn(&self) -> Result<DbConn, PoolUnavailable> {
         self.get().map_err(|e| PoolUnavailable {
             detail: e.to_string(),
         })
     }
 }
 
-pub fn open() -> anyhow::Result<Connection> {
-    let path = db_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let conn = Connection::open(&path)?;
-    restrict_db_files(&path);
-    init_connection(&conn)?;
-    Ok(conn)
+pub fn open() -> anyhow::Result<DbConn> {
+    Ok(pool()?.get()?)
 }
 
-fn restrict_db_files(path: &Path) {
+pub(crate) fn restrict_db_files(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -82,10 +75,10 @@ fn restrict_db_files(path: &Path) {
         shm.push("-shm");
         targets.push(std::path::PathBuf::from(shm));
         for target in targets {
-            if let Ok(meta) = fs::metadata(&target) {
+            if let Ok(meta) = std::fs::metadata(&target) {
                 let mut perms = meta.permissions();
                 perms.set_mode(0o600);
-                let _ = fs::set_permissions(&target, perms);
+                let _ = std::fs::set_permissions(&target, perms);
             }
         }
     }
@@ -95,41 +88,8 @@ fn restrict_db_files(path: &Path) {
     }
 }
 
-/// Opens a pooled SQLite connection set. `journal_mode=WAL`, `foreign_keys`,
-/// `busy_timeout` and the schema migration run on every pooled connection.
-pub fn pool() -> anyhow::Result<DbPool> {
-    pool_at(&db_path())
-}
-
-pub fn pool_at(path: &Path) -> anyhow::Result<DbPool> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let manager = SqliteConnectionManager::file(path).with_init(|conn| {
-        init_connection(conn)?;
-        Ok(())
-    });
-    let pool = r2d2::Pool::builder()
-        .max_size(16)
-        .min_idle(Some(2))
-        .connection_timeout(Duration::from_secs(10))
-        .build(manager)?;
-    pool.get()?;
-    restrict_db_files(path);
-    Ok(pool)
-}
-
-fn init_connection(conn: &Connection) -> rusqlite::Result<()> {
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "busy_timeout", 15000)?;
-    migrate(conn)?;
-    Ok(())
-}
-
-fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        r#"
+pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    let schema = r#"
         CREATE TABLE IF NOT EXISTS panel_settings (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             panel_name TEXT NOT NULL,
@@ -382,8 +342,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             observed_at   TEXT,
             PRIMARY KEY (unit_id, replica)
         );
-        "#,
-    )?;
+        CREATE TABLE IF NOT EXISTS cocktail_db_identity (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            cluster_id TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS control_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            schedules TEXT NOT NULL
+        );
+        "#;
+    if conn.kind() == DatabaseKind::Sqlite {
+        conn.execute_batch(schema)?;
+    } else {
+        migrate_server_schema(conn, schema)?;
+    }
     for (name, decl) in [
         ("qq_app_id", "TEXT"),
         ("qq_app_secret", "TEXT"),
@@ -454,15 +426,33 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             params![client, id],
         )?;
     }
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_jobs_client ON jobs(unit_id, action, client_key)",
-        [],
+    ensure_index(
+        conn,
+        "idx_jobs_client",
+        "jobs",
+        "unit_id, action, client_key",
     )?;
     let _ = conn.execute("DELETE FROM sessions WHERE expires_at IS NULL", []);
     Ok(())
 }
 
 fn ensure_column(conn: &Connection, table: &str, name: &str, decl: &str) -> rusqlite::Result<()> {
+    if conn.kind() != DatabaseKind::Sqlite {
+        let scope = if conn.kind() == DatabaseKind::Postgresql {
+            "current_schema()"
+        } else {
+            "DATABASE()"
+        };
+        let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema={scope} AND table_name=?1 AND column_name=?2"), params![table, name], |r| r.get(0))?;
+        if count == 0 {
+            let declaration = server_column(conn.kind(), table, name, decl);
+            conn.execute(
+                &format!("ALTER TABLE {table} ADD COLUMN {name} {declaration}"),
+                [],
+            )?;
+        }
+        return Ok(());
+    }
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let exists = stmt
         .query_map([], |r| r.get::<_, String>(1))?
@@ -471,6 +461,160 @@ fn ensure_column(conn: &Connection, table: &str, name: &str, decl: &str) -> rusq
     drop(stmt);
     if !exists {
         conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {decl}"), [])?;
+    }
+    Ok(())
+}
+
+fn server_column(kind: DatabaseKind, table: &str, name: &str, declaration: &str) -> String {
+    let mut decl = declaration.replace(
+        "INTEGER PRIMARY KEY AUTOINCREMENT",
+        if kind == DatabaseKind::Postgresql {
+            "BIGSERIAL PRIMARY KEY"
+        } else {
+            "BIGINT PRIMARY KEY AUTO_INCREMENT"
+        },
+    );
+    decl = decl
+        .replace("INTEGER", "BIGINT")
+        .replace("REAL", "DOUBLE PRECISION");
+    if kind == DatabaseKind::Postgresql {
+        return decl.replace(" COLLATE NOCASE", "");
+    }
+    // MySQL requires bounded types for indexed text. Large JSON, command,
+    // error and user-content fields remain LONGTEXT.
+    let bounded = matches!(
+        name,
+        "id" | "unit_id"
+            | "job_id"
+            | "depends_on"
+            | "kind"
+            | "desired"
+            | "state"
+            | "created_at"
+            | "at"
+            | "node_id"
+            | "username"
+            | "target"
+            | "player"
+            | "instance_id"
+            | "token"
+            | "idempotency_key"
+            | "action"
+            | "key"
+    ) || (table == "player_profiles" && name == "name");
+    if bounded {
+        decl = decl.replace("TEXT", "VARCHAR(191)");
+    } else {
+        decl = decl.replace("TEXT", "LONGTEXT");
+    }
+    if decl.contains("COLLATE NOCASE") {
+        decl = decl.replace(" COLLATE NOCASE", "");
+        let boundary = decl.find(' ').unwrap_or(decl.len());
+        decl.insert_str(boundary, " COLLATE utf8mb4_0900_as_ci");
+    }
+    if decl.starts_with("LONGTEXT") {
+        let defaults = regex::Regex::new(r"DEFAULT ('[^']*')").unwrap();
+        decl = defaults.replace_all(&decl, "DEFAULT ($1)").into_owned();
+    }
+    decl
+}
+
+fn ensure_index(
+    conn: &Connection,
+    index: &str,
+    table: &str,
+    columns: &str,
+) -> rusqlite::Result<()> {
+    if conn.kind() == DatabaseKind::Mysql {
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name=?1 AND index_name=?2", params![table,index], |r| r.get(0))?;
+        if count == 0 {
+            let columns = columns.replace("client_key", "client_key(255)");
+            conn.execute(&format!("CREATE INDEX {index} ON {table}({columns})"), [])?;
+        }
+    } else {
+        conn.execute(
+            &format!("CREATE INDEX IF NOT EXISTS {index} ON {table}({columns})"),
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn migrate_server_schema(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
+    let index_pattern =
+        regex::Regex::new(r"^CREATE INDEX IF NOT EXISTS (\w+) ON (\w+)\((.+)\)$").unwrap();
+    let table_pattern = regex::Regex::new(r"^CREATE TABLE IF NOT EXISTS (\w+)").unwrap();
+    for statement in schema.split(';') {
+        let statement = statement
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("--"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let statement = statement.trim();
+        if statement.is_empty() {
+            continue;
+        }
+        if let Some(index) = index_pattern.captures(statement) {
+            ensure_index(conn, &index[1], &index[2], &index[3])?;
+        } else if let Some(table) = table_pattern.captures(statement) {
+            let table_name = &table[1];
+            let mut lines = Vec::new();
+            let mut foreign_keys = Vec::new();
+            for line in statement.lines() {
+                let line = line.trim();
+                let mut parts = line.splitn(2, char::is_whitespace);
+                let name = parts.next().unwrap_or_default();
+                let declaration = parts.next().unwrap_or_default().trim();
+                if declaration.starts_with("TEXT")
+                    || declaration.starts_with("INTEGER")
+                    || declaration.starts_with("REAL")
+                {
+                    let mut declaration = server_column(conn.kind(), table_name, name, declaration);
+                    if conn.kind() == DatabaseKind::Mysql {
+                        if let Some((field, reference)) = declaration.split_once(" REFERENCES ") {
+                            foreign_keys.push(format!(
+                                "FOREIGN KEY ({name}) REFERENCES {}",
+                                reference.trim_end_matches(',')
+                            ));
+                            declaration = format!(
+                                "{field}{}",
+                                if reference.ends_with(',') { "," } else { "" }
+                            );
+                        }
+                    }
+                    let name = match (conn.kind(), name) {
+                        (DatabaseKind::Mysql, "key") => "`key`",
+                        (DatabaseKind::Mysql, "condition") => "`condition`",
+                        _ => name,
+                    };
+                    lines.push(format!("{name} {declaration}"));
+                } else if line == ")" && conn.kind() == DatabaseKind::Mysql {
+                    if !foreign_keys.is_empty() {
+                        if let Some(last) = lines.last_mut() {
+                            if !last.ends_with(',') {
+                                last.push(',');
+                            }
+                        }
+                        lines.push(foreign_keys.join(",\n"));
+                    }
+                    lines.push(
+                        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin".to_string(),
+                    );
+                } else {
+                    lines.push(line.to_string());
+                }
+            }
+            conn.execute(&lines.join("\n"), [])?;
+        } else {
+            conn.execute(statement, [])?;
+        }
+    }
+    if conn.kind() == DatabaseKind::Postgresql {
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_admins_username_ci ON admins(lower(username))",
+            [],
+        )?;
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_name_ci ON player_profiles(instance_id, lower(name))", [])?;
     }
     Ok(())
 }
@@ -556,7 +700,7 @@ impl NodeRow {
     }
 }
 
-fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<NodeRow> {
+fn map_node(r: &Row<'_>) -> rusqlite::Result<NodeRow> {
     Ok(NodeRow {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -575,8 +719,8 @@ fn map_node(r: &rusqlite::Row<'_>) -> rusqlite::Result<NodeRow> {
 pub fn ensure_local_node(conn: &Connection) -> anyhow::Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO nodes (id, name, kind, token_hash, hostname, os, arch, last_seen, created_at)
-         VALUES ('local', '本机控制面', 'local', NULL, NULL, NULL, NULL, NULL, datetime('now'))",
-        [],
+         VALUES ('local', '本机控制面', 'local', NULL, NULL, NULL, NULL, NULL, ?1)",
+        params![chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()],
     )?;
     Ok(())
 }
@@ -610,8 +754,8 @@ pub fn insert_agent_node(
     token_hash: &str,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "INSERT INTO nodes (id, name, kind, token_hash, created_at) VALUES (?1, ?2, 'agent', ?3, datetime('now'))",
-        params![id, name, token_hash],
+        "INSERT INTO nodes (id, name, kind, token_hash, created_at) VALUES (?1, ?2, 'agent', ?3, ?4)",
+        params![id, name, token_hash, chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()],
     )?;
     Ok(())
 }
@@ -636,17 +780,26 @@ pub fn touch_node(
 ) -> anyhow::Result<()> {
     if hostname.is_some() || os.is_some() || arch.is_some() {
         conn.execute(
-            "UPDATE nodes SET last_seen = datetime('now'),
+            "UPDATE nodes SET last_seen = ?5,
                 hostname = COALESCE(?2, hostname),
                 os = COALESCE(?3, os),
                 arch = COALESCE(?4, arch)
              WHERE id = ?1",
-            params![id, hostname, os, arch],
+            params![
+                id,
+                hostname,
+                os,
+                arch,
+                chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+            ],
         )?;
     } else {
         conn.execute(
-            "UPDATE nodes SET last_seen = datetime('now') WHERE id = ?1",
-            params![id],
+            "UPDATE nodes SET last_seen = ?2 WHERE id = ?1",
+            params![
+                id,
+                chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string()
+            ],
         )?;
     }
     Ok(())
@@ -663,7 +816,7 @@ pub fn replace_instances(
 }
 
 pub(crate) fn replace_instances_in(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     instances: &[crate::instance::Instance],
 ) -> anyhow::Result<()> {
     tx.execute("DELETE FROM instances", [])?;
@@ -699,6 +852,26 @@ pub fn load_instances(conn: &Connection) -> anyhow::Result<Vec<crate::instance::
         out.push(inst);
     }
     Ok(out)
+}
+
+pub fn load_schedules(conn: &Connection) -> anyhow::Result<Option<Vec<crate::instance::Schedule>>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT schedules FROM control_state WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    raw.map(|raw| serde_json::from_str(&raw).map_err(Into::into))
+        .transpose()
+}
+
+pub fn store_schedules(
+    conn: &Connection,
+    schedules: &[crate::instance::Schedule],
+) -> anyhow::Result<()> {
+    conn.execute("INSERT INTO control_state (id, schedules) VALUES (1, ?1) ON CONFLICT(id) DO UPDATE SET schedules = excluded.schedules", params![serde_json::to_string(schedules)?])?;
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -888,7 +1061,7 @@ pub fn insert_superadmin(
         params![username, password_hash, created_at],
     )?;
     anyhow::ensure!(inserted == 1, "highest administrator already initialized");
-    admin_by_id(conn, conn.last_insert_rowid())?
+    admin_by_username(conn, username)?
         .ok_or_else(|| anyhow::anyhow!("inserted administrator missing"))
 }
 
@@ -1015,7 +1188,7 @@ pub fn purge_expired_sessions(conn: &Connection) -> anyhow::Result<usize> {
 pub fn admin_by_username(conn: &Connection, username: &str) -> anyhow::Result<Option<AdminRow>> {
     conn.query_row(
         "SELECT id, username, password_hash, role, created_at FROM admins
-         WHERE username = ?1 COLLATE NOCASE",
+         WHERE LOWER(username) = LOWER(?1)",
         params![username.trim()],
         map_admin,
     )
@@ -1033,7 +1206,7 @@ pub fn admin_by_id(conn: &Connection, id: i64) -> anyhow::Result<Option<AdminRow
     .map_err(Into::into)
 }
 
-fn map_admin(r: &rusqlite::Row<'_>) -> rusqlite::Result<AdminRow> {
+fn map_admin(r: &Row<'_>) -> rusqlite::Result<AdminRow> {
     Ok(AdminRow {
         id: r.get(0)?,
         username: r.get(1)?,
@@ -1045,7 +1218,7 @@ fn map_admin(r: &rusqlite::Row<'_>) -> rusqlite::Result<AdminRow> {
 
 pub fn login_attempts(conn: &Connection, username: &str) -> anyhow::Result<(u32, Option<String>)> {
     conn.query_row(
-        "SELECT fails, locked_until FROM login_attempts WHERE username = ?1 COLLATE NOCASE",
+        "SELECT fails, locked_until FROM login_attempts WHERE LOWER(username) = LOWER(?1)",
         params![username.trim()],
         |r| Ok((r.get::<_, i64>(0)? as u32, r.get::<_, Option<String>>(1)?)),
     )
@@ -1060,12 +1233,12 @@ pub fn record_login_failure(
     window_secs: i64,
     lock_secs: i64,
 ) -> anyhow::Result<u32> {
-    let name = username.trim();
+    let name = username.trim().to_ascii_lowercase();
     let now = chrono::Utc::now();
     let now_s = now.to_rfc3339();
     let (fails, first_at, locked_until) = conn
         .query_row(
-            "SELECT fails, first_at, locked_until FROM login_attempts WHERE username = ?1 COLLATE NOCASE",
+            "SELECT fails, first_at, locked_until FROM login_attempts WHERE LOWER(username) = LOWER(?1)",
             params![name],
             |r| {
                 Ok((
@@ -1102,7 +1275,7 @@ pub fn record_login_failure(
 
 pub fn clear_login_failures(conn: &Connection, username: &str) -> anyhow::Result<()> {
     conn.execute(
-        "DELETE FROM login_attempts WHERE username = ?1 COLLATE NOCASE",
+        "DELETE FROM login_attempts WHERE LOWER(username) = LOWER(?1)",
         params![username.trim()],
     )?;
     Ok(())
@@ -1247,7 +1420,7 @@ pub fn upsert_player(
             last_world = COALESCE(excluded.last_world, player_profiles.last_world),
             last_ping_ms = COALESCE(excluded.last_ping_ms, player_profiles.last_ping_ms),
             last_seen = excluded.last_seen,
-            last_left = CASE WHEN ?9 THEN excluded.last_seen ELSE player_profiles.last_left END,
+            last_left = CASE WHEN ?9 <> 0 THEN excluded.last_seen ELSE player_profiles.last_left END,
             total_secs = player_profiles.total_secs + ?10",
         params![
             instance_id,
@@ -1450,7 +1623,7 @@ pub fn query_audit(
         String::from("SELECT at, action, instance_id, actor, detail FROM audit_log WHERE 1=1");
     let mut args: Vec<String> = Vec::new();
     if let Some(a) = action {
-        sql.push_str(" AND (action = ? OR action LIKE ?)");
+        sql.push_str(" AND (action = ? OR LOWER(action) LIKE LOWER(?))");
         args.push(a.to_string());
         args.push(format!("{a}.%"));
     }
@@ -1459,27 +1632,30 @@ pub fn query_audit(
         args.push(i.to_string());
     }
     if let Some(a) = actor {
-        sql.push_str(" AND actor = ? COLLATE NOCASE");
+        sql.push_str(" AND LOWER(actor) = LOWER(?)");
         args.push(a.to_string());
     }
     if let Some(q) = q {
-        sql.push_str(" AND (action LIKE ? OR actor LIKE ? OR detail LIKE ?)");
+        sql.push_str(" AND (LOWER(action) LIKE LOWER(?) OR LOWER(actor) LIKE LOWER(?) OR LOWER(detail) LIKE LOWER(?))");
         let like = format!("%{q}%");
         args.push(like.clone());
         args.push(like.clone());
         args.push(like);
     }
     let total: i64 = conn.query_row(
-        &format!("SELECT COUNT(*) FROM ({sql})"),
-        rusqlite::params_from_iter(args.iter()),
+        &format!("SELECT COUNT(*) FROM ({sql}) AS matching_rows"),
+        args.iter()
+            .map(|v| rusqlite::types::Value::Text(v.clone()))
+            .collect::<Vec<_>>(),
         |r| r.get(0),
     )?;
     sql.push_str(" ORDER BY id DESC LIMIT ? OFFSET ?");
-    let mut all = args.clone();
-    all.push(limit.to_string());
-    all.push(offset.to_string());
+    let mut all: Vec<rusqlite::types::Value> =
+        args.into_iter().map(rusqlite::types::Value::Text).collect();
+    all.push(rusqlite::types::Value::Integer(limit as i64));
+    all.push(rusqlite::types::Value::Integer(offset as i64));
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(all.iter()), |r| {
+    let rows = stmt.query_map(all, |r| {
         let detail: String = r.get(4)?;
         Ok(AuditRow {
             at: r.get(0)?,
@@ -1497,8 +1673,11 @@ pub fn query_audit(
 }
 
 pub fn prune_audit(conn: &Connection, keep: usize) -> anyhow::Result<usize> {
+    if keep == 0 {
+        return Ok(conn.execute("DELETE FROM audit_log", [])?);
+    }
     let n = conn.execute(
-        "DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?1)",
+        "DELETE FROM audit_log WHERE id < (SELECT MIN(id) FROM (SELECT id FROM audit_log ORDER BY id DESC LIMIT ?1) AS retained)",
         params![keep as i64],
     )?;
     Ok(n)
@@ -1620,7 +1799,7 @@ fn split_instances(raw: &str) -> Vec<String> {
         .collect()
 }
 
-fn map_ban(r: &rusqlite::Row<'_>) -> rusqlite::Result<BanRow> {
+fn map_ban(r: &Row<'_>) -> rusqlite::Result<BanRow> {
     let instances: String = r.get(7)?;
     Ok(BanRow {
         id: r.get(0)?,
@@ -1738,7 +1917,7 @@ pub struct TicketRow {
 
 const TICKET_COLS: &str = "id, kind, state, player, instance_id, subject, body, created_at, updated_at, handler, resolution, notes";
 
-fn map_ticket(r: &rusqlite::Row<'_>) -> rusqlite::Result<TicketRow> {
+fn map_ticket(r: &Row<'_>) -> rusqlite::Result<TicketRow> {
     let notes: String = r.get(11)?;
     Ok(TicketRow {
         id: r.get(0)?,
@@ -1776,7 +1955,7 @@ pub fn list_tickets_limited(
         sql.push_str(" AND state IN ('open', 'claimed')");
     }
     if player.is_some() {
-        sql.push_str(" AND player = ?1");
+        sql.push_str(" AND LOWER(player) = LOWER(?1)");
     }
     sql.push_str(&format!(" ORDER BY created_at DESC LIMIT {cap}"));
     let mut stmt = conn.prepare(&sql)?;
@@ -1871,7 +2050,7 @@ pub struct ActionRow {
     pub result: String,
 }
 
-fn map_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionRow> {
+fn map_action(r: &Row<'_>) -> rusqlite::Result<ActionRow> {
     Ok(ActionRow {
         id: r.get(0)?,
         at: r.get(1)?,
@@ -1923,7 +2102,7 @@ pub fn list_actions(
     let mut args: Vec<String> = Vec::new();
     if let Some(t) = target {
         args.push(t.to_string());
-        sql.push_str(&format!(" AND target = ?{}", args.len()));
+        sql.push_str(&format!(" AND LOWER(target) = LOWER(?{})", args.len()));
     }
     if let Some(a) = actor {
         args.push(a.to_string());
@@ -1955,7 +2134,7 @@ pub struct ProfileRow {
     pub last_ip: Option<String>,
 }
 
-fn map_profile(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProfileRow> {
+fn map_profile(r: &Row<'_>) -> rusqlite::Result<ProfileRow> {
     Ok(ProfileRow {
         instance_id: r.get(0)?,
         name: r.get(1)?,
@@ -2001,7 +2180,7 @@ pub fn list_profiles(
 
 pub fn find_profile(conn: &Connection, name: &str) -> anyhow::Result<Vec<ProfileRow>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT {PROFILE_COLS} FROM player_profiles WHERE name = ?1 ORDER BY total_secs DESC"
+        "SELECT {PROFILE_COLS} FROM player_profiles WHERE LOWER(name) = LOWER(?1) ORDER BY total_secs DESC"
     ))?;
     let rows = stmt.query_map(params![name], map_profile)?;
     let mut out = Vec::new();
@@ -2016,9 +2195,9 @@ pub fn aggregate_leaderboard(
     limit: usize,
 ) -> anyhow::Result<Vec<(String, Option<String>, i64, String, String, i64)>> {
     let mut stmt = conn.prepare(
-        "SELECT name, MAX(uuid), SUM(total_secs), MIN(first_seen), MAX(last_seen), COUNT(instance_id)
+        "SELECT MIN(name), MAX(uuid), SUM(total_secs), MIN(first_seen), MAX(last_seen), COUNT(instance_id)
          FROM player_profiles
-         GROUP BY name
+         GROUP BY LOWER(name)
          ORDER BY SUM(total_secs) DESC
          LIMIT ?1",
     )?;

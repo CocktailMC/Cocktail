@@ -219,11 +219,8 @@ pub struct AuditRecord {
 const AUDIT_MAX_READ: usize = 8000;
 pub const AUDIT_MAX_ROWS: usize = 50_000;
 
-fn audit_conn() -> Option<&'static std::sync::Mutex<rusqlite::Connection>> {
-    static CONN: std::sync::OnceLock<Option<std::sync::Mutex<rusqlite::Connection>>> =
-        std::sync::OnceLock::new();
-    CONN.get_or_init(|| crate::db::open().ok().map(std::sync::Mutex::new))
-        .as_ref()
+fn audit_conn() -> Option<crate::db::DbConn> {
+    crate::db::pool().ok()?.audit_get().ok()
 }
 
 pub fn migrate_audit_jsonl() {
@@ -231,10 +228,7 @@ pub fn migrate_audit_jsonl() {
     let Ok(raw) = fs::read_to_string(&path) else {
         return;
     };
-    let Some(conn) = audit_conn() else {
-        return;
-    };
-    let Ok(guard) = conn.lock() else {
+    let Some(guard) = audit_conn() else {
         return;
     };
     let count: i64 = guard
@@ -262,7 +256,7 @@ pub fn migrate_audit_jsonl() {
     let _ = crate::db::prune_audit(&guard, AUDIT_MAX_ROWS);
     if moved > 0 {
         let _ = fs::rename(&path, path.with_extension("jsonl.migrated"));
-        tracing::info!(rows = moved, "audit.jsonl migrated into sqlite");
+        tracing::info!(rows = moved, "audit.jsonl migrated into database");
     }
 }
 
@@ -279,24 +273,22 @@ pub fn list_audit(
     let instance_id = instance_id.map(str::trim).filter(|s| !s.is_empty());
     let actor = actor.map(str::trim).filter(|s| !s.is_empty());
     let q = q.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(conn) = audit_conn() {
-        if let Ok(guard) = conn.lock() {
-            if let Ok((rows, total)) =
-                crate::db::query_audit(&guard, limit, offset, action, instance_id, actor, q)
-            {
-                return (
-                    rows.into_iter()
-                        .map(|r| AuditRecord {
-                            at: r.at,
-                            action: r.action,
-                            instance_id: r.instance_id,
-                            detail: r.detail,
-                            actor: r.actor,
-                        })
-                        .collect(),
-                    total,
-                );
-            }
+    if let Some(guard) = audit_conn() {
+        if let Ok((rows, total)) =
+            crate::db::query_audit(&guard, limit, offset, action, instance_id, actor, q)
+        {
+            return (
+                rows.into_iter()
+                    .map(|r| AuditRecord {
+                        at: r.at,
+                        action: r.action,
+                        instance_id: r.instance_id,
+                        detail: r.detail,
+                        actor: r.actor,
+                    })
+                    .collect(),
+                total,
+            );
         }
     }
     legacy_list_audit(limit, offset, action, instance_id, actor, q)
@@ -407,18 +399,16 @@ pub fn audit(action: &str, instance_id: Option<&str>, detail: serde_json::Value,
     ) {
         let _ = writeln!(f, "{line}");
     }
-    if let Some(conn) = audit_conn() {
-        if let Ok(guard) = conn.lock() {
-            let row = crate::db::AuditRow {
-                at,
-                action: action.to_string(),
-                instance_id: instance_id.map(str::to_string),
-                actor: resolved.clone(),
-                detail,
-            };
-            let _ = crate::db::insert_audit(&guard, &row);
-            let _ = crate::db::prune_audit(&guard, AUDIT_MAX_ROWS);
-        }
+    if let Some(guard) = audit_conn() {
+        let row = crate::db::AuditRow {
+            at,
+            action: action.to_string(),
+            instance_id: instance_id.map(str::to_string),
+            actor: resolved.clone(),
+            detail,
+        };
+        let _ = crate::db::insert_audit(&guard, &row);
+        let _ = crate::db::prune_audit(&guard, AUDIT_MAX_ROWS);
     }
 }
 

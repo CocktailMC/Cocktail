@@ -381,11 +381,17 @@ export default function HomeSettings({
                 <td>{settings?.bind ?? '—'}</td>
               </tr>
               <tr>
-                <td>SQLite</td>
+                <td>数据库</td>
                 <td>
                   <code>{settings?.db_path ?? 'data/cocktail.db'}</code>
                 </td>
               </tr>
+              {settings?.database_redundant && (
+                <tr>
+                  <td>主备状态</td>
+                  <td>{settings.database_endpoint === 'standby' ? '正在使用晋升备库' : '主库运行中'}</td>
+                </tr>
+              )}
               <tr>
                 <td>系统</td>
                 <td>
@@ -425,7 +431,7 @@ export default function HomeSettings({
               实例级设置（内存、端口、EULA、启动命令）在对应实例的「系统设置」中修改。
             </li>
             <li>
-              账号与面板配置保存在 SQLite；实例列表仍在 <code>data/state.json</code>。
+              账号、实例、面板配置与计划任务保存在部署时选定的数据库中。
             </li>
             <li>
               Java 面板里的 Temurin 是模板缓存。每个杯子启动时复制到自己的{' '}

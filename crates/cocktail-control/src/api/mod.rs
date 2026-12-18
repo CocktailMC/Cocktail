@@ -78,6 +78,7 @@ pub fn router() -> Router<SharedState> {
             post(handlers::report_progress),
         )
         .route("/api/v1/setup", post(handlers::setup))
+        .route("/api/v1/setup/database/test", post(handlers::test_database))
         .route("/api/v1/auth/login", post(handlers::login))
         .route("/api/v1/auth/logout", post(handlers::logout))
         .route("/api/v1/auth/me", get(handlers::me))

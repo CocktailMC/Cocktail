@@ -32,6 +32,45 @@ jobs:
         # 必须让平台相关逻辑进入单测，避免只在 Linux 上绿。
         run: cargo test -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit
 
+  database-backends:
+    name: PostgreSQL and MySQL integration
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: cocktail
+          POSTGRES_PASSWORD: cocktail-test
+          POSTGRES_DB: cocktail
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd='pg_isready -U cocktail -d cocktail'
+          --health-interval=5s --health-timeout=5s --health-retries=15
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: root-test
+          MYSQL_USER: cocktail
+          MYSQL_PASSWORD: cocktail-test
+          MYSQL_DATABASE: cocktail
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd='mysqladmin ping -h 127.0.0.1 --silent'
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      COCKTAIL_TEST_POSTGRES_URL: postgresql://cocktail:cocktail-test@127.0.0.1:5432/cocktail
+      COCKTAIL_TEST_MYSQL_URL: mysql://cocktail:cocktail-test@127.0.0.1:3306/cocktail
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Exercise database schemas, writes and writer failover
+        run: |
+          cargo test --locked -p cocktail-control --lib db_config::tests::postgres_integration -- --ignored --exact
+          cargo test --locked -p cocktail-control --lib db_config::tests::mysql_integration -- --ignored --exact
+
   wasm:
     name: WASM plugins
     runs-on: ubuntu-latest

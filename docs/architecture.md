@@ -8,7 +8,7 @@
 
 | 组件 | 产物 | 入口 | 职责 |
 |---|---|---|---|
-| 控制面 | `cocktail-control` | `crates/cocktail-control/src/main.rs` → `run_plane`（`lib.rs`） | Axum HTTP + WebSocket API、鉴权、SQLite、调度器/reconciler、静态站点托管 |
+| 控制面 | `cocktail-control` | `crates/cocktail-control/src/main.rs` → `run_plane`（`lib.rs`） | Axum HTTP + WebSocket API、鉴权、PostgreSQL / SQLite / MySQL、调度器/reconciler、静态站点托管 |
 | 节点 Agent | `cocktail-agent` | `crates/cocktail-control/src/bin/cocktail-agent.rs` → `agent_runtime.rs` | 连主控 `/api/v1/agent/ws`，执行远端 Apply/Stop/Command |
 | 运行时执行器 | `cocktail-init` | `crates/cocktail-init/src/main.rs` | stdin/stdout JSON-RPC 2.0 工作进程：实例进程/容器/文件/JRE/备份/世界 |
 | 独立运行时管理器 | `cocktail-runtime` | `crates/cocktail-init/src/bin/cocktail-runtime.rs`、`serve.rs` | `--serve <socket>`：Unix domain socket 上的 detached manager，监督实例与 Unit |
@@ -37,7 +37,7 @@
                     │  认证：HttpOnly Cookie / Bearer / ?token（下载·WS）
                     ▼
 ┌─────────────────────────────────────────────────────────────┐
-│ cocktail-control（Axum 0.8 + SQLite data/cocktail.db）       │
+│ cocktail-control（Axum 0.8 + PostgreSQL / SQLite / MySQL）  │
 │  auth 中间件(CSRF+RBAC+机器 Token+插件白名单) → handlers      │
 │  scheduler(15s) / reconciler(10s) / ops / plugin_bridge      │
 └───────┬───────────────────────────────┬─────────────────────┘
@@ -59,8 +59,8 @@
 
 `run_plane`（`crates/cocktail-control/src/lib.rs`）的执行顺序：
 
-1. 初始化 tracing（`RUST_LOG` 过滤）与数据库连接池（`data/cocktail.db`，`db.rs`）。
-2. 载入状态：**SQLite 优先**，但 `data/state.json` 仍是计划任务（`schedules` / `next_run` / `enabled`）与兼容迁移数据的来源（`state.rs`）；`state.json` 缺失或损坏会丢计划任务。
+1. 初始化 tracing（`RUST_LOG` 过滤），读取部署数据库配置并建立连接池（`db_config.rs`）；已有 SQLite 部署沿用 `data/cocktail.db`。
+2. 载入数据库中的实例与计划任务状态（`state.rs`）；旧 SQLite 部署首次升级迁移 `data/state.json` 的计划任务。
 3. `units::sync_snapshot`：把实例快照投影到 `units`/`unit_state`（见 §7 的缺陷说明）。
 4. 启动运行时宿主：detached（Unix 默认）或 embedded 子进程；失败时告警并继续（密钥等能力降级到本地文件）。
 5. 事件通道：`spawn_event_applier` + detached/init 事件消费者。
@@ -85,7 +85,7 @@ HTTP 请求
         → 写请求 CSRF 校验（非机器 Token；比较 x-cocktail-csrf 与会话 csrf）
         → required_perm(method, path) 计算权限词 → auth::can(role, perm)
         → 注入 actor，进入 handler
-  → handler → 领域模块（instance/units/unit_driver/jobs/...）→ 运行时 RPC 或 SQLite
+  → handler → 领域模块（instance/units/unit_driver/jobs/...）→ 运行时 RPC 或数据库访问层
 ```
 
 - 权限词由 `required_perm()`（`lib.rs`）按路径前缀/方法计算，角色 → 权限词映射在 `auth.rs::permissions()`；`can()` 对 superadmin 直通。
@@ -94,12 +94,13 @@ HTTP 请求
 
 ## 5. 状态与持久化
 
-**主存储：SQLite `data/cocktail.db`**（`db.rs`），20 张表：
+**主存储**：首次部署选择 PostgreSQL（推荐）、SQLite 或 MySQL，`db.rs` 提供业务存储接口，`db_backend.rs` 提供参数绑定、事务和各引擎连接，`db_config.rs` 负责连接池与主备切换。主要表：
 
-`panel_settings`、`admins`、`sessions`、`login_attempts`、`nodes`、`instances`、`netops_rules`、`player_profiles`、`global_bans`、`tickets`、`player_actions`、`audit_log`、`automations`、`jobs`、`job_deps`、`job_events`、`resource_locks`、`units`、`unit_state`、`unit_instances`。
+`panel_settings`、`admins`、`sessions`、`login_attempts`、`nodes`、`instances`、`netops_rules`、`player_profiles`、`global_bans`、`tickets`、`player_actions`、`audit_log`、`automations`、`jobs`、`job_deps`、`job_events`、`resource_locks`、`units`、`unit_state`、`unit_instances`、`control_state`、`cocktail_db_identity`。
 
-- `data/state.json` 的角色要分开看：实例 / Unit / Job / 审计等以 SQLite 为主，启动读 SQLite；但**计划任务（`schedules` 及其 `next_run` / `enabled`）目前只存于 `data/state.json`，没有 SQLite 表**，`state.json` 缺失或损坏会丢计划任务。它必须随 `data/` 一起备份，不能当作“仅迁移用”的缓存。`state.json` 写入已改为 tmp + rename 原子替换（AT-D 修复），降低截断风险。
-- 审计双写：SQLite `audit_log`（主查询，支持 action/instance/actor/q 过滤）+ `data/audit.jsonl`（兼容追加）；旧 jsonl 启动时迁入 SQLite 并改名 `.migrated`。
+- 实例、Unit 投影和计划任务（`schedules`、`next_run_at`、`enabled`）在同一数据库事务内持久化。SQLite 保留 `data/state.json` 兼容快照，旧版迁移时读取一次；外部数据库以数据库数据为准。
+- PostgreSQL / MySQL 可配置已同步的备库。设置阶段核对复制集群标识；连接分配时检查集群身份与可写状态，自动连接到晋升后的可写备库。事务始终留在原连接，复制、隔离旧主库和晋升由数据库 HA 系统提供。
+- 审计双写：数据库 `audit_log`（主查询，支持 action/instance/actor/q 过滤）+ `data/audit.jsonl`（兼容追加）；旧 jsonl 启动时迁入数据库并改名 `.migrated`。
 - 密钥：`data/master.key`；passphrase 模式另有 `data/master.salt`。Unix 0600，Windows 无 ACL 处理（**未验证**）。
 
 ## 6. 实例状态机与 reconcile

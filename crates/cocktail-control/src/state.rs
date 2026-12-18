@@ -38,6 +38,7 @@ pub struct AppState {
     lifecycle_locks: std::sync::Mutex<HashMap<String, Weak<Mutex<()>>>>,
     pub(crate) placement_lock: Mutex<()>,
     pub(crate) persist_lock: Mutex<()>,
+    pub(crate) setup_lock: Mutex<()>,
     state_path: PathBuf,
     pub schedules: RwLock<Vec<Schedule>>,
     pub events: broadcast::Sender<InstanceEvent>,
@@ -75,24 +76,23 @@ struct PersistedState {
 }
 
 impl AppState {
+    #[cfg(test)]
     pub fn new() -> Self {
+        Self::try_new().expect("initialize control state")
+    }
+
+    pub fn try_new() -> anyhow::Result<Self> {
         let (events, _) = broadcast::channel(2048);
         crate::http::attach_events(events.clone());
-        let db = db::pool().expect("open sqlite database in configured data directory");
+        let db = db::pool()?;
         let (instances, schedules, setup_pending) = {
-            let conn = db
-                .get()
-                .expect("启动时无法获取数据库连接：检查 data/ 目录权限与磁盘空间");
-            if let Err(e) = db::ensure_local_node(&conn) {
-                tracing::warn!(error = %e, "ensure local node");
-            }
-            let (instances, schedules) = hydrate_state(&conn);
+            let conn = db.get()?;
+            db::ensure_local_node(&conn)?;
+            let (instances, schedules) = hydrate_state(&conn)?;
             let snapshot: Vec<Instance> =
                 instances.values().map(Instance::persist_snapshot).collect();
-            if let Err(e) = crate::units::sync_snapshot(&conn, &snapshot, &schedules) {
-                tracing::warn!(error = %e, "sync units from hydrated instances");
-            }
-            let setup_pending = crate::auth::setup_required(&conn).unwrap_or(true);
+            crate::units::sync_snapshot(&conn, &snapshot, &schedules)?;
+            let setup_pending = crate::auth::setup_required(&conn)?;
             (instances, schedules, setup_pending)
         };
         let bind = std::env::var("COCKTAIL_BIND")
@@ -116,6 +116,7 @@ impl AppState {
             lifecycle_locks: std::sync::Mutex::new(HashMap::new()),
             placement_lock: Mutex::new(()),
             persist_lock: Mutex::new(()),
+            setup_lock: Mutex::new(()),
             state_path: state_path(),
             schedules: RwLock::new(schedules),
             events,
@@ -142,12 +143,12 @@ impl AppState {
         if setup_pending {
             tracing::warn!("super-admin not initialized — first-run setup required");
         } else {
-            tracing::info!("super-admin auth enabled (sqlite)");
+            tracing::info!(database = ?state.db.kind(), "super-admin auth enabled");
         }
         if state.env_api_token.is_some() {
             tracing::info!("machine API token also enabled (COCKTAIL_API_TOKEN)");
         }
-        state
+        Ok(state)
     }
 
     /// A lifecycle operation holds only its own unit's lock. Weak entries allow
@@ -312,7 +313,12 @@ impl AppState {
             let tx = conn.unchecked_transaction()?;
             db::replace_instances_in(&tx, &instances)?;
             crate::units::sync_snapshot_in(&tx, &instances, &schedules)?;
+            db::store_schedules(&tx, &schedules)?;
             tx.commit()?;
+        }
+
+        if self.db.kind() != crate::db_backend::DatabaseKind::Sqlite {
+            return Ok(());
         }
 
         let path = &self.state_path;
@@ -381,6 +387,7 @@ pub(crate) async fn test_state_with_tokens(
         lifecycle_locks: std::sync::Mutex::new(HashMap::new()),
         placement_lock: Mutex::new(()),
         persist_lock: Mutex::new(()),
+        setup_lock: Mutex::new(()),
         state_path: db_path.with_file_name("state.json"),
         schedules: RwLock::new(Vec::new()),
         events,
@@ -422,38 +429,36 @@ fn restrict_state_file(path: &std::path::Path) {
     }
 }
 
-fn hydrate_state(db: &rusqlite::Connection) -> (HashMap<String, Instance>, Vec<Schedule>) {
-    let (json_map, schedules) = load_from_disk().unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "failed to load persisted state.json");
-        (HashMap::new(), Vec::new())
-    });
-    match db::load_instances(db) {
-        Ok(list) if !list.is_empty() => {
-            let mut map = HashMap::new();
-            for inst in list {
-                map.insert(inst.id.clone(), inst);
-            }
-            (map, schedules)
-        }
-        Ok(_) => {
-            if !json_map.is_empty() {
-                let snap: Vec<_> = json_map.values().map(|i| i.persist_snapshot()).collect();
-                if let Err(e) = db::replace_instances(db, &snap) {
-                    tracing::warn!(error = %e, "migrate instances into sqlite");
-                } else {
-                    tracing::info!(
-                        count = snap.len(),
-                        "migrated instances from state.json into sqlite"
-                    );
-                }
-            }
-            (json_map, schedules)
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "load instances from sqlite");
-            (json_map, schedules)
-        }
+fn hydrate_state(
+    db: &crate::db_backend::Connection,
+) -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
+    let mut instances: HashMap<_, _> = db::load_instances(db)?
+        .into_iter()
+        .map(|instance| (instance.id.clone(), instance))
+        .collect();
+    if let Some(schedules) = db::load_schedules(db)? {
+        return Ok((instances, schedules));
     }
+    let schedules = if db.kind() == crate::db_backend::DatabaseKind::Sqlite {
+        let (legacy_instances, schedules) = load_from_disk()?;
+        if instances.is_empty() {
+            instances = legacy_instances;
+        }
+        schedules
+    } else {
+        Vec::new()
+    };
+    let tx = db.unchecked_transaction()?;
+    db::replace_instances_in(
+        &tx,
+        &instances
+            .values()
+            .map(Instance::persist_snapshot)
+            .collect::<Vec<_>>(),
+    )?;
+    db::store_schedules(&tx, &schedules)?;
+    tx.commit()?;
+    Ok((instances, schedules))
 }
 
 fn load_from_disk() -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {

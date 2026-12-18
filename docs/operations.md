@@ -81,15 +81,18 @@ cocktail-control stop-runtime
 
 ## 4. 数据目录与迁移
 
-主存储是 SQLite `data/cocktail.db`（实例 / Unit / Job / 审计等 20 张表）。**注意：计划任务（`schedules` 及其 `next_run` / `enabled`）目前只存于 `data/state.json`，没有 SQLite 表**；`state.json` 缺失或损坏会丢计划任务，因此它必须随 `data/` 一起备份。`state.json` 写入已改为 tmp + rename 原子替换（AT-D），降低截断风险。完整布局见 [架构文档 §5](./architecture.md#5-状态与持久化)，要点：
+主存储支持 PostgreSQL、SQLite 和 MySQL。已有 SQLite 安装继续使用 `data/cocktail.db`；旧版 `state.json` 内的计划任务会在首次升级时迁移到数据库，与实例快照共同提交。SQLite 继续生成原子写入的兼容快照。完整数据目录包括：
 
 ```text
 data/
-  cocktail.db            # 主存储（20 张表）
-  state.json             # 兼容快照；计划任务（schedules / next_run / enabled）的唯一存储，必须备份
+  cocktail.db            # SQLite 主存储（选择 SQLite 时）
+  database.json          # 外部数据库加密连接配置
+  .database.key          # 外部数据库配置加密密钥，与 database.json 一起备份
+  database-writer.json   # 主备切换后选中的写库，重启时优先沿用
+  state.json             # SQLite 兼容快照、旧版计划任务迁移来源
   master.key             # 加密主密钥（迁移必须带上）
   master.salt            # 仅 passphrase 模式存在
-  audit.jsonl            # 审计兼容追加文件（主查询在 SQLite audit_log）
+  audit.jsonl            # 审计兼容追加文件（主查询在数据库 audit_log）
   .plugin-token          # 插件机器 Token（Unix 0600）
   instances/<id>/        # 实例工作目录（JRE、服务端文件、.cocktail/tmp）
   backups/<instance_id>/ # 备份 zip
@@ -113,8 +116,25 @@ sudo systemctl start cocktail-runtime cocktail-control
 
 - 目录根可通过 `COCKTAIL_DATA_DIR` 改到其他路径。control、runtime 和插件宿主应使用相同的目录；systemd 的两个服务均读取 `/etc/cocktail/cocktail.env`。
 - 从旧版已设置 `COCKTAIL_DATA_DIR` 的部署升级时，数据库、状态、密钥、备份、日志等可能仍在默认 `data/`。先停止两个服务并备份，再将原数据合并到配置的目录，保留现有实例文件及数据库中的工作目录路径。确认旧数据迁移完成后再启动服务。
-- 迁移 / 备份必须包含 `data/state.json`：计划任务（`schedules` / `next_run` / `enabled`）只存于此，缺失或损坏会丢计划任务；`data/master.key` 同样必须随数据迁移。
+- 升级旧版 SQLite 前备份 `data/state.json`，迁移完成后数据库保存计划任务；备份 `data/master.key`。外部数据库部署还需要备份服务端数据库及 `data/database.json`、`data/.database.key`。
 - **未验证**：跨版本 SQLite schema 迁移脚本（`db.rs` 启动时建表，未见显式 migration 框架）。
+
+### 首次部署数据库与主备切换
+
+启动 Cocktail 后，首次部署向导会要求选择 PostgreSQL（推荐）、SQLite 或 MySQL。SQLite 自动创建本地 `data/cocktail.db`。PostgreSQL / MySQL 使用现有的专用空数据库和具有建表、建索引、读写数据权限的账号，例如：
+
+```text
+postgresql://cocktail:<password>@db-primary:5432/cocktail?sslmode=verify-full
+mysql://cocktail:<password>@db-primary:3306/cocktail?ssl-mode=verify_identity
+```
+
+密码若包含 URL 保留字符，需要进行 URL 百分号编码。连接检测通过后，安装向导初始化数据库表、写入集群标识并创建管理员。已有初始化数据的数据库禁止重复初始化；已有 SQLite 部署升级时沿用原数据库，跨引擎迁移需要安排离线数据迁移。
+
+要启用数据库冗余，填入主库和备库连接地址，两个地址应连接同一个数据库集群、同名数据库。部署时主库必须可写，备库必须只读且复制主库的数据。Cocktail 在初始化时等待备库同步集群标识；连接池每次分配连接时检查可写状态和集群身份。主库不可用或失去写入角色后，连接池会尝试已晋升并同步的备库。已经开始的事务留在原连接，失败后由调用者重新发起操作，避免重复执行数据库写入；切换后不会在旧主库恢复连接时主动抢回写入角色。
+
+主备复制、旧主库隔离与故障晋升由数据库高可用系统提供，例如 PostgreSQL 的 Patroni 管理集群或 MySQL InnoDB Cluster。请配置合适的同步复制策略以满足数据丢失容忍度。SQLite 是单机数据库，应使用 SQLite 在线备份或冗余文件系统；应用层自动主备切换用于 PostgreSQL / MySQL。数据库冗余不等同于 control/runtime 多实例高可用。
+
+`/api/v1/health` 返回 `database_kind`、`database_redundant` 和 `database_endpoint`（`primary`、`standby` 或 `local`）。配置凭据加密保存于数据目录，迁移外部数据库部署时需将配置、配置密钥与数据库备份一起保存。
 
 ## 5. 环境变量全表
 
@@ -204,7 +224,7 @@ sudo tar -C /var/lib -czf cocktail-full-$(date +%F).tar.gz cocktail
 sudo systemctl start cocktail-runtime cocktail-control
 ```
 
-- 必须包含 `data/master.key` 与 `data/state.json`：前者丢失后加密字段不可恢复；后者是计划任务（`schedules` / `next_run` / `enabled`）的唯一存储，缺失或损坏会丢计划任务（AT-D 已把 `state.json` 写入改为 tmp + rename 原子替换，但仍不是 SQLite 级持久化）。
+- 必须包含 `data/master.key`；旧版升级还需要 `data/state.json`。外部数据库需使用相应数据库的备份工具，并保留 `data/database.json` 与 `data/.database.key`。
 - 热备份不可靠：SQLite 需用 `sqlite3 data/cocktail.db ".backup ..."` 或停机复制。
 - 恢复后检查 `data/` 属主与 `master.key` 权限（Unix 0600）。
 

@@ -6,7 +6,7 @@ use serde::Serialize;
 
 pub type ApiError = (StatusCode, Json<ErrorBody>);
 
-pub type DbConn = r2d2::PooledConnection<r2d2_sqlite::SqliteConnectionManager>;
+pub type DbConn = crate::db_config::DbConn;
 
 #[derive(Serialize)]
 pub struct ErrorBody {

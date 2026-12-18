@@ -102,7 +102,10 @@ async fn handle_current_up(state: &SharedState, node_id: &str, id: Uuid, up: Age
     }
 }
 
-fn find_agent_node(conn: &rusqlite::Connection, token: &str) -> anyhow::Result<Option<NodeAuth>> {
+fn find_agent_node(
+    conn: &crate::db_backend::Connection,
+    token: &str,
+) -> anyhow::Result<Option<NodeAuth>> {
     for row in db::list_nodes(conn)? {
         if row.kind != "agent" {
             continue;

@@ -17,8 +17,8 @@
 
 use std::collections::BTreeSet;
 
+use crate::db_backend::{Connection, OptionalExtension, Row, params};
 use chrono::Utc;
-use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -306,7 +306,7 @@ pub fn sync_snapshot(
 }
 
 pub(crate) fn sync_snapshot_in(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &crate::db_backend::Transaction<'_>,
     instances: &[Instance],
     schedules: &[Schedule],
 ) -> anyhow::Result<()> {
@@ -483,7 +483,7 @@ fn load_instances(conn: &Connection, unit_id: &str) -> anyhow::Result<Vec<UnitIn
 pub fn list(conn: &Connection, kind: Option<&str>) -> anyhow::Result<Vec<UnitView>> {
     let sql = "SELECT id, kind, name, spec, desired, generation, node_id, driver, labels,
                       created_at, updated_at
-               FROM units WHERE (?1 IS NULL OR kind = ?1) ORDER BY kind ASC, id ASC";
+               FROM units WHERE (kind = ?1 OR ?1 IS NULL) ORDER BY kind ASC, id ASC";
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map(params![kind], read_unit)?;
     let mut units = Vec::new();

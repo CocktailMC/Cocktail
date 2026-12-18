@@ -44,6 +44,9 @@ pub struct HealthResponse {
     pub status: &'static str,
     pub auth_required: bool,
     pub setup_required: bool,
+    pub database_kind: crate::db_backend::DatabaseKind,
+    pub database_redundant: bool,
+    pub database_endpoint: &'static str,
     pub panel_name: String,
     pub admin_username: Option<String>,
     pub os: String,
@@ -63,20 +66,18 @@ pub struct HealthResponse {
 pub async fn health(State(state): State<SharedState>) -> Json<HealthResponse> {
     let p = platform::detect();
     let (setup_required, panel_name, admin_username, db_ok) = match db_conn(&state) {
-        Ok(conn) => {
-            let setup_required = crate::auth::setup_required(&conn).unwrap_or(true);
-            let panel_name = crate::db::panel(&conn)
-                .map(|r| r.panel_name)
-                .unwrap_or_else(|_| "Cocktail Manager".into());
-            let admin_username = crate::db::superadmin(&conn)
-                .ok()
-                .flatten()
-                .map(|a| a.username);
-            (setup_required, panel_name, admin_username, true)
-        }
+        Ok(conn) => match (crate::db::panel(&conn), crate::db::superadmin(&conn)) {
+            (Ok(panel), Ok(admin)) => (
+                admin.is_none(),
+                panel.panel_name,
+                admin.map(|a| a.username),
+                true,
+            ),
+            _ => (false, "Cocktail Manager".to_string(), None, false),
+        },
         Err(_) => {
             tracing::warn!("health check: database pool unavailable");
-            (true, "Cocktail Manager".to_string(), None, false)
+            (false, "Cocktail Manager".to_string(), None, false)
         }
     };
     let (plugin_host_ok, plugins) = crate::plugin_bridge::health_snapshot(&state).await;
@@ -87,6 +88,9 @@ pub async fn health(State(state): State<SharedState>) -> Json<HealthResponse> {
         status: if db_ok { "ok" } else { "degraded" },
         auth_required: !setup_required || state.env_api_token.is_some(),
         setup_required,
+        database_kind: state.db.kind(),
+        database_redundant: state.db.redundant(),
+        database_endpoint: state.db.active_endpoint(),
         panel_name,
         admin_username,
         os: p.os,

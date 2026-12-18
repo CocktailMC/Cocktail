@@ -717,6 +717,8 @@ export type PanelSettings = {
   admin_created_at: string
   bind: string
   db_path: string
+  database_redundant?: boolean
+  database_endpoint?: 'local' | 'primary' | 'standby'
   plugin_host?: string
   qq_app_id?: string
   qq_app_secret_set?: boolean
@@ -975,6 +977,13 @@ export type UpdateResponse = {
   releases: ReleaseRow[]
 }
 
+export type DatabaseKind = 'postgresql' | 'sqlite' | 'mysql'
+export type DatabaseConfig = {
+  kind: DatabaseKind
+  primary_url?: string
+  standby_url?: string
+}
+
 export type HealthInfo = {
   name: string
   version: string
@@ -982,6 +991,9 @@ export type HealthInfo = {
   status: string
   auth_required: boolean
   setup_required?: boolean
+  database_kind?: DatabaseKind
+  database_redundant?: boolean
+  database_endpoint?: 'local' | 'primary' | 'standby'
   panel_name?: string
   admin_username?: string | null
   os?: string
@@ -1162,11 +1174,17 @@ export const api = {
   },
 
   health: () => request<HealthInfo>('/api/v1/health'),
-  setup: (body: { username: string; password: string; panel_name?: string }) =>
+  setup: (body: { username: string; password: string; panel_name?: string; database?: DatabaseConfig }) =>
     request<AuthSession>('/api/v1/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+    }),
+  testDatabase: (database: DatabaseConfig) =>
+    request<{ ok: boolean }>('/api/v1/setup/database/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(database),
     }),
   login: (body: { username: string; password: string; totp_code?: number }) =>
     request<AuthSession>('/api/v1/auth/login', {

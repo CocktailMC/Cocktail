@@ -328,6 +328,10 @@ export default function App() {
       setAuthRequired(h.auth_required)
       if (h.panel_name) setPanelName(h.panel_name)
       if (h.admin_username) setAdminName(h.admin_username)
+      if (h.status !== 'ok') {
+        setGate('offline')
+        return
+      }
       if (h.setup_required) {
         setGate('setup')
         return
@@ -344,7 +348,7 @@ export default function App() {
         await refresh()
         setGate('app')
       } catch {
-        setGate('login')
+        setGate(hasSession() ? 'offline' : 'login')
       }
     } catch {
       setEnvInfo(null)
@@ -896,6 +900,7 @@ export default function App() {
         {gate === 'setup' && (
           <SetupPage
             busy={busy}
+            configuredKind={envInfo?.database_kind === 'sqlite' ? undefined : envInfo?.database_kind}
             onBusy={setBusyState}
             onDone={async (session) => {
               setAdminName(session.username)

@@ -21,9 +21,9 @@
   <img src="https://ziadoua.github.io/m3-Markdown-Badges/badges/Docker/docker1.svg" alt="Docker" height="30">
 </p>
 
-Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后端管理进程、容器、文件、备份与 JRE，React 管理端提供 Web 界面与实时事件通道；实例 / Unit / Job / 审计等主数据保存在本机 SQLite（计划任务仍存于 `data/state.json`），不依赖外部数据库。
+Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后端管理进程、容器、文件、备份与 JRE，React 管理端提供 Web 界面与实时事件通道。首次部署可选择 PostgreSQL（推荐）、SQLite 或 MySQL，数据库保存管理员、实例、Unit、Job、计划任务与审计记录。
 
-- **控制面 + 管理端**：`cocktail-control`（Axum 0.8 + SQLite）提供 HTTP/WebSocket API、鉴权与静态站点；`admin/` 是 React SPA。
+- **控制面 + 管理端**：`cocktail-control`（Axum 0.8 + PostgreSQL / SQLite / MySQL）提供 HTTP/WebSocket API、鉴权与静态站点；`admin/` 是 React SPA。
 - **单机多实例**：一台机器管理多个实例；控制面重启后热接管仍在运行的进程/容器，不把运行中实例误报为已停止。
 - **通用 Unit 平台**：Minecraft 之外的长期服务可以按 `process` / `container` Driver 作为 Unit 管理，动作经 Job 状态机执行。
 - **Windows 与 Unix 双形态**：Windows 用 embedded runtime + 命名管道；Unix 默认 detached runtime + systemd 双服务。
@@ -76,7 +76,7 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 | 指标 | 可用 | CPU / 内存 / 玩家数；TPS 依赖核心输出，Vanilla 常取不到 |
 | 文件管理 | 可用 | 浏览 / 编辑 / 上传 / 下载 / mkdir；上传下载全量内存缓冲，body 上限 2 GiB |
 | 世界与备份 | 有缺陷 | 导出与下载都写 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；恢复要求实例已停止，先做运行时观测与自动快照（快照失败取消恢复；快照不覆盖被恢复的备份），先完整解压再原子替换、失败回滚；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID（400 `非法备份名`）；世界重置 API 仍直接删目录、无服务端确认（管理端要求输入名称）；备份仅本地 zip，大文件全量内存缓冲 |
-| 计划任务与自动化 | 可用 | 定时备份 / 重启 / 指令；失败按 60s 重试，连续 5 次自动停用并写审计 / 面板事件；**`schedules` 及 `next_run` / `enabled` 只存 `data/state.json`（无 SQLite 表，缺失 / 损坏会丢计划）**；失败计数与健康状态仅进程内（重启清零） |
+| 计划任务与自动化 | 可用 | 定时备份 / 重启 / 指令；失败按 60s 重试，连续 5 次自动停用并写审计 / 面板事件；计划任务及其 `next_run` / `enabled` 随控制面状态写入数据库事务；失败计数与健康状态仅进程内（重启清零） |
 | 玩家管理 | 可用 | kick / ban / op / 白名单 / RCON；玩家名与 RCON 命令动词已加白名单校验 |
 
 ### 通用 Unit 与 Job
@@ -127,7 +127,7 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器控制面：Rust 后�
 | Docker / Podman 全量验证 | 本环境无 Docker / Podman；容器实例与 `container` Unit 的 attach stdin、stop+remove、podman 兼容、workdir 绝对路径、日志采集均**未实测**，代码修复不等于已验证 | BT-D |
 | `experimental/` 模块接线 | 自定义 RBAC、SSO / OIDC / LDAP、workflow、S3 / WebDAV、内容寻址备份、Prometheus / 告警 / 诊断、Webhook 重试、OpenAPI、i18n 不参与编译 | 后续版本线 |
 | SSO / RBAC 扩展、S3 / WebDAV 备份 | 未接线；备份只支持本地 zip | 后续版本线 |
-| 高可用（HA）、多副本、事务 DAG、Allocator | SQLite 单文件存储，无 HA | 路线图 |
+| 控制面高可用（HA）、多副本、事务 DAG、Allocator | PostgreSQL / MySQL 支持数据库主备连接切换；多控制面协调、事务 DAG、Allocator 仍在路线图中 | 路线图 |
 | 自动升级 | 更新检查仅检测，无下载 / 安装 / 回滚闭环 | 后续版本线 |
 | 社区玩家自助门户 | 未实现 | 后续版本线 |
 | Unit Driver 表单、依赖图、Job 时间线（P7） | 未实现 | 后续版本线 |
@@ -201,6 +201,10 @@ py -3 install.py --mode auto
 
 现有手动打包入口仍为 `python3 scripts/package_linux.py` 和 `.\scripts\package-windows.ps1`，MSI 为可选产物，需要 WiX 工具链。
 
+### 首次部署数据库
+
+启动后打开管理端，在数据库步骤选择 PostgreSQL（推荐）、SQLite 或 MySQL。PostgreSQL / MySQL 填写现有专用数据库的连接地址，可选填已同步的只读备库地址。安装向导会检测连接、建立表结构并初始化管理员。数据库主备的晋升及复制由数据库高可用系统负责；晋升后的可写备库会被 Cocktail 自动选用。详见 [数据库部署与主备](docs/operations.md#首次部署数据库与主备切换)。
+
 ---
 
 ## 文档索引
@@ -229,7 +233,7 @@ py -3 install.py --mode auto
 浏览器（React SPA，hash 路由）
   │  HTTP /api/v1/*  +  WS /events/ws、/instances/{id}/logs/ws
   ▼
-cocktail-control（Axum + SQLite data/cocktail.db）
+cocktail-control（Axum + PostgreSQL / SQLite / MySQL）
   │  认证中间件：CSRF + RBAC + 机器 Token + 插件路径白名单
   │  领域模块：scheduler(15s) / reconciler(10s) / ops / plugin_bridge / cluster
   ├─ embedded：cocktail-init 子进程（stdin/stdout JSON-RPC）──► 实例 / 容器 / Unit
@@ -238,7 +242,7 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 ```
 
 - 启动链路：数据库 → hydrate → 拉起运行时 → 认回运行中实例 → Job 恢复 → 启动调度器/reconciler → 挂载路由与静态站点 → 监听 `COCKTAIL_BIND`（默认 `0.0.0.0:11011`）。
-- 主存储为 `data/cocktail.db`（SQLite，20 张表：实例 / Unit / Job / 审计等），启动时 SQLite 优先。**但计划任务（`schedules` 及其 `next_run` / `enabled`）仍只存于 `data/state.json`**：它不只是“兼容快照 / 仅迁移用”，`state.json` 缺失或损坏会丢计划任务，备份 `data/` 时必须包含它。`state.json` 写入已改为 tmp + rename 原子替换（AT-D）。静态站点按 `COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录解析。
+- 主存储由首次部署选定，已有 SQLite 部署继续使用 `data/cocktail.db`。实例、计划任务（含 `next_run` / `enabled`）与 Unit 快照在同一数据库事务内保存；旧版 SQLite 部署首次升级会迁移 `state.json` 中的计划任务。静态站点按 `COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录解析。
 
 细节见 [docs/architecture.md](docs/architecture.md)。
 
@@ -254,7 +258,7 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 | 随机数 / 加密 | 依赖 CSPRNG（`rand_core::OsRng` / uuid v4 的 getrandom）；自实现 ChaCha20-Poly1305（含 RFC 测试向量，未经第三方审计）；每部署独立 `master.key`，passphrase 模式另有独立 `master.salt` |
 | RBAC / Token | 五档角色 + 受限 `plugin` 角色，未知角色回退 `view`；`POST /fleet/bulk` 的 `delete` 额外要求 `settings`（仅 admin / superadmin），其余批量启停要求 `stop`；角色变更在重新登录后生效；`COCKTAIL_API_TOKEN` 命中即 owner 身份并跳过 CSRF，插件 Token 只映射受限 `plugin` 角色与路径白名单 |
 | 出站 HTTP | 仅允许 https；拒绝 localhost/私网/metadata；DNS 解析后再校验（防 rebinding）；重定向最多 8 跳且逐跳校验；更新检查与 JRE 下载为已知例外 |
-| 审计 / 备份恢复 | 审计双写 SQLite `audit_log`（主查询）与 `data/audit.jsonl`（兼容）；恢复先解压到 `.cocktail/tmp` staging，成功后 rename 替换，失败回滚，备份与导出目录分离 |
+| 审计 / 备份恢复 | 审计双写数据库 `audit_log`（主查询）与 `data/audit.jsonl`（兼容）；恢复先解压到 `.cocktail/tmp` staging，成功后 rename 替换，失败回滚，备份与导出目录分离 |
 
 已知安全边界（不是缺陷修复承诺）：
 
@@ -270,8 +274,9 @@ cocktail-control（Axum + SQLite data/cocktail.db）
 
 ```
 data/
-  cocktail.db          # SQLite 主存储：管理员/会话/实例/units/jobs/audit 等 20 张表；audit.jsonl 为双写审计文件
-  state.json           # 兼容快照；计划任务（schedules / next_run / enabled）的唯一存储，必须备份（AT-D 起原子写入）
+  cocktail.db          # SQLite 主存储（选择 SQLite 时）
+  database.json / .database.key  # 外部数据库加密连接配置及专用密钥
+  state.json           # SQLite 兼容快照，旧版本计划任务迁移来源
   master.key / master.salt   # 加密主密钥；passphrase 模式的每部署独立盐
   .plugin-token / plugin-state.json   # 插件机器 Token（Unix 0600）与启停状态
   runtime.sock / runtime.disabled     # detached manager socket 与 stop-runtime 标记
@@ -293,7 +298,7 @@ data/
 
 ```
 Cocktail/
-  crates/cocktail-control   控制面：HTTP/WS API、鉴权、SQLite、调度器、静态站点
+  crates/cocktail-control   控制面：HTTP/WS API、鉴权、数据库、调度器、静态站点
   crates/cocktail-init      运行时执行器（JSON-RPC 工作进程）与 detached manager
   crates/cocktail-shared    共享类型、协议与运行时工具
   crates/cocktail-unit      Unit/Job 内核：状态机、依赖、驱动抽象；plugin-sdk 插件 SDK
@@ -315,11 +320,11 @@ Cocktail/
 以下限制在 AT-D 冻结期间仍然存在，已记录为已接受限制或待验收项；完整清单、退出标准与处置见 [docs/acceptance.md](docs/acceptance.md) 与 [docs/acceptance-report.md](docs/acceptance-report.md)。Windows 已执行范围的最终验收结果为 **33 PASS / 0 FAIL / 24 SKIP**（2026-12-18）；以下限制与 24 个 SKIP 项属于尚未关闭的验证缺口，不代表全部验收项已通过。
 
 - **多节点是半成品**：命令 seq/ack 无持久化、无心跳超时判定、agent 重启后不接管运行中实例；节点离线超过 120s 会把 Starting/Stopping 回收为失败态。
-- **无 HA**：SQLite 单文件存储，多副本 / 事务 DAG / Allocator 仍在路线图中。
+- **数据库 HA 边界**：PostgreSQL / MySQL 支持已同步、晋升为可写状态的备库自动切换；控制面多副本、事务 DAG / Allocator 仍在路线图中。
 - **容器路径未实测**：attach stdin、`stop+remove`、workdir 绝对路径、podman 兼容性均未在真实容器回归验证；不作为 AT-D 通过条件，延期至 BT-D。
 - **Unit 健康检查有限**：只有 TCP 5s 就绪探针，没有 HTTP/进程级健康检查；重启 attempts 只在进程内（控制面重启清零）。Units / Jobs 管理端为只读控制台，无创建 / 编辑表单（P3b / P7 未做）。
 - **备份只支持本地 zip**：S3/WebDAV/内容寻址备份在 `experimental/` 未接线；恢复前自动快照已实现（工作目录不存在时跳过，失败则取消恢复；快照不会覆盖被恢复的备份），实际验证状态见验收报告；导出与下载都落 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID；大文件仍全量内存缓冲。
-- **计划任务依赖 `state.json`**：`schedules` 及其 `next_run` / `enabled` 目前只存于 `data/state.json`，没有对应 SQLite 表；`state.json` 缺失或损坏会丢计划任务，必须随 `data/` 一起备份。写入已改 tmp + rename 原子替换，降低截断风险，但不等于 SQLite 级持久化。
+- **旧版计划任务迁移**：升级前保留 `data/state.json`；首次升级后计划任务与实例快照共同写入所选数据库的事务，SQLite 仍生成兼容快照。
 - **调度与 Job**：取消是 best-effort，运行时侧操作可能继续完成；计划任务失败会 60s 重试、连续 5 次自动停用并写审计 / 面板事件，但失败计数与健康状态只在进程内存（重启清零）；`next_run` / `enabled` 只持久化在 `data/state.json`。
 - **实例崩溃自动重启**：开启 `auto_restart` 的实例崩溃后固定 2s 重启，无退避与尝试上限（A-15，未复核）；Unit 的指数退避不适用于实例。Windows 启动前磁盘预检走 `df`，会静默失效（A-16，未复核）。
 - **审计覆盖未穷举**：主要写操作已覆盖，但没有“每条写路由必审计”的证明。

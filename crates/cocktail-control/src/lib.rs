@@ -6,6 +6,8 @@ mod cluster;
 mod community;
 pub mod crypto;
 mod db;
+mod db_backend;
+mod db_config;
 mod hardening;
 mod hostnet;
 mod http;
@@ -518,7 +520,7 @@ pub async fn run_plane() -> anyhow::Result<()> {
         .init();
 
     crate::db::check_legacy_data_layout()?;
-    let state = Arc::new(AppState::new());
+    let state = Arc::new(AppState::try_new()?);
     crate::util::migrate_audit_jsonl();
 
     // P2.5：Unix 默认连接/拉起独立 runtime manager；embedded 模式保留
@@ -825,6 +827,16 @@ fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
     if read { "view" } else { "settings" }
 }
 
+fn auth_database_unavailable(error: impl std::fmt::Display) -> Response {
+    tracing::warn!(%error, "authentication database unavailable");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        [("retry-after", "5")],
+        Json(json!({"error": "数据库暂时不可用，请稍后重试", "code": "db_unavailable"})),
+    )
+        .into_response()
+}
+
 fn is_mutation(method: &axum::http::Method) -> bool {
     !matches!(
         *method,
@@ -842,6 +854,7 @@ async fn auth_middleware(
         path.as_str(),
         "/api/v1/health"
             | "/api/v1/setup"
+            | "/api/v1/setup/database/test"
             | "/api/v1/auth/login"
             | "/api/v1/agent/ws"
             | "/api/v1/update/status"
@@ -851,21 +864,15 @@ async fn auth_middleware(
         return next.run(req).await;
     }
 
-    let Ok(conn) = state.db.try_conn() else {
-        tracing::warn!("auth middleware: database pool unavailable");
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            [("retry-after", "5")],
-            Json(json!({
-                "error": "服务暂时不可用：数据库连接繁忙，请稍后重试",
-                "code": "db_unavailable"
-            })),
-        )
-            .into_response();
+    let conn = match state.db.try_conn() {
+        Ok(conn) => conn,
+        Err(e) => return auth_database_unavailable(e),
     };
-    let needs_setup = crate::auth::setup_required(&conn).unwrap_or(true);
-    drop(conn);
-    if needs_setup {
+    let owner = match crate::db::superadmin(&conn) {
+        Ok(admin) => admin,
+        Err(e) => return auth_database_unavailable(e),
+    };
+    let Some(owner) = owner else {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -874,7 +881,7 @@ async fn auth_middleware(
             })),
         )
             .into_response();
-    }
+    };
 
     let bearer = req
         .headers()
@@ -925,32 +932,13 @@ async fn auth_middleware(
         && crate::crypto::ct_eq(state.plugin_token.as_bytes(), token.as_bytes());
     let is_machine = api_machine || plugin_machine;
     let (role, csrf, actor) = if api_machine {
-        let owner = match state.db.try_conn() {
-            Ok(conn) => crate::db::superadmin(&conn).ok().flatten(),
-            Err(e) => {
-                tracing::warn!(error = %e, "auth middleware: pool unavailable for machine token");
-                None
-            }
-        };
-        match owner {
-            Some(a) => (a.role, String::new(), "machine".to_string()),
-            None => {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({ "error": "机器 Token 无效" })),
-                )
-                    .into_response();
-            }
-        }
+        (owner.role, String::new(), "machine".to_string())
     } else if plugin_machine {
         ("plugin".to_string(), String::new(), "plugin".to_string())
     } else {
-        let session = match state.db.try_conn() {
-            Ok(conn) => crate::db::session_lookup(&conn, &token).ok().flatten(),
-            Err(e) => {
-                tracing::warn!(error = %e, "auth middleware: pool unavailable for session lookup");
-                None
-            }
+        let session = match crate::db::session_lookup(&conn, &token) {
+            Ok(session) => session,
+            Err(e) => return auth_database_unavailable(e),
         };
         match session {
             Some(s) => (s.admin.role, s.csrf_token, s.admin.username),
@@ -964,6 +952,7 @@ async fn auth_middleware(
         }
     };
 
+    drop(conn);
     // 插件 Token 路径白名单（评审 D-03）：即使权限词表被放宽，
     // 也不能触达 /system、/users、/settings、/extensions、/audit、
     // /auth/2fa、/setup 等管理面。
@@ -1291,6 +1280,39 @@ mod security_tests {
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn database_read_errors_preserve_session_and_setup_status() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with_plugin_token(&tmp).await;
+        let (token, _) = login_session(&state, "rootadmin", "S3cretPass!123").await;
+        let conn = state.db.get().unwrap();
+        conn.execute("ALTER TABLE sessions RENAME TO unavailable_sessions", [])
+            .unwrap();
+        let (status, body) = call(&state, "GET", "/api/v1/auth/me", Some(&token)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "db_unavailable");
+        conn.execute("ALTER TABLE unavailable_sessions RENAME TO sessions", [])
+            .unwrap();
+        assert_eq!(
+            call(&state, "GET", "/api/v1/auth/me", Some(&token)).await.0,
+            StatusCode::OK
+        );
+        conn.execute("ALTER TABLE admins RENAME TO unavailable_admins", [])
+            .unwrap();
+        let (status, body) = call(&state, "GET", "/api/v1/auth/me", Some(&token)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["code"], "db_unavailable");
+        let (status, _) = crate::api::handlers::testutil::request(
+            &state,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(json!({"username":"rootadmin","password":"S3cretPass!123"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
     async fn login_session(

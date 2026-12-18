@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::db_backend::{Connection, OptionalExtension, Row, params};
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use cocktail_unit::{Job, JobAction, JobState, idempotency_key};
-use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
@@ -223,7 +223,7 @@ pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Option<Job>> {
 
 /// 按 `expected` 做乐观并发更新；返回 `false` 表示状态已被其他执行者推进。
 fn persist(
-    conn: &rusqlite::Transaction<'_>,
+    conn: &crate::db_backend::Transaction<'_>,
     job: &Job,
     expected: JobState,
 ) -> anyhow::Result<bool> {
@@ -313,7 +313,7 @@ pub fn list(conn: &Connection, filter: &JobFilter) -> anyhow::Result<Vec<Job>> {
     let limit = filter.limit.clamp(1, 200) as i64;
     let sql = format!(
         "SELECT {JOB_COLUMNS} FROM jobs
-         WHERE (?1 IS NULL OR unit_id = ?1) AND (?2 IS NULL OR state = ?2)
+         WHERE (unit_id = ?1 OR ?1 IS NULL) AND (state = ?2 OR ?2 IS NULL)
          ORDER BY created_at DESC, id DESC LIMIT ?3"
     );
     let mut stmt = conn.prepare(&sql)?;
@@ -617,7 +617,7 @@ async fn wait_interrupt(job_id: &str, deadline: DateTime<Utc>) -> Interrupt {
 }
 
 fn write_transition(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &crate::db_backend::Transaction<'_>,
     job: &Job,
     expected: JobState,
 ) -> anyhow::Result<()> {
