@@ -309,7 +309,7 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 - API 调用：[api.md](./api.md)
 - 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
 - 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
-- 本版本升级注意：[releases/26Q4.08.AT.01.md](./releases/26Q4.08.AT.01.md)
+- 本版本升级注意：[releases/26Q4.08.AT.02.md](./releases/26Q4.08.AT.02.md)
 - 项目总览：[../README.md](../README.md)
 
 ### 早期 SQLite 升级检查
