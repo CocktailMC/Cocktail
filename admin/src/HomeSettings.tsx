@@ -10,6 +10,7 @@ import UpdatePanel from './UpdatePanel'
 import TwoFactorPanel from './TwoFactorPanel'
 
 type Props = {
+  tasks: import('./useTasks').TaskCenter
   health: string
   env: HealthInfo | null
   dockerAvailable: boolean
@@ -25,6 +26,7 @@ type Props = {
 }
 
 export default function HomeSettings({
+  tasks,
   health,
   env,
   dockerAvailable,
@@ -450,7 +452,7 @@ export default function HomeSettings({
       </div>
 
       <div className="mt-6">
-        <JavaRuntimePanel busy={busy} onBusy={onBusy} onError={onError} />
+        <JavaRuntimePanel busy={busy || tasks.pending.has('Java')} submit={tasks.submit} onError={onError} />
         <TwoFactorPanel onError={onError} />
         <UpdatePanel onError={onError} />
       </div>

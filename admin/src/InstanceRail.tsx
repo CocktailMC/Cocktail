@@ -1,3 +1,5 @@
+import type { Task } from './taskModel'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Instance, InstanceStatus, PanelEvent } from './api'
 
 const STATUS_LABEL: Record<InstanceStatus, string> = {
@@ -10,6 +12,8 @@ const STATUS_LABEL: Record<InstanceStatus, string> = {
 }
 
 type Props = {
+  runningTasks: Task[]
+  tasks: ReactNode
   instances: Instance[]
   selectedId: string | null
   fleet: {
@@ -38,6 +42,8 @@ export default function InstanceRail({
   selectedId,
   fleet,
   events,
+  tasks,
+  runningTasks,
   names,
   onSelect,
   onCreate,
@@ -45,6 +51,43 @@ export default function InstanceRail({
   const crashed = fleet?.crashed ?? instances.filter((i) => i.status === 'crashed').length
   const running = fleet?.running ?? instances.filter((i) => i.status === 'running').length
   const stopped = fleet?.stopped ?? instances.filter((i) => i.status === 'stopped' || i.status === 'created').length
+
+  const [search, setSearch] = useState('')
+  const [status, setStatus] = useState('all')
+  const work = new Map<string, string[]>()
+  for (const task of runningTasks) {
+    for (const id of task.targets) {
+      const titles = work.get(id) ?? []
+      titles.push(task.title)
+      work.set(id, titles)
+    }
+  }
+  const terms = search.trim().toLowerCase().split(/\s+/)
+  const visible = instances.filter(({ id, spec, node_id, status: state }) => {
+    if (status === 'busy' ? !work.has(id) : status !== 'all' && status !== state) return false
+    const text = [id, spec.name, spec.port, spec.core, spec.group, node_id, spec.node_id, ...(spec.tags ?? [])]
+      .join(' ').toLowerCase()
+    return terms.every(term => text.includes(term))
+  })
+
+  const current = useRef<HTMLButtonElement>(null)
+  const selectedVisible = visible.some(inst => inst.id === selectedId)
+  useEffect(() => {
+    const item = current.current
+    const list = item?.parentElement
+    if (!item || !list) return
+    // Keep navigation local to the rail so the console never jumps.
+    const reveal = () => {
+      const rect = item.getBoundingClientRect()
+      const bounds = list.getBoundingClientRect()
+      if (rect.left < bounds.left || rect.right > bounds.right) list.scrollLeft += rect.left - bounds.left - 9
+      if (rect.top < bounds.top) list.scrollTop += rect.top - bounds.top
+      else if (rect.bottom > bounds.bottom) list.scrollTop += rect.bottom - bounds.bottom
+    }
+    reveal()
+    window.addEventListener('resize', reveal)
+    return () => window.removeEventListener('resize', reveal)
+  }, [selectedId, selectedVisible, search, status])
 
   return (
     <aside className="rail" aria-label="机群">
@@ -61,13 +104,31 @@ export default function InstanceRail({
           {' · '}崩溃{' '}
           <strong className={crashed > 0 ? 'crash-n' : undefined}>{crashed}</strong>
         </p>
+        <div className="fleet-find">
+          <input type="search" aria-label="搜索机群实例" placeholder="名称、节点、端口"
+            value={search} onChange={e => setSearch(e.target.value)} />
+          <select aria-label="筛选机群状态" value={status} onChange={e => setStatus(e.target.value)}>
+            <option value="all">全部</option>
+            <option value="busy">有任务</option>
+            {Object.entries(STATUS_LABEL).map(([value,label]) =>
+              <option key={value} value={value}>{label}</option>)}
+          </select>
+        </div>
+        {(search || status !== 'all') && <div className="fleet-result">
+          <span role="status">匹配 {visible.length} / {instances.length}</span>
+          <button type="button" onClick={() => { setSearch(''); setStatus('all') }}>清除筛选</button>
+        </div>}
       </div>
 
       <div className="rail-list">
         {instances.length === 0 ? (
-          <p className="rail-empty">还没有杯子。创建后会出现在这一轨。</p>
+          <p className="rail-empty">还没有实例，点击上方按钮创建。</p>
+        ) : !visible.length ? (
+          <p className="rail-empty">没有匹配的实例</p>
         ) : (
-          instances.map((inst) => {
+          visible.map((inst) => {
+            const titles = work.get(inst.id)
+            const node = inst.node_id || inst.spec.node_id
             const tps = inst.last_metrics?.tps
             const live = inst.status === 'running'
             const crash = inst.status === 'crashed'
@@ -76,6 +137,7 @@ export default function InstanceRail({
             return (
               <button
                 key={inst.id}
+                ref={inst.id === selectedId ? current : undefined}
                 type="button"
                 className={inst.id === selectedId ? 'inst is-current' : 'inst'}
                 data-status={inst.status}
@@ -99,12 +161,15 @@ export default function InstanceRail({
                     '—'
                   )}
                 </span>
-                <span className="inst-sub">
-                  :{inst.spec.port} · {inst.spec.core}
+                <span className="inst-sub" title={[node, inst.spec.port, inst.spec.core].filter(Boolean).join(' · ')}>
+                  {node && node !== 'local' ? node + ' · ' : ''}:{inst.spec.port} · {inst.spec.core}
                   {crash ? ` · ${STATUS_LABEL.crashed}` : ''}
                   {inst.reattached && live ? ' · 已接管' : ''}
                   {!hasSample && live ? ' · 无采样' : ''}
                 </span>
+                {titles && <span className="inst-work" title={titles.join('、')}>
+                  {titles.length > 1 ? titles.length + ' 个任务' : titles[0]} · 进行中
+                </span>}
                 <span
                   className="inst-fill"
                   aria-hidden
@@ -119,6 +184,7 @@ export default function InstanceRail({
       </div>
 
       <div className="events-rail">
+        {tasks}
         <p>事件</p>
         {events.length === 0 ? (
           <p className="rail-empty">暂无事件</p>

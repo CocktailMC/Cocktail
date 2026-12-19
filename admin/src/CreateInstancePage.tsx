@@ -33,6 +33,7 @@ type Props = {
   dockerAvailable: boolean
   dockerMessage: string
   busy: boolean
+  submitTask: import('./taskModel').Submit
   onBusy: (v: boolean, label?: string) => void
   onError: (msg: string | null) => void
   onCancel: () => void
@@ -45,6 +46,7 @@ export default function CreateInstancePage({
   dockerMessage,
   busy,
   onBusy,
+  submitTask,
   onError,
   onCancel,
   onCreated,
@@ -202,16 +204,7 @@ export default function CreateInstancePage({
       isInstallableCore(core) && Boolean(gameVersion) && !jarFile && !archiveFile
     const importArchive = core === 'custom' && customSource === 'archive' && Boolean(archiveFile)
     const importJar = core === 'custom' && customSource === 'jar' && Boolean(jarFile)
-    onBusy(
-      true,
-      importArchive
-        ? `创建实例并解压 ${archiveFile!.name}…`
-        : importJar
-          ? '创建实例并导入 jar…'
-          : autoInstall
-            ? `创建实例并安装 ${core} ${gameVersion}${loader ? ` / ${loader}` : ''}…`
-            : '创建实例…',
-    )
+    onBusy(true, '创建实例…')
     onError(null)
     try {
       const body: CreateInstanceBody = {
@@ -241,25 +234,29 @@ export default function CreateInstancePage({
         body.args = args.trim().split(/\s+/).filter(Boolean)
       }
       const created = await api.createInstance(body)
-      if (importArchive && archiveFile) {
-        await api.importArchive(created.id, archiveFile, {
-          core: 'custom',
-          accept_eula: eulaAccepted || !needsEula,
-          command: command.trim() || undefined,
-          args: command.trim() && args.trim() ? args.trim() : undefined,
+      if (importArchive || importJar || autoInstall) {
+        const title = importArchive ? '导入整包' : importJar ? '导入 JAR' : `安装 ${core} ${gameVersion}`
+        submitTask(created.id, title, async () => {
+          if (importArchive && archiveFile) {
+            await api.importArchive(created.id, archiveFile, {
+              core: 'custom',
+              accept_eula: eulaAccepted || !needsEula,
+              command: command.trim() || undefined,
+              args: command.trim() && args.trim() ? args.trim() : undefined,
+            })
+          } else if (importJar && jarFile) {
+            await api.installJar(created.id, jarFile, {
+              path: 'server.jar',
+              core: 'custom',
+              accept_eula: eulaAccepted || !needsEula,
+            })
+          } else if (autoInstall) {
+            await api.installCore(created.id, core, gameVersion, loader || undefined)
+          }
         })
-      } else if (importJar && jarFile) {
-        await api.installJar(created.id, jarFile, {
-          path: 'server.jar',
-          core: 'custom',
-          accept_eula: eulaAccepted || !needsEula,
-        })
-      } else if (autoInstall) {
-        await api.installCore(created.id, core, gameVersion, loader || undefined)
       }
-      const fresh = (await api.listInstances()).find((i) => i.id === created.id)
       onCreated(
-        fresh ?? created,
+        created,
         core === 'demo' || importJar || importArchive || autoInstall
           ? 'dashboard'
           : 'version',

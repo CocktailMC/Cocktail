@@ -1337,12 +1337,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accepted }),
     }),
-  startInstance: (id: string) =>
-    request<Instance>(`/api/v1/instances/${id}/start`, { method: 'POST' }),
-  stopInstance: (id: string) =>
-    request<Instance>(`/api/v1/instances/${id}/stop`, { method: 'POST' }),
-  restartInstance: (id: string) =>
-    request<Instance>(`/api/v1/instances/${id}/restart`, { method: 'POST' }),
+  startInstance: (id: string, key?: string) =>
+    request<Instance>(`/api/v1/instances/${id}/start`, { method: 'POST', headers: key ? { 'Idempotency-Key': key } : undefined }),
+  stopInstance: (id: string, key?: string) =>
+    request<Instance>(`/api/v1/instances/${id}/stop`, { method: 'POST', headers: key ? { 'Idempotency-Key': key } : undefined }),
+  restartInstance: (id: string, key?: string) =>
+    request<Instance>(`/api/v1/instances/${id}/restart`, { method: 'POST', headers: key ? { 'Idempotency-Key': key } : undefined }),
   deleteInstance: (id: string) =>
     request<void>(`/api/v1/instances/${id}`, { method: 'DELETE' }),
   sendCommand: (id: string, command: string) =>
@@ -1449,8 +1449,8 @@ export const api = {
   },
   listBackups: (id: string) =>
     request<BackupInfo[]>(`/api/v1/instances/${id}/backups`),
-  createBackup: (id: string) =>
-    request<BackupInfo>(`/api/v1/instances/${id}/backups`, { method: 'POST' }),
+  createBackup: (id: string, key?: string) =>
+    request<BackupInfo>(`/api/v1/instances/${id}/backups`, { method: 'POST', headers: key ? { 'Idempotency-Key': key } : undefined }),
   deleteBackup: (id: string, backupId: string) =>
     request<void>(`/api/v1/instances/${id}/backups/${backupId}`, {
       method: 'DELETE',
@@ -1787,13 +1787,15 @@ export const api = {
     ),
   getUnit: (id: string) =>
     request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}`),
-  activateUnit: (id: string) =>
+  activateUnit: (id: string, key?: string) =>
     request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}/activate`, {
       method: 'POST',
+      headers: key ? { 'Idempotency-Key': key } : undefined,
     }),
-  deactivateUnit: (id: string) =>
+  deactivateUnit: (id: string, key?: string) =>
     request<UnitView>(`/api/v1/system/units/${encodeURIComponent(id)}/deactivate`, {
       method: 'POST',
+      headers: key ? { 'Idempotency-Key': key } : undefined,
     }),
   listUnitActions: (id: string) =>
     request<UnitActionDef[]>(

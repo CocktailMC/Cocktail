@@ -106,7 +106,22 @@ admin/
 | 关于 Cocktail | `AboutPage.tsx` + `VersionBadge.tsx` / `Wordmark.tsx` | 无 |
 | 更新 / Java 运行时 | `UpdatePanel.tsx`、`JavaRuntimePanel.tsx`、`EnvBrandBar.tsx` | 嵌入“服务器设置”页，非独立路由 |
 
-其他入口与组件：`LoginPage.tsx`（登录）、`SetupPage.tsx`（首次初始化）、`CreateInstancePage.tsx`（创建实例）、`EulaPage.tsx`（EULA）、`TwoFactorPanel.tsx`（2FA）、`JavaRuntimePanel.tsx`（JRE）、`RconPanel.tsx`（RCON）、`BusyOverlay.tsx`（长任务遮罩）、`EnvBrandBar.tsx`（环境标识条）。
+其他入口与组件：`LoginPage.tsx`（登录）、`SetupPage.tsx`（首次初始化）、`CreateInstancePage.tsx`（创建实例）、`EulaPage.tsx`（EULA）、`TwoFactorPanel.tsx`（2FA）、`JavaRuntimePanel.tsx`（JRE）、`RconPanel.tsx`（RCON）、`BusyOverlay.tsx`（短时操作遮罩）、`EnvBrandBar.tsx`（环境标识条）。
+
+## 任务中心
+
+机群侧栏支持按名称、ID、节点、端口、核心、分组和标签搜索。用空格组合条件，例如 `west 25565`。选择“有任务”可只看正在执行任务的实例，清除筛选不会切换当前实例。
+
+在任务中心点击“只看当前实例”，可按实例 ID 查看关联记录，包括涉及该实例的批量任务。同名实例互不混淆。切换工作台实例后，筛选仍锁定原实例，点击“取消筛选”恢复全部范围。未关联实例的传输进度只在未筛选的“全部”列表展示。
+
+顶栏的“任务中心”和机群侧栏左下角的任务摘要打开同一个面板。可按实例、节点、操作或 Job ID 搜索，筛选进行中、异常和已结束的记录。展开任务查看执行事件、错误、尝试次数和截止时间，按 Esc 收起。切换实例不打断请求。
+
+- 拥有 `view` 权限时读取最近 100 条 Job。满页时额外查询最多 200 条运行中的 Job，避免长备份被新记录挤出。任务中心与 Units 页共用查询。只有具备 `settings` 权限的用户才能请求取消后端 Job。请求取消不会撤销已完成的操作。
+- 实例启停、重启、创建备份以及 Unit 启停会发送独立的 `Idempotency-Key`，与返回的 Job 关联。服务端已记录的任务可以在刷新后重新查看。实例操作只限制目标实例相关按钮，其他实例仍可操作。
+- 恢复备份、上传、核心和插件安装等未提供 Job ID 的请求由当前页面跟踪。操作完成前请保持页面打开。批量操作的汇总保留在本页，部分失败会列出失败对象。下载进度按传输 ID 分开显示，不根据当前选中的实例猜测归属。
+- 初次连接、登录、保存等短时操作仍显示遮罩。删除、恢复及请求取消仍需确认。
+
+在 `admin/` 使用 Node.js 22.12+ 运行 `node --experimental-strip-types --test tests/taskModel.test.mjs` 验证任务合并、排序和状态分类。
 
 ## 构建产物与 `COCKTAIL_WEB_ROOT`
 

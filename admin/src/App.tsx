@@ -30,6 +30,8 @@ import {
 } from './api'
 import CreateInstancePage from './CreateInstancePage'
 import EulaPage from './EulaPage'
+import { useTasks } from './useTasks'
+import { TaskDrawer, TaskPreview } from './TaskCenter'
 import BusyOverlay from './BusyOverlay'
 import PropertiesPanel from './PropertiesPanel'
 import PluginStore from './PluginStore'
@@ -167,7 +169,6 @@ export default function App() {
   } | null>(null)
   const [busy, setBusy] = useState(false)
   const [busyLabel, setBusyLabel] = useState('处理中…')
-  const [dlProgress, setDlProgress] = useState<DownloadProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [health, setHealth] = useState<string>('…')
@@ -322,6 +323,9 @@ export default function App() {
     }
   }
 
+  const tasks = useTasks(gate === 'app', refresh)
+  const instanceBusy = busy || (!!selectedId && tasks.pending.has(selectedId))
+
   const boot = async () => {
     try {
       const h = await api.health()
@@ -438,7 +442,7 @@ export default function App() {
           total: msg.total ?? null,
           pct: msg.pct ?? null,
         }
-        setDlProgress(next)
+        tasks.transfer(next)
         return
       }
       if (msg.type === 'metric' && msg.instance_id && msg.sample) {
@@ -743,7 +747,6 @@ export default function App() {
 
   const endBusy = () => {
     setBusy(false)
-    setDlProgress(null)
   }
 
   const setBusyState = (v: boolean, label?: string) => {
@@ -751,11 +754,11 @@ export default function App() {
     else endBusy()
   }
 
-  const run = async (fn: () => Promise<unknown>, label = '处理中…') => {
+  const run = async (fn: () => Promise<unknown>, label = '处理中…', refreshAfter = true) => {
     beginBusy(label)
     try {
       await fn()
-      await refresh()
+      if (refreshAfter) await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -865,7 +868,7 @@ export default function App() {
       setView('eula')
       return
     }
-    run(() => api.startInstance(inst.id), `启动 ${inst.spec.name}…`)
+    tasks.submit(inst.id, '启动', key => api.startInstance(inst.id, key))
   }
 
   const memUsed = selected?.last_metrics?.memory_mib
@@ -899,7 +902,6 @@ export default function App() {
         <BusyOverlay
           active={busy || gate === 'loading'}
           label={gate === 'loading' ? '正在连接控制面…' : busyLabel}
-          progress={dlProgress}
         />
         {gate === 'setup' && (
           <SetupPage
@@ -954,7 +956,6 @@ export default function App() {
       <BusyOverlay
         active={busy}
         label={busyLabel}
-        progress={dlProgress}
         statusHint={
           selected?.status === 'starting'
             ? `正在启动 ${selected.spec.name}…`
@@ -1001,6 +1002,10 @@ export default function App() {
         </span>
         <span className="topbar-grow" />
         <div className="topbar-right">
+          <button type="button" className="tc-trigger" aria-expanded={tasks.open}
+            aria-controls="task-center" onClick={() => tasks.setOpen(!tasks.open)}>
+            任务中心{tasks.running.length > 0 && <b>{tasks.running.length}</b>}
+          </button>
           <details className="plane-menu">
             <summary>设置</summary>
             <div className="plane-menu-list">
@@ -1066,8 +1071,11 @@ export default function App() {
         </div>
       )}
 
+      {tasks.open && <TaskDrawer selectedId={selected?.id} center={tasks} names={instanceNames} onInstance={selectInstance} />}
       <div className="app-body">
         <InstanceRail
+          runningTasks={tasks.running}
+          tasks={<TaskPreview center={tasks} names={instanceNames} />}
           instances={instances}
           selectedId={selectedId}
           fleet={fleet}
@@ -1282,6 +1290,7 @@ export default function App() {
           >
           {view === 'create' && (
             <CreateInstancePage
+              submitTask={tasks.submit}
               usedPorts={instances.map((i) => i.spec.port)}
               dockerAvailable={fleet?.docker.available ?? false}
               dockerMessage={fleet?.docker.message ?? ''}
@@ -1290,6 +1299,7 @@ export default function App() {
               onError={setError}
               onCancel={() => goHome('overview')}
               onCreated={(inst, next) => {
+                setInstances(prev => prev.some(i => i.id === inst.id) ? prev : [...prev, inst])
                 setSelectedId(inst.id)
                 setTab(next)
                 setView('manager')
@@ -1336,6 +1346,7 @@ export default function App() {
               )}
               {homeTab === 'overview' ? (
                 <HomePage
+                  pending={tasks.pending}
                   instances={instances}
                   fleet={fleet}
                   health={health}
@@ -1362,11 +1373,7 @@ export default function App() {
                     if (inst) ensureEulaOrStart(inst)
                   }}
                   onStop={(id) => {
-                    const inst = instances.find((i) => i.id === id)
-                    run(
-                      () => api.stopInstance(id),
-                      `停止 ${inst?.spec.name ?? id}…`,
-                    )
+                    tasks.submit(id, '停止', key => api.stopInstance(id, key))
                   }}
                   onRestart={(id) => {
                     const inst = instances.find((i) => i.id === id)
@@ -1379,10 +1386,7 @@ export default function App() {
                       setView('eula')
                       return
                     }
-                    run(
-                      () => api.restartInstance(id),
-                      `重启 ${inst?.spec.name ?? id}…`,
-                    )
+                    tasks.submit(id, '重启', key => api.restartInstance(id, key))
                   }}
                   onBulk={(action) => {
                     const names = instances
@@ -1400,10 +1404,13 @@ export default function App() {
                         return
                       }
                     }
-                    run(async () => {
-                      await api.fleetBulk(action, selectedIds)
-                      if (action === 'delete') setSelectedIds([])
-                    }, `批量${action}…`)
+                    const verb = { start: '启动', stop: '停止', restart: '重启', delete: '删除' }[action]
+                    tasks.submit(selectedIds, '批量' + verb, async () => {
+                      const { ok, failed } = await api.fleetBulk(action, selectedIds)
+                      if (failed.length) throw new Error(`成功 ${ok.length}，失败 ${failed.length}\n` +
+                        failed.map(f => `${instanceNames.get(f.id) ?? f.id} · ${f.error}`).join('\n'))
+                      return `已完成 ${ok.length} 个实例`
+                    })
                   }}
                   onOpenSettings={() => goHome('settings')}
                 />
@@ -1472,9 +1479,10 @@ export default function App() {
               ) : homeTab === 'tutorials' ? (
                 <TutorialsPage onBack={() => goHome('overview')} onError={setError} />
               ) : homeTab === 'units' ? (
-                <UnitsPage onBack={() => goHome('overview')} onError={setError} />
+                <UnitsPage tasks={tasks} onBack={() => goHome('overview')} onError={setError} />
               ) : homeTab === 'settings' ? (
                 <HomeSettings
+                  tasks={tasks}
                   health={health}
                   env={envInfo}
                   dockerAvailable={fleet?.docker.available ?? false}
@@ -1530,7 +1538,7 @@ export default function App() {
                     <button
                       type="button"
                       className="power"
-                      disabled={busy}
+                      disabled={instanceBusy}
                       onClick={() =>
                         run(async () => {
                           const report = await api.preflight(selected.id)
@@ -1540,8 +1548,8 @@ export default function App() {
                             )
                             if (!go) return
                           }
-                          await api.startInstance(selected.id)
-                        }, '启动服务器…')
+                          tasks.submit(selected.id, '启动', key => api.startInstance(selected.id, key))
+                        }, '启动前检查…', false)
                       }
                     >
                       启动
@@ -1549,7 +1557,7 @@ export default function App() {
                     <button
                       type="button"
                       className="power"
-                      disabled={busy}
+                      disabled={instanceBusy}
                       onClick={() =>
                         run(async () => {
                           const v = await api.versionCompare(selected.id)
@@ -1563,15 +1571,12 @@ export default function App() {
                     <button
                       type="button"
                       className="power"
-                      disabled={busy}
+                      disabled={instanceBusy}
                       onClick={() =>
-                        run(async () => {
+                        tasks.submit(selected.id, '克隆实例', async () => {
                           const next = await api.cloneInstance(selected.id)
-                          setSelectedId(next.id)
-                          setNotice(
-                            `已克隆为「${next.spec.name}」，端口 ${next.spec.port}`,
-                          )
-                        }, '克隆实例…')
+                          return `已克隆为「${next.spec.name}」，端口 ${next.spec.port}`
+                        })
                       }
                     >
                       克隆
@@ -1580,13 +1585,13 @@ export default function App() {
                       type="button"
                       className="power"
                       disabled={
-                        busy ||
+                        instanceBusy ||
                         selected.status === 'stopped' ||
                         selected.status === 'created' ||
                         selected.status === 'crashed'
                       }
                       onClick={() =>
-                        run(() => api.stopInstance(selected.id), '停止服务器…')
+                        tasks.submit(selected.id, '停止', key => api.stopInstance(selected.id, key))
                       }
                     >
                       停止
@@ -1594,9 +1599,9 @@ export default function App() {
                     <button
                       type="button"
                       className="power"
-                      disabled={busy}
+                      disabled={instanceBusy}
                       onClick={() =>
-                        run(() => api.restartInstance(selected.id), '重启服务器…')
+                        tasks.submit(selected.id, '重启', key => api.restartInstance(selected.id, key))
                       }
                     >
                       重启
@@ -1606,7 +1611,7 @@ export default function App() {
                         <button
                           type="button"
                           className="power"
-                          disabled={busy}
+                          disabled={instanceBusy}
                           onClick={() => setView('eula')}
                         >
                           同意 EULA
@@ -1615,7 +1620,7 @@ export default function App() {
                     <button
                       type="button"
                       className="link-btn"
-                      disabled={busy}
+                      disabled={instanceBusy}
                       onClick={() => {
                         const name = selected.spec.name
                         if (
@@ -1751,14 +1756,14 @@ export default function App() {
                           accept=".7z,.zip,.tar,.tar.gz,.tgz,.gz,.xz,.bz2,.jar"
                           hidden
                           disabled={
-                            busy ||
+                            instanceBusy ||
                             selected.status === 'running' ||
                             selected.status === 'starting'
                           }
                           onChange={(e) => {
                             const file = e.target.files?.[0]
                             if (!file) return
-                            run(async () => {
+                            tasks.submit(selected.id, '导入整包 · ' + file.name, async () => {
                               const result = await api.importArchive(
                                 selected.id,
                                 file,
@@ -1768,11 +1773,9 @@ export default function App() {
                                 },
                               )
                               if (result.startup === 'none') {
-                                setError(
-                                  '已解压，但未检测到启动命令。请到设置里填写自定义启动命令。',
-                                )
+                                return '已解压，但未检测到启动命令。请到设置里填写自定义启动命令。'
                               }
-                            }, `解压导入：${file.name}`)
+                            })
                             e.target.value = ''
                           }}
                         />
@@ -1789,20 +1792,20 @@ export default function App() {
                           accept=".jar"
                           hidden
                           disabled={
-                            busy ||
+                            instanceBusy ||
                             selected.status === 'running' ||
                             selected.status === 'starting'
                           }
                           onChange={(e) => {
                             const file = e.target.files?.[0]
                             if (!file) return
-                            run(async () => {
+                            tasks.submit(selected.id, '导入 JAR · ' + file.name, async () => {
                               await api.installJar(selected.id, file, {
                                 path: 'server.jar',
                                 core: 'custom',
                                 accept_eula: selected.spec.eula_accepted,
                               })
-                            }, `导入 jar：${file.name}`)
+                            })
                             e.target.value = ''
                           }}
                         />
@@ -1882,13 +1885,13 @@ export default function App() {
                         type="button"
                         className="btn btn-primary"
                         disabled={
-                          busy ||
+                          instanceBusy ||
                           !installVer ||
                           selected.status === 'running' ||
                           selected.status === 'starting'
                         }
                         onClick={() =>
-                          run(
+                          tasks.submit(selected.id, `安装 ${installCore} ${installVer}`,
                             () =>
                               api.installCore(
                                 selected.id,
@@ -1896,7 +1899,6 @@ export default function App() {
                                 installVer,
                                 installLoader || undefined,
                               ),
-                            `下载安装 ${installCore} ${installVer}${installLoader ? ` / ${installLoader}` : ''}…`,
                           )
                         }
                       >
@@ -2134,10 +2136,11 @@ export default function App() {
                           type="file"
                           accept=".zip"
                           hidden
+                          disabled={instanceBusy}
                           onChange={(e) => {
                             const file = e.target.files?.[0]
                             if (!file) return
-                            run(async () => {
+                            tasks.submit(selected.id, '导入世界 · ' + importWorldName, async () => {
                               await api.importWorld(
                                 selected.id,
                                 importWorldName,
@@ -2164,9 +2167,9 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              disabled={busy}
+                              disabled={instanceBusy}
                               onClick={() =>
-                                run(() => api.exportWorld(selected.id, w.name))
+                                tasks.submit(selected.id, '导出世界 · ' + w.name, () => api.exportWorld(selected.id, w.name))
                               }
                             >
                               导出
@@ -2174,9 +2177,9 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              disabled={busy}
+                              disabled={instanceBusy}
                               onClick={() =>
-                                run(async () => {
+                                tasks.submit(selected.id, '下载世界 · ' + w.name, async () => {
                                   const blob = await api.worldDownload(
                                     selected.id,
                                     w.name,
@@ -2200,20 +2203,18 @@ export default function App() {
                                 type="file"
                                 accept=".zip"
                                 hidden
-                                disabled={busy}
+                                disabled={instanceBusy}
                                 onChange={(e) => {
                                   const file = e.target.files?.[0]
                                   if (!file) return
-                                  run(async () => {
+                                  tasks.submit(selected.id, '上传世界 · ' + w.name, async () => {
                                     const res = await api.worldUpload(
                                       selected.id,
                                       w.name,
                                       file,
                                     )
                                     await updateInstanceList(selected.id, () => api.listWorlds(selected.id), setWorlds)
-                                    setNotice(
-                                      `已导入 ${res.files} 个文件到 ${w.name}`,
-                                    )
+                                    return `已导入 ${res.files} 个文件到 ${w.name}`
                                   })
                                   e.target.value = ''
                                 }}
@@ -2222,7 +2223,7 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-danger"
-                              disabled={busy || selected.status === 'running'}
+                              disabled={instanceBusy || selected.status === 'running'}
                               onClick={() => {
                                 if (
                                   !confirmDanger({
@@ -2234,7 +2235,7 @@ export default function App() {
                                 ) {
                                   return
                                 }
-                                run(async () => {
+                                tasks.submit(selected.id, '重置世界 · ' + w.name, async () => {
                                   await api.resetWorld(selected.id, w.name)
                                   await updateInstanceList(selected.id, () => api.listWorlds(selected.id), setWorlds)
                                 })
@@ -2264,14 +2265,15 @@ export default function App() {
                   <div className="card-panel" style={{ marginBottom: '1rem' }}>
                     <PluginStore
                       instanceId={selected.id}
-                      busy={busy}
+                      busy={instanceBusy}
                       defaultLoader={defaultModrinthLoader(selected.spec.core)}
                       defaultProjectType={defaultModrinthProjectType(
                         selected.spec.core,
                       )}
                       onInstalled={() =>
-                        api.listPlugins(selected.id).then(setPlugins)
+                        updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
                       }
+                      install={(fn, label) => tasks.submit(selected.id, label, fn)}
                       run={run}
                     />
                   </div>
@@ -2292,17 +2294,18 @@ export default function App() {
                             type="file"
                             accept=".jar"
                             hidden
+                            disabled={instanceBusy}
                             onChange={(e) => {
                               const file = e.target.files?.[0]
                               if (!file) return
-                              run(async () => {
+                              tasks.submit(selected.id, `上传插件 ${file.name}`, async () => {
                                 await api.uploadFile(
                                   selected.id,
                                   `plugins/${file.name}`,
                                   file,
                                 )
                                 await updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
-                              }, `上传插件 ${file.name}…`)
+                              })
                               e.target.value = ''
                             }}
                           />
@@ -2313,17 +2316,18 @@ export default function App() {
                             type="file"
                             accept=".jar"
                             hidden
+                            disabled={instanceBusy}
                             onChange={(e) => {
                               const file = e.target.files?.[0]
                               if (!file) return
-                              run(async () => {
+                              tasks.submit(selected.id, `上传模组 ${file.name}`, async () => {
                                 await api.uploadFile(
                                   selected.id,
                                   `mods/${file.name}`,
                                   file,
                                 )
                                 await updateInstanceList(selected.id, () => api.listPlugins(selected.id), setPlugins)
-                              }, `上传模组 ${file.name}…`)
+                              })
                               e.target.value = ''
                             }}
                           />
@@ -2513,16 +2517,17 @@ export default function App() {
                         <input
                           type="file"
                           hidden
+                          disabled={instanceBusy}
                           onChange={(e) => {
                             const file = e.target.files?.[0]
                             if (!file || !selectedId) return
                             const dest = filePath
                               ? `${filePath}/${file.name}`
                               : file.name
-                            run(async () => {
+                            tasks.submit(selected.id, `上传 ${file.name}`, async () => {
                               await api.uploadFile(selectedId, dest, file)
                               if (
-                                file.name.toLowerCase().endsWith('.jar') &&
+                                selectedIdRef.current === selectedId && file.name.toLowerCase().endsWith('.jar') &&
                                 (!filePath || filePath === '.')
                               ) {
                                 const useAsServer =
@@ -2535,7 +2540,7 @@ export default function App() {
                                 }
                               }
                               await updateFiles(selectedId, filePath)
-                            }, `上传 ${file.name}…`)
+                            })
                             e.target.value = ''
                           }}
                         />
@@ -2621,7 +2626,7 @@ export default function App() {
                               <button
                                 type="button"
                                 className="link-btn danger"
-                                disabled={busy}
+                                disabled={instanceBusy}
                                 onClick={() => {
                                   if (
                                     !window.confirm(
@@ -2698,10 +2703,10 @@ export default function App() {
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={busy}
+                        disabled={instanceBusy}
                         onClick={() =>
-                          run(async () => {
-                            await api.createBackup(selected.id)
+                          tasks.submit(selected.id, '创建备份', async key => {
+                            await api.createBackup(selected.id, key)
                             await updateInstanceList(selected.id, () => api.listBackups(selected.id), setBackups)
                           })
                         }
@@ -2723,7 +2728,7 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              disabled={busy}
+                              disabled={instanceBusy}
                               onClick={() =>
                                 run(async () => {
                                   const p = await api.previewBackup(
@@ -2748,7 +2753,7 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-ghost"
-                              disabled={busy || selected.status === 'running'}
+                              disabled={instanceBusy || selected.status === 'running'}
                               onClick={() => {
                                 if (
                                   !window.confirm(
@@ -2757,7 +2762,7 @@ export default function App() {
                                 ) {
                                   return
                                 }
-                                run(async () => {
+                                tasks.submit(selected.id, '恢复备份 · ' + b.id, async () => {
                                   await api.restoreBackup(selected.id, b.id)
                                 })
                               }}
@@ -2767,7 +2772,7 @@ export default function App() {
                             <button
                               type="button"
                               className="btn btn-danger"
-                              disabled={busy}
+                              disabled={instanceBusy}
                               onClick={() => {
                                 if (
                                   !confirmDanger({
@@ -3104,7 +3109,7 @@ export default function App() {
                   </div>
                   <SpecYamlPanel
                     instanceId={selected.id}
-                    busy={busy}
+                    busy={instanceBusy}
                     onBusy={setBusyState}
                     onError={setError}
                   />

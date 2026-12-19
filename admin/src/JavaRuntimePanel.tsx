@@ -12,11 +12,11 @@ import { JAVA_MAJORS } from './cores'
 
 type Props = {
   busy: boolean
-  onBusy: (v: boolean, label?: string) => void
+  submit: import('./taskModel').Submit
   onError: (msg: string | null) => void
 }
 
-export default function JavaRuntimePanel({ busy, onBusy, onError }: Props) {
+export default function JavaRuntimePanel({ busy, submit, onError }: Props) {
   const [inv, setInv] = useState<JavaInventory | null>(null)
 
   const load = async () => {
@@ -28,17 +28,12 @@ export default function JavaRuntimePanel({ busy, onBusy, onError }: Props) {
   })
   useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
-  const run = async (fn: () => Promise<unknown>, label: string) => {
-    onBusy(true, label)
+  const run = (fn: () => Promise<unknown>, label: string) => {
     onError(null)
-    try {
+    submit('Java', label, async () => {
       await fn()
       await load()
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
-    } finally {
-      onBusy(false)
-    }
+    })
   }
 
   const majors = inv?.available_lts?.length ? inv.available_lts : [...JAVA_MAJORS]

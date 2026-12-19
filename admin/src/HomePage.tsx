@@ -27,6 +27,7 @@ type Props = {
   env: HealthInfo | null
   authRequired: boolean
   busy: boolean
+  pending: Set<string>
   selectedIds: string[]
   events: PanelEvent[]
   onToggleSelect: (id: string, checked: boolean) => void
@@ -48,6 +49,7 @@ export default function HomePage(props: Props) {
     env,
     authRequired,
     busy,
+    pending,
     selectedIds,
     events,
     onToggleSelect,
@@ -136,7 +138,7 @@ export default function HomePage(props: Props) {
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={!selectedIds.length || busy}
+              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
               onClick={() => onBulk('start')}
             >
               批量启动
@@ -144,7 +146,7 @@ export default function HomePage(props: Props) {
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={!selectedIds.length || busy}
+              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
               onClick={() => onBulk('stop')}
             >
               批量停止
@@ -152,7 +154,7 @@ export default function HomePage(props: Props) {
             <button
               type="button"
               className="btn btn-ghost"
-              disabled={!selectedIds.length || busy}
+              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
               onClick={() => onBulk('restart')}
             >
               批量重启
@@ -160,7 +162,7 @@ export default function HomePage(props: Props) {
             <button
               type="button"
               className="btn btn-danger"
-              disabled={!selectedIds.length || busy}
+              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
               title="删除选中实例（会要求二次确认，不可恢复）"
               onClick={() => onBulk('delete')}
             >
@@ -248,7 +250,7 @@ export default function HomePage(props: Props) {
                       <button
                         type="button"
                         className="link-btn"
-                        disabled={busy || running}
+                        disabled={busy || running || pending.has(inst.id)}
                         onClick={() => onStart(inst.id)}
                       >
                         启动
@@ -256,7 +258,7 @@ export default function HomePage(props: Props) {
                       <button
                         type="button"
                         className="link-btn"
-                        disabled={busy || !running}
+                        disabled={busy || !running || pending.has(inst.id)}
                         onClick={() => onStop(inst.id)}
                       >
                         停止
@@ -264,7 +266,7 @@ export default function HomePage(props: Props) {
                       <button
                         type="button"
                         className="link-btn"
-                        disabled={busy}
+                        disabled={busy || pending.has(inst.id)}
                         onClick={() => onRestart(inst.id)}
                       >
                         重启

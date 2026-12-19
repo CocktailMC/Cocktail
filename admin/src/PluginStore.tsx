@@ -19,7 +19,8 @@ type Props = {
   defaultGameVersion?: string
   defaultLoader?: string
   defaultProjectType?: 'plugin' | 'mod'
-  onInstalled: () => void
+  install: (fn: () => Promise<void>, label: string) => void
+  onInstalled: () => Promise<void>
   run: (fn: () => Promise<unknown>, label?: string) => Promise<void>
 }
 
@@ -86,6 +87,7 @@ export default function PluginStore({
   defaultLoader = 'paper',
   defaultProjectType = 'plugin',
   onInstalled,
+  install,
   run,
 }: Props) {
   const [source, setSource] = useState<Source>('modrinth')
@@ -298,7 +300,7 @@ export default function PluginStore({
                     className="btn btn-primary"
                     disabled={busy}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.modrinthInstall(instanceId, {
                           project_id: hit.project_id,
                           project_type: hit.project_type,
@@ -306,7 +308,7 @@ export default function PluginStore({
                           loader: loader || undefined,
                           target: projectType === 'plugin' ? 'plugins' : 'mods',
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.title}…`)
                     }
                   >
@@ -350,14 +352,14 @@ export default function PluginStore({
                     className="btn btn-primary"
                     disabled={busy || !picked}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.modrinthInstall(instanceId, {
                           project_id: hit.project_id,
                           version_id: picked,
                           project_type: hit.project_type,
                           target: projectType === 'plugin' ? 'plugins' : 'mods',
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.title}…`)
                     }
                   >
@@ -404,12 +406,12 @@ export default function PluginStore({
                     className="btn btn-primary"
                     disabled={busy}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.hangarInstall(instanceId, {
                           slug: hit.slug,
                           platform,
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.name}…`)
                     }
                   >
@@ -459,13 +461,13 @@ export default function PluginStore({
                     className="btn btn-primary"
                     disabled={busy || !picked}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.hangarInstall(instanceId, {
                           slug: hit.slug,
                           version: picked,
                           platform,
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.name}…`)
                     }
                   >
@@ -520,11 +522,11 @@ export default function PluginStore({
                     disabled={busy || hit.premium}
                     title={hit.premium ? '付费资源无法 API 下载' : undefined}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.spigetInstall(instanceId, {
                           resource_id: hit.id,
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.name}…`)
                     }
                   >
@@ -574,12 +576,12 @@ export default function PluginStore({
                     className="btn btn-primary"
                     disabled={busy || hit.premium || !picked}
                     onClick={() =>
-                      run(async () => {
+                      install(async () => {
                         await api.spigetInstall(instanceId, {
                           resource_id: hit.id,
                           version_id: Number(picked),
                         })
-                        onInstalled()
+                        await onInstalled()
                       }, `安装 ${hit.name}…`)
                     }
                   >

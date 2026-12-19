@@ -1,10 +1,10 @@
+import { active, owner, states } from './taskModel'
+import type { TaskCenter } from './useTasks'
 import { scheduleLoad } from './scheduleLoad'
 import { Fragment, useEffect, useEffectEvent, useState } from 'react'
 import {
   api,
   can,
-  type JobState,
-  type JobView,
   type UnitActionDef,
   type UnitDriverDef,
   type UnitLogsResponse,
@@ -14,6 +14,7 @@ import {
 import { confirmDanger } from './confirm'
 
 type Props = {
+  tasks: TaskCenter
   onBack: () => void
   onError: (msg: string | null) => void
 }
@@ -30,33 +31,6 @@ type LogsState = {
 type ActionsState = {
   unitId: string
   defs: UnitActionDef[]
-}
-
-const JOB_CANCELLABLE: ReadonlySet<JobState> = new Set<JobState>([
-  'queued',
-  'blocked',
-  'ready',
-  'leased',
-  'dispatched',
-  'running',
-  'cancelling',
-  'unknown',
-])
-
-const JOB_STATE_LABEL: Record<JobState, string> = {
-  queued: '排队中',
-  blocked: '阻塞',
-  ready: '就绪',
-  leased: '已租约',
-  dispatched: '已派发',
-  running: '运行中',
-  cancelling: '取消中',
-  succeeded: '成功',
-  failed: '失败',
-  timed_out: '超时',
-  cancelled: '已取消',
-  unknown: '未知',
-  superseded: '已替代',
 }
 
 function timeText(iso?: string | null): string {
@@ -84,10 +58,10 @@ function normalizeLogs(res: UnitLogsResponse): string[] {
   return []
 }
 
-export default function UnitsPage({ onBack, onError }: Props) {
+export default function UnitsPage({ onBack, onError, tasks }: Props) {
   const [pane, setPane] = useState<Pane>('units')
   const [units, setUnits] = useState<UnitView[]>([])
-  const [jobs, setJobs] = useState<JobView[]>([])
+  const { jobs } = tasks
   const [drivers, setDrivers] = useState<UnitDriverDef[]>([])
   const [templates, setTemplates] = useState<UnitTemplateDef[]>([])
   const [loading, setLoading] = useState(false)
@@ -95,22 +69,20 @@ export default function UnitsPage({ onBack, onError }: Props) {
   const [expanded, setExpanded] = useState<string | null>(null)
   const [logs, setLogs] = useState<LogsState | null>(null)
   const [actions, setActions] = useState<ActionsState | null>(null)
-  const [busyId, setBusyId] = useState<string | null>(null)
 
   const load = async () => {
+    tasks.reload()
     setLoading(true)
     setLoadError(null)
     try {
-      const [unitList, driverList, templateList, jobList] = await Promise.all([
+      const [unitList, driverList, templateList] = await Promise.all([
         api.listUnits(),
         api.listUnitDrivers().catch(() => [] as UnitDriverDef[]),
         api.listUnitTemplates().catch(() => [] as UnitTemplateDef[]),
-        api.listJobs({ limit: 100 }),
       ])
       setUnits(unitList)
       setDrivers(driverList)
       setTemplates(templateList)
-      setJobs(jobList)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
       setLoadError(msg)
@@ -173,18 +145,13 @@ export default function UnitsPage({ onBack, onError }: Props) {
           : '将按 desired=inactive 停止该 Unit；若 Driver 配置为强制停止，进程会被直接结束。',
     })
     if (!ok) return
-    setBusyId(unit.id)
     onError(null)
-    try {
-      if (op === 'activate') await api.activateUnit(unit.id)
-      else await api.deactivateUnit(unit.id)
-      const fresh = await api.getUnit(unit.id)
-      setUnits((prev) => prev.map((u) => (u.id === fresh.id ? fresh : u)))
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusyId(null)
-    }
+    tasks.submit(owner(unit.id), verb + ' · ' + (unit.name || unit.id), async key => {
+      const fresh = op === 'activate'
+        ? await api.activateUnit(unit.id, key)
+        : await api.deactivateUnit(unit.id, key)
+      setUnits(prev => prev.map(u => u.id === fresh.id ? fresh : u))
+    })
   }
 
   const invokeAction = async (unit: UnitView, def: UnitActionDef) => {
@@ -202,36 +169,8 @@ export default function UnitsPage({ onBack, onError }: Props) {
       onError(`该动作需要参数（${required.join(', ')}），当前只读控制台暂不支持。`)
       return
     }
-    setBusyId(unit.id)
     onError(null)
-    try {
-      await api.invokeUnitAction(unit.id, def.name, params)
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusyId(null)
-    }
-  }
-
-  const cancelJob = async (job: JobView) => {
-    if (
-      !confirmDanger({
-        title: `取消 Job ${job.id.slice(0, 12)}？`,
-        detail: `Unit ${job.unit} · 动作 ${job.action}。取消后不会回滚已执行的部分。`,
-      })
-    ) {
-      return
-    }
-    setBusyId(job.id)
-    onError(null)
-    try {
-      await api.cancelJob(job.id)
-      setJobs(await api.listJobs({ limit: 100 }))
-    } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusyId(null)
-    }
+    tasks.submit(owner(unit.id), def.name, () => api.invokeUnitAction(unit.id, def.name, params))
   }
 
   const mayStart = can('start')
@@ -264,7 +203,7 @@ export default function UnitsPage({ onBack, onError }: Props) {
       <p className="meta" style={{ marginBottom: '0.75rem' }}>
         通用 Unit 平台（process / container Driver）与 Job 记录。这里以观测为主：
         启动/停止按 <code>start</code> / <code>stop</code> 权限控制，Job 取消与
-        Driver 动作需要 <code>settings</code> 权限。Minecraft 实例也会以 unit: 前缀
+        Driver 动作需要 <code>settings</code> 权限。Minecraft 实例也会以 service: 或 group: 前缀
         出现在列表中，请优先在实例页操作。
       </p>
 
@@ -359,7 +298,7 @@ export default function UnitsPage({ onBack, onError }: Props) {
                             <button
                               type="button"
                               className="link-btn"
-                              disabled={busyId === u.id}
+                              disabled={tasks.pending.has(owner(u.id))}
                               onClick={() => void runUnitOp(u, 'activate')}
                             >
                               启动
@@ -369,7 +308,7 @@ export default function UnitsPage({ onBack, onError }: Props) {
                             <button
                               type="button"
                               className="link-btn danger"
-                              disabled={busyId === u.id}
+                              disabled={tasks.pending.has(owner(u.id))}
                               onClick={() => void runUnitOp(u, 'deactivate')}
                             >
                               停止
@@ -419,7 +358,7 @@ export default function UnitsPage({ onBack, onError }: Props) {
                                         key={def.name}
                                         type="button"
                                         className="btn btn-ghost"
-                                        disabled={!mayInvoke || busyId === u.id}
+                                        disabled={!mayInvoke || tasks.pending.has(owner(u.id))}
                                         title={def.description ?? def.name}
                                         onClick={() => void invokeAction(u, def)}
                                       >
@@ -466,6 +405,8 @@ export default function UnitsPage({ onBack, onError }: Props) {
         </div>
       ) : (
         <div className="card-panel">
+          {tasks.syncError && <p className="error">{tasks.syncError}</p>}
+          {tasks.cancelError && <p className="error">{tasks.cancelError}</p>}
           {jobs.length === 0 ? (
             <p className="empty">还没有 Job 记录。实例启停 / Unit 操作会生成 Job。</p>
           ) : (
@@ -503,7 +444,7 @@ export default function UnitsPage({ onBack, onError }: Props) {
                             : undefined
                         }
                       >
-                        {JOB_STATE_LABEL[job.state] ?? job.state}
+                        {states[job.state] ?? job.state}
                         {job.error && (
                           <div className="meta" title={job.error}>
                             {job.error}
@@ -514,12 +455,12 @@ export default function UnitsPage({ onBack, onError }: Props) {
                       <td className="meta">{timeText(updated)}</td>
                       <td className="meta">{timeText(job.deadline_at)}</td>
                       <td>
-                        {JOB_CANCELLABLE.has(job.state) && (
+                        {active(job.state) && job.state !== 'cancelling' && (
                           <button
                             type="button"
                             className="link-btn danger"
-                            disabled={!mayCancel || busyId === job.id}
-                            onClick={() => void cancelJob(job)}
+                            disabled={!mayCancel || !!tasks.cancelling}
+                            onClick={() => void tasks.cancel(job)}
                           >
                             取消
                           </button>
