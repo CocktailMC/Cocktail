@@ -2,6 +2,8 @@
 
 Windows / Linux 独立终端安装器。直接运行打开中文 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
 
+[一键启动命令](../README.md#一键启动安装向导)适用于 Windows x64 和 Linux x86_64。可将命令中的 `--tui` 换为下方子命令及参数。
+
 ## 启动向导
 
 Windows PowerShell 运行 `.\Cocktail-install.exe`。Linux 首次运行先执行 `chmod +x ./Cocktail-install`，再执行 `./Cocktail-install`。也可以用 `--tui --install-dir <路径>` 指定初始位置。建议使用普通用户和仅本账号可写的目录。
@@ -74,6 +76,6 @@ Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd`
 ```sh
 go test ./...
 go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/Cocktail-install .
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/Cocktail-install.exe .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o dist/Cocktail-install .
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o dist/Cocktail-install.exe .
 ```

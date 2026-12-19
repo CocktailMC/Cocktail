@@ -13,9 +13,31 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ## 快速开始
 
-### 从 GitHub 一键安装
+### 一键启动安装向导
 
-在任意目录执行对应命令即可下载并启动 Cocktail。需要 Python 3.11+，Linux 和 macOS 还需要 curl。下面的命令从 GitHub 的 `main` 分支下载入口脚本，入口再获取 `scripts/install.py`。首次启动仅监听本机，便携版在当前终端前台运行。
+Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/README.md)。命令会下载独立安装器，核对 SHA-256 后打开中文 TUI。安装预编译包无需 Python、Go、Rust 或 Node.js。
+
+**Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/main/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
+```
+
+**Linux x86_64** 需要 curl 和 sha256sum，默认安装到 `~/.local/opt/cocktail`。
+
+```sh
+script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/main/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
+```
+
+用 ↑ ↓ 选择，Enter 确定，Esc 返回。在“安装 Cocktail”中选择预编译包、在线源码、本地源码或离线包。确认页按空格可切换安装后启动。源码安装需预先准备编译环境。再次运行同一命令即可升级、回滚或卸载。
+
+**直接安装并启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.08.AT.01` 指定版本。只检查计划可用 `install --dry-run`。
+
+启动后打开 <http://127.0.0.1:11011> 初始化数据库和管理员。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
+
+### Python 安装脚本（macOS、系统服务和自动准备依赖）
+
+以下命令和参数仅适用于 Python 安装脚本。需要 Python 3.11+，Linux 和 macOS 还需要 curl。下面的命令从 GitHub 的 `main` 分支下载入口脚本，入口再获取 `scripts/install.py`。首次启动仅监听本机，便携版在当前终端前台运行。
 
 **Linux / macOS**
 
@@ -32,7 +54,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 打开 <http://127.0.0.1:11011>。如果你在远程服务器上安装，可在自己的电脑上执行 `ssh -L 11011:127.0.0.1:11011 user@server`，把 `user@server` 换成实际登录信息，再打开同一地址。
 
-### 选择安装方式
+#### Python 脚本安装方式
 
 **交互式安装**可将上方命令末尾的 `--mode auto --start` 换成 `--tui`。已下载仓库时，在终端运行 `sh scripts/install.sh --tui` 或 `.\scripts\install.ps1 --tui`。交互终端中省略全部参数也会打开向导。
 
@@ -53,7 +75,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 | 指定便携版安装位置 | `--install-dir <目录>` |
 | Linux 通过 deb/rpm 安装系统服务 | `--system --start` |
 
-### 编译安装时自动准备依赖
+#### 编译安装时自动准备依赖
 
 `--mode source`、`--source-dir` 和 `auto` 回退编译时会检查 Rust、Cargo、Node.js 和 npm。已满足要求的工具会直接复用。下载成品和安装本地包时跳过这一步。
 
@@ -66,7 +88,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 远程拉取源码需要 Git。请提前准备系统编译工具，Windows 使用 Visual Studio C++ Build Tools 和 Windows SDK，Linux 使用发行版的 C/C++ 构建工具，macOS 使用 Xcode Command Line Tools。Windows 自动安装 Node.js 还需要可用的 winget。详见[开发指南](docs/development.md)。
 
-### 从本地仓库安装
+#### 从本地仓库安装
 
 仓库内的入口会优先使用同目录的 `install.py`。以下命令在仓库根目录执行，适合验证本地修改。
 
@@ -101,7 +123,8 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 | 便携安装 | 默认启动文件 |
 |---|---|
 | Linux / macOS | `~/.local/opt/cocktail/app/start-cocktail.sh` |
-| Windows | `%LOCALAPPDATA%\Cocktail\app\Start-Cocktail.cmd` |
+| Windows 一键向导 | `.\Cocktail-portable\app\Start-Cocktail.cmd` |
+| Windows 默认路径（未传 `--install-dir`） | `%LOCALAPPDATA%\Cocktail\app\Start-Cocktail.cmd` |
 
 便携版把程序放在 `app/`，默认数据放在同级的 `data/`。上面的监听地址只对设置了变量的进程生效。长期运行时请在启动环境中配置 `COCKTAIL_BIND`，远程访问可通过支持 WebSocket 的 HTTPS 反向代理。详见[安全配置](docs/security.md)。
 
