@@ -137,13 +137,13 @@ mod tests {
     }
 
     #[test]
-    fn worktree_version_matches_at_release() {
+    fn worktree_version_matches_btd_release() {
         // 发布身份守卫：升级下一个版本时同步更新此断言。
         let raw = env!("CARGO_PKG_VERSION");
-        assert_eq!(super::product_version_from_semver(raw), "26Q4.08.AT.03");
+        assert_eq!(super::product_version_from_semver(raw), "26Q4.09.BT-D.01");
         assert_eq!(
-            super::product_version_from_semver("26.4.8-AT-03+B47"),
-            "26Q4.08.AT.03"
+            super::product_version_from_semver("26.4.9-BT-D-01+B47"),
+            "26Q4.09.BT-D.01"
         );
         assert_eq!(super::release_from_semver(raw), "26Q4");
     }

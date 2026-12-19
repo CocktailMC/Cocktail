@@ -24,7 +24,7 @@ Requirements:
 Usage (Windows, bundled Python has no PATH entry):
   C:\\Users\\...\\python.exe scripts\\acceptance_atd.py
   ... --keep-workdir --artifact-dir D:\\Cocktail\\.tmp-acceptance
-  ... --expect-version 26Q4.08.AT.03
+  ... --expect-version 26Q4.09.BT-D.01
 
 Exit code: 0 when no case failed, 1 otherwise.  Skipped cases do not fail the
 run; they are listed separately.  Artifacts (results.json, server logs) are
@@ -66,9 +66,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ISO_NOW = time.strftime("%Y-%m-%d", time.localtime())
 RUN_ID = time.strftime("%Y%m%d-%H%M%S", time.localtime()) + "-" + uuid.uuid4().hex[:6]
 
-# Defaults for the current AT identity (docs/acceptance.md).
-DEFAULT_SEMVER = "26.4.8-AT-03"
-DEFAULT_VERSION = "26Q4.08.AT.03"
+# Defaults for the current worktree identity (docs/acceptance.md).
+DEFAULT_SEMVER = "26.4.9-BT-D-01"
+DEFAULT_VERSION = "26Q4.09.BT-D.01"
 DEFAULT_RELEASE = "26Q4"
 
 CASE_TITLES = {
