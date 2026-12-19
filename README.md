@@ -20,13 +20,13 @@ Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/READM
 **Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/main/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
+& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/fb1a13a05d10b114f9df13cdddf709ba907a2109/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
 ```
 
 **Linux x86_64** 需要 curl 和 sha256sum，默认安装到 `~/.local/opt/cocktail`。
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/main/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
+script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/fb1a13a05d10b114f9df13cdddf709ba907a2109/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
 ```
 
 主菜单按 `L` 切换简体中文、繁體中文、English、Русский、Deutsch、日本語、Español、한국어 或 Français。默认识别系统语言，也可以在命令末尾加 `--lang ja` 等[语言参数](Cocktail-install/README.md#语言)。
