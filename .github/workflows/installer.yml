@@ -2,7 +2,7 @@ name: Cocktail installer
 on:
   push:
     branches: [main]
-    paths: ['Cocktail-install/release-tag']
+    paths: ['Cocktail-install/release-tag', 'Cocktail-install/release-revision']
   pull_request:
     paths: ['Cocktail-install/**', '.github/workflows/installer.yml']
   workflow_dispatch:
@@ -31,11 +31,14 @@ jobs:
           GOARCH: amd64
         run: |
           set -eu
-          GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/Cocktail-install.exe .
-          GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/Cocktail-install .
+          revision=$(tr -d '\r\n' < release-revision)
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          base="Cocktail-install-r$revision"
+          GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist/$base.exe" .
+          GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist/$base" .
           cd dist
-          sha256sum Cocktail-install.exe Cocktail-install > Cocktail-install.SHA256SUMS
-          cat Cocktail-install.SHA256SUMS
+          sha256sum "$base.exe" "$base" > "$base.SHA256SUMS"
+          cat "$base.SHA256SUMS"
       - uses: actions/upload-artifact@v4
         with:
           name: installers
@@ -63,6 +66,9 @@ jobs:
           set -eu
           tag=$(tr -d '\r\n' < Cocktail-install/release-tag)
           [[ "$tag" =~ ^v[0-9][A-Za-z0-9.+-]+$ ]]
+          revision=$(tr -d '\r\n' < Cocktail-install/release-revision)
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          base="Cocktail-install-r$revision"
           cd installers
-          sha256sum -c Cocktail-install.SHA256SUMS
-          gh release upload "$tag" Cocktail-install.exe Cocktail-install Cocktail-install.SHA256SUMS --repo "$GITHUB_REPOSITORY"
+          sha256sum -c "$base.SHA256SUMS"
+          gh release upload "$tag" "$base.exe" "$base" "$base.SHA256SUMS" --repo "$GITHUB_REPOSITORY"

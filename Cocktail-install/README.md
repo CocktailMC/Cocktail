@@ -1,8 +1,26 @@
 # Cocktail-install
 
-Windows / Linux 独立终端安装器。直接运行打开中文 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
+Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
 
 [一键启动命令](../README.md#一键启动安装向导)适用于 Windows x64 和 Linux x86_64。可将命令中的 `--tui` 换为下方子命令及参数。
+
+## 语言
+
+主菜单按 `L` 打开 Language，使用 ↑ ↓ 或数字键选择，Enter 应用到当前会话。语言包内置，可离线切换。使用 `--lang` 指定本次语言，或设置环境变量 `COCKTAIL_INSTALL_LANG` 供后续启动使用。
+
+| 语言 | 参数 | 语言 | 参数 | 语言 | 参数 |
+|---|---|---|---|---|---|
+| 简体中文 | zh-CN | 繁體中文 | zh-TW | English | en |
+| Русский | ru | Deutsch | de | 日本語 | ja |
+| Español | es | 한국어 | ko | Français | fr |
+
+```sh
+./Cocktail-install --lang ja
+./Cocktail-install --lang fr --help
+./Cocktail-install install --lang de --dry-run
+```
+
+默认按 `COCKTAIL_INSTALL_LANG`、`LC_ALL`、`LC_MESSAGES`、`LANG` 的顺序识别。Windows 还会读取系统区域设置。未匹配时使用英语。系统错误、Git、Cargo、npm 和启动后的服务日志沿用对应工具的语言。
 
 ## 启动向导
 

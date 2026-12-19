@@ -43,41 +43,47 @@ func defaultDir() string {
 
 func parse(args []string) (options, error) {
 	o := options{action: "install"}
+	args, langErr := parseLanguage(args)
+	o.tui = len(args) == 0
+	if langErr != nil {
+		return o, langErr
+	}
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		o.action = args[0]
 		args = args[1:]
 	}
 	f := flag.NewFlagSet("Cocktail-install", flag.ContinueOnError)
 	f.Usage = func() {
-		fmt.Fprintln(f.Output(), "Cocktail-install  ·  Windows / Linux 便携安装器\n\n用法：Cocktail-install [install|upgrade|uninstall|rollback|status|start|list|doctor] [选项]\n无参数打开交互式 TUI。\n默认选择最新公开版本（含预发布），安装前显示摘要并等待确认。")
+		fmt.Fprintln(f.Output(), "Cocktail-install  ·  Windows / Linux\n\nCocktail-install [install|upgrade|uninstall|rollback|status|start|list|doctor] [--lang CODE] [...]\n"+tr("无参数打开 TUI。默认选择最新公开版本（含预发布），安装前确认。"))
 		f.PrintDefaults()
-		fmt.Fprintln(f.Output(), "\n示例：Cocktail-install --version v26Q4.08.AT.01 --start\n      Cocktail-install --archive FILE --sha256 HEX --yes")
+		fmt.Fprintln(f.Output(), "\n"+tr("示例")+"  Cocktail-install --version v26Q4.08.AT.01 --start\n      Cocktail-install --archive FILE --sha256 HEX --yes")
 	}
-	f.BoolVar(&o.tui, "tui", false, "打开交互式管理菜单")
-	f.StringVar(&o.mode, "mode", "", "download 预编译包、source 源码编译、archive 本地包")
-	f.StringVar(&o.sourceDir, "source-dir", "", "编译本地 Cocktail 工作区")
-	f.StringVar(&o.backup, "backup", "", "回滚到指定备份目录名，默认最近一次")
-	f.StringVar(&o.dir, "install-dir", defaultDir(), "安装根目录")
-	f.StringVar(&o.version, "version", "", "指定发布标签，例如 v26Q4.08.AT.01")
-	f.BoolVar(&o.stable, "stable", false, "仅选择正式版")
-	f.StringVar(&o.archive, "archive", "", "本地 ZIP 或 tar.gz（不访问网络）")
-	f.StringVar(&o.hash, "sha256", "", "本地包的 SHA-256")
-	f.BoolVar(&o.dry, "dry-run", false, "只显示计划，不下载安装包、不写入安装目录")
-	f.BoolVar(&o.yes, "yes", false, "跳过交互确认")
-	f.BoolVar(&o.upgrade, "upgrade", false, "允许更新已有托管安装，保留旧程序目录")
-	f.BoolVar(&o.start, "start", false, "安装后在前台启动服务")
+	f.String("lang", "auto", tr("语言")+" · "+strings.Join(codes[:], ", "))
+	f.BoolVar(&o.tui, "tui", o.tui, tr("打开交互式管理菜单"))
+	f.StringVar(&o.mode, "mode", "", tr("download 预编译包、source 源码编译、archive 本地包"))
+	f.StringVar(&o.sourceDir, "source-dir", "", tr("编译本地 Cocktail 工作区"))
+	f.StringVar(&o.backup, "backup", "", tr("回滚到指定备份目录名，默认最近一次"))
+	f.StringVar(&o.dir, "install-dir", defaultDir(), tr("安装根目录"))
+	f.StringVar(&o.version, "version", "", tr("指定发布标签，例如 v26Q4.08.AT.01"))
+	f.BoolVar(&o.stable, "stable", false, tr("仅选择正式版"))
+	f.StringVar(&o.archive, "archive", "", tr("本地 ZIP 或 tar.gz（不访问网络）"))
+	f.StringVar(&o.hash, "sha256", "", tr("本地包的 SHA-256"))
+	f.BoolVar(&o.dry, "dry-run", false, tr("只显示计划，不下载安装包、不写入安装目录"))
+	f.BoolVar(&o.yes, "yes", false, tr("跳过交互确认"))
+	f.BoolVar(&o.upgrade, "upgrade", false, tr("允许更新已有托管安装，保留旧程序目录"))
+	f.BoolVar(&o.start, "start", false, tr("安装后在前台启动服务"))
 	if err := f.Parse(args); err != nil {
 		return o, err
 	}
 	if f.NArg() != 0 || strings.TrimSpace(o.dir) == "" {
-		return o, fmt.Errorf("参数或安装目录无效，请查看 --help")
+		return o, errors.New(tr("参数或安装目录无效，请查看 --help"))
 	}
 	switch o.action {
 	case "upgrade":
 		o.upgrade = true
 	case "install", "status", "uninstall", "rollback", "doctor", "list", "start":
 	default:
-		return o, fmt.Errorf("未知操作 %q", o.action)
+		return o, fmt.Errorf(tr("未知操作 %q"), o.action)
 	}
 	if o.upgrade && o.action == "install" {
 		o.action = "upgrade"
@@ -93,11 +99,11 @@ func parse(args []string) (options, error) {
 	}
 	if o.action != "install" && o.action != "upgrade" {
 		if o.upgrade || o.archive != "" || o.sourceDir != "" || o.hash != "" || o.version != "" || o.mode != "download" || o.start || (o.stable && o.action != "list") {
-			return o, fmt.Errorf("当前操作不接受安装参数")
+			return o, errors.New(tr("当前操作不接受安装参数"))
 		}
 	}
 	if o.backup != "" && o.action != "rollback" {
-		return o, fmt.Errorf("--backup 仅用于 rollback")
+		return o, errors.New(tr("--backup 仅用于 rollback"))
 	}
 	if o.action == "rollback" || o.action == "uninstall" {
 		o.upgrade = true
@@ -117,7 +123,7 @@ func parse(args []string) (options, error) {
 		}
 	}
 	if o.tui && (o.action != "install" || o.dry || o.yes || o.version != "" || o.archive != "" || o.hash != "" || o.stable || o.sourceDir != "" || o.mode != "download") {
-		return o, errors.New("--tui 仅配合 --install-dir 或 --start 使用，请在界面内选择操作和来源")
+		return o, errors.New(tr("--tui 仅配合 --install-dir 或 --start 使用，请在界面内选择操作和来源"))
 	}
 	if !o.tui {
 		err = o.validate()
@@ -127,19 +133,19 @@ func parse(args []string) (options, error) {
 
 func (o options) validate() error {
 	if o.mode != "download" && o.mode != "archive" && o.mode != "source" {
-		return errors.New("安装方式须为 download、source 或 archive")
+		return errors.New(tr("安装方式须为 download、source 或 archive"))
 	}
 	if (o.mode == "archive") != (o.archive != "") || o.archive != "" && (o.version != "" || o.stable || !validHash(o.hash)) || o.archive == "" && o.hash != "" {
-		return errors.New("离线安装需同时指定 --archive 和 --sha256，不能指定在线版本")
+		return errors.New(tr("离线安装需同时指定 --archive 和 --sha256，不能指定在线版本"))
 	}
 	if o.sourceDir != "" && (o.mode != "source" || o.version != "" || o.stable) {
-		return errors.New("本地源码与其他来源或版本互斥")
+		return errors.New(tr("本地源码与其他来源或版本互斥"))
 	}
 	if o.stable && o.version != "" {
-		return errors.New("请在 --stable 和 --version 中选择一种")
+		return errors.New(tr("请在 --stable 和 --version 中选择一种"))
 	}
 	if o.version != "" && !(o.version == "main" && o.mode == "source") && !regexp.MustCompile("^[vV][0-9A-Za-z][0-9a-zA-Z.+_-]*$").MatchString(o.version) {
-		return fmt.Errorf("版本标签无效")
+		return errors.New(tr("版本标签无效"))
 	}
 	return nil
 }
@@ -176,11 +182,11 @@ func check(o options) (bool, error) {
 		data = filepath.Join(o.dir, data)
 	}
 	if rel, err := filepath.Rel(app, data); err == nil && filepath.IsLocal(rel) {
-		return false, fmt.Errorf("数据目录不能位于 app 内")
+		return false, errors.New(tr("数据目录不能位于 app 内"))
 	}
 	for _, name := range []string{".app-previous", "app/data"} {
 		if _, err := os.Lstat(filepath.Join(o.dir, name)); !os.IsNotExist(err) {
-			return false, fmt.Errorf("请先检查并迁移 %s，安装已中止", name)
+			return false, fmt.Errorf(tr("请先检查并迁移 %s，安装已中止"), name)
 		}
 	}
 	fi, err := os.Lstat(app)
@@ -191,13 +197,13 @@ func check(o options) (bool, error) {
 		return false, err
 	}
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return false, fmt.Errorf("拒绝替换非目录或链接 %s", app)
+		return false, fmt.Errorf(tr("拒绝操作链接或非目录 %s"), app)
 	}
 	if _, err := metadata(app); err != nil {
 		return false, err
 	}
 	if !o.upgrade {
-		return false, fmt.Errorf("检测到已有安装，请先停止服务并备份数据，再使用 --upgrade")
+		return false, errors.New(tr("检测到已有安装，请先停止服务并备份数据，再使用 --upgrade"))
 	}
 	return true, nil
 }
@@ -205,7 +211,7 @@ func check(o options) (bool, error) {
 type installPermissionError struct{ cause error }
 
 func (e *installPermissionError) Error() string {
-	return "无法写入安装目录，请更改为当前账户可写的位置（命令行使用 --install-dir）。" + e.cause.Error()
+	return tr("无法写入安装目录，请更改为当前账户可写的位置（命令行使用 --install-dir）。") + " " + e.cause.Error()
 }
 func (e *installPermissionError) Unwrap() error { return e.cause }
 
@@ -241,11 +247,11 @@ func install(ctx context.Context, o options, s source) error {
 		}
 	} else {
 		file := filepath.Join(work, "bundle")
-		o.log("[1/3] 读取安装包并核对 SHA-256")
+		o.log("[1/3] " + tr("读取安装包并核对 SHA-256"))
 		if err = s.fetch(ctx, file, o.log); err != nil {
 			return err
 		}
-		o.log("[2/3] 解包并检查服务程序与管理端")
+		o.log("[2/3] " + tr("解包并检查服务程序与管理端"))
 		if err = unpack(file, stage, platform); err != nil {
 			return err
 		}
@@ -266,12 +272,12 @@ func install(ctx context.Context, o options, s source) error {
 	if now, err := check(o); err != nil {
 		return err
 	} else if now != existing {
-		return errors.New("部署期间安装目录发生变更")
+		return errors.New(tr("部署期间安装目录发生变更"))
 	}
 	if o.mode == "source" {
-		o.log("[4/4] 部署程序")
+		o.log("[4/4] " + tr("部署程序"))
 	} else {
-		o.log("[3/3] 部署程序")
+		o.log("[3/3] " + tr("部署程序"))
 	}
 	return swap(o.dir, stage, existing, o.log)
 }
@@ -287,22 +293,22 @@ func plan(ctx context.Context, o options) (source, error) {
 	switch o.action {
 	case "uninstall":
 		if !exists {
-			return source{}, errors.New("没有可卸载的程序")
+			return source{}, errors.New(tr("未找到已托管的安装"))
 		}
-		return source{name: "卸载当前程序，保留数据和备份"}, nil
+		return source{name: tr("卸载程序") + " · " + tr("保留数据和历史备份")}, nil
 	case "rollback":
 		if !validBackup(o.dir, o.backup) {
-			return source{}, errors.New("找不到可用的程序备份")
+			return source{}, errors.New(tr("找不到可用的程序备份"))
 		}
 		m, _ := metadata(filepath.Join(o.dir, o.backup))
 		return source{name: o.backup, tag: m.label()}, nil
 	case "upgrade":
 		if !exists {
-			return source{}, errors.New("该目录尚未安装，请选择安装")
+			return source{}, errors.New(tr("这里还没有程序，请选择安装或更改安装目录。"))
 		}
 	case "install":
 	default:
-		return source{}, errors.New("无效操作")
+		return source{}, errors.New(tr("无效操作"))
 	}
 	if o.mode == "source" {
 		if o.sourceDir != "" {
@@ -311,7 +317,7 @@ func plan(ctx context.Context, o options) (source, error) {
 					return source{}, err
 				}
 			}
-			return source{name: "本地源码 " + o.sourceDir}, nil
+			return source{name: "local: " + o.sourceDir}, nil
 		}
 		tag := o.version
 		if tag == "" {
@@ -322,9 +328,9 @@ func plan(ctx context.Context, o options) (source, error) {
 			tag = items[0].Tag
 		}
 		if !regexp.MustCompile("^(main|v[0-9A-Za-z][0-9a-zA-Z.+_-]*)$").MatchString(tag) {
-			return source{}, errors.New("源码版本格式不受支持")
+			return source{}, errors.New(tr("版本标签无效"))
 		}
-		return source{name: "GitHub 源码 " + tag, tag: tag}, nil
+		return source{name: "GitHub: " + tag, tag: tag}, nil
 	}
 	return resolve(ctx, o)
 }
@@ -337,14 +343,14 @@ func execute(ctx context.Context, o options, s source) error {
 }
 
 func status(dir string) []string {
-	lines := []string{"目录  " + dir}
+	lines := []string{tr("位置") + "  " + dir}
 	r, err := metadata(filepath.Join(dir, "app"))
 	if os.IsNotExist(err) {
-		lines = append(lines, "尚未安装")
+		lines = append(lines, tr("尚未安装"))
 	} else if err != nil {
 		lines = append(lines, err.Error())
 	} else {
-		lines = append(lines, "版本  "+r.label(), "来源  "+r.Origin)
+		lines = append(lines, tr("版本")+"  "+r.label(), tr("来源")+"  "+displayOrigin(r.Origin))
 	}
 	for _, name := range backups(dir) {
 		m, _ := metadata(filepath.Join(dir, name))
@@ -359,7 +365,7 @@ func run() error {
 		return err
 	}
 	if arch == "" || (platform != "windows" && platform != "linux") {
-		return fmt.Errorf("不支持 %s/%s", platform, runtime.GOARCH)
+		return fmt.Errorf(tr("不支持 %s/%s"), platform, runtime.GOARCH)
 	}
 	if o.tui || len(os.Args) == 1 {
 		return runUI(o)
@@ -374,7 +380,7 @@ func run() error {
 		return nil
 	case "start":
 		if o.dry {
-			fmt.Println("启动目录", o.dir)
+			fmt.Println(tr("启动目录"), o.dir)
 			return nil
 		}
 		return startApp(o)
@@ -398,23 +404,23 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fmt.Println("Cocktail Manager ·", platform, arch, "·", o.action)
-	fmt.Println(s.name)
+	fmt.Println("Cocktail Manager ·", platform, arch, "·", actionName(o.action))
+	fmt.Println(displayOrigin(s.name))
 	if s.hash != "" {
 		fmt.Println("SHA-256 ", s.hash)
 	}
-	fmt.Println("安装目录", o.dir)
+	fmt.Println(tr("安装根目录"), o.dir)
 	if o.upgrade {
-		fmt.Println("请先停止服务并备份数据。程序备份不包含数据库。")
+		fmt.Println(tr("请先停止服务并备份数据。程序备份不包含数据库。"))
 	}
 	if o.mode == "source" {
-		fmt.Println("将执行源码中的构建脚本，请确认来源可信。")
+		fmt.Println(tr("编译将运行源码中的构建脚本，请确认来源可信。"))
 	}
 	if o.dry {
 		return nil
 	}
 	if !o.yes {
-		fmt.Print("确认执行？[y/N] ")
+		fmt.Print(tr("确认执行？") + " [y/N] ")
 		answer, e := bufio.NewReader(os.Stdin).ReadString('\n')
 		if e != nil && e != io.EOF {
 			return e
@@ -422,7 +428,7 @@ func run() error {
 		switch strings.ToLower(strings.TrimSpace(answer)) {
 		case "y", "yes":
 		default:
-			return errors.New("已取消")
+			return errors.New(tr("已取消"))
 		}
 	}
 	if err = execute(ctx, o, s); err != nil {
@@ -432,7 +438,7 @@ func run() error {
 		return nil
 	}
 	name, _ := launcher()
-	fmt.Println("完成。启动脚本：", filepath.Join(o.dir, "app", name))
+	fmt.Println(tr("完成。启动脚本："), filepath.Join(o.dir, "app", name))
 	if !o.start {
 		return nil
 	}
@@ -461,7 +467,7 @@ func startApp(o options) error {
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	fmt.Println("前台启动：http://" + bind)
+	fmt.Println(tr("前台启动") + " http://" + bind)
 	return cmd.Run()
 }
 

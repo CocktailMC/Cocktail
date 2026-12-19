@@ -53,7 +53,7 @@ type result struct {
 
 func runUI(o options) error {
 	if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
-		return errors.New("TUI 需要交互式终端。脚本请使用 install --yes，或查看 --help")
+		return errors.New(tr("TUI 需要交互式终端。脚本请使用 install --yes，或查看 --help"))
 	}
 	m := newUI(o)
 	p := tea.NewProgram(m)
@@ -99,24 +99,50 @@ func (m *ui) open(page string) tea.Cmd {
 	o := &m.opts
 	switch page {
 	case "home":
-		m.installed = "尚未安装"
+		m.installed = tr("尚未安装")
 		rec, err := metadata(filepath.Join(o.dir, "app"))
 		if err == nil {
 			m.installed = rec.label()
 		} else if !os.IsNotExist(err) {
-			m.installed = "目录受保护"
+			m.installed = tr("目录受保护")
 			m.note = err.Error()
 		}
-		m.rows = []row{{"install", "安装 Cocktail", "选择发布包、源码或本地文件"}, {"upgrade", "升级 / 重装", "备份现有程序后替换"}, {"start", "启动管理面板", "在当前终端前台运行"}, {"info", "查看安装详情", "版本、来源和历史程序备份"}, {"rollback", "回滚程序", "选择旧版本，不回滚数据库"}, {"uninstall", "卸载程序", "保留数据和历史备份"}, {"dir", "更改安装目录", "切换要管理的安装位置"}, {"doctor", "检查编译环境", "Git、Rust、Node.js 和 npm"}, {"quit", "退出", ""}}
+		m.rows = []row{
+			{"install", tr("安装 Cocktail"), tr("选择发布包、源码或本地文件")},
+			{"upgrade", tr("升级 / 重装"), tr("备份现有程序后替换")},
+			{"start", tr("启动管理面板"), tr("在当前终端前台运行")},
+			{"info", tr("查看安装详情"), tr("版本、来源和历史程序备份")},
+			{"rollback", tr("回滚程序"), tr("选择旧版本，不回滚数据库")},
+			{"uninstall", tr("卸载程序"), tr("保留数据和历史备份")},
+			{"dir", tr("更改安装目录"), tr("切换要管理的安装位置")},
+			{"doctor", tr("检查编译环境"), "Git / Rust / Node.js / npm"},
+			{"language", languageLabel(), "L · " + names[language]},
+			{"quit", tr("退出"), ""},
+		}
 		if err == nil {
 			m.pos = 1
 		}
+	case "language":
+		for i, code := range codes {
+			m.rows = append(m.rows, row{code, names[i], code})
+		}
+		m.pos = language
 	case "method":
-		m.rows = []row{{"download", "预编译安装", "下载匹配系统和架构的官方发布包"}, {"source", "从 GitHub 编译", "选择发行标签或 main 分支"}, {"local", "编译本地源码", "使用现有 Cocktail 工作区"}, {"archive", "本地离线安装", "ZIP / tar.gz 及 SHA-256"}}
+		m.rows = []row{
+			{"download", tr("预编译安装"), tr("下载匹配系统和架构的官方发布包")},
+			{"source", tr("从 GitHub 编译"), tr("选择发行标签或 main 分支")},
+			{"local", tr("编译本地源码"), tr("使用现有 Cocktail 工作区")},
+			{"archive", tr("本地离线安装"), "ZIP / tar.gz + SHA-256"},
+		}
 	case "channel":
-		m.rows = []row{{"latest", "最新版本", "包含 AT 等预发布版本"}, {"versions", "选择发行版本", "浏览版本列表、日期和可用包"}, {"stable", "最新正式版", "排除预发布版"}, {"tag", "手动输入标签", "例如 v26Q4.08.AT.01"}}
+		m.rows = []row{
+			{"latest", tr("最新版本"), tr("包含 AT 等预发布版本")},
+			{"versions", tr("选择发行版本"), tr("浏览版本列表、日期和可用包")},
+			{"stable", tr("最新正式版"), tr("排除预发布版")},
+			{"tag", tr("手动输入标签"), "v26Q4.08.AT.01"},
+		}
 		if o.mode == "source" {
-			m.rows = append(m.rows, row{"main", "main 开发分支", "构建最新开发代码"})
+			m.rows = append(m.rows, row{"main", tr("main 开发分支"), tr("构建最新开发代码")})
 		}
 	case "versions":
 		for _, r := range m.versions {
@@ -130,21 +156,21 @@ func (m *ui) open(page string) tea.Cmd {
 			}
 		}
 		if len(m.rows) == 0 {
-			m.note = "没有可用的程序备份。按 Esc 返回。"
+			m.note = tr("没有可用的程序备份。按 Esc 返回。")
 		}
 	case "dir", "tag", "local", "archive", "hash":
 		m.prompt = textinput.New()
 		m.prompt.Prompt = "› "
 		m.prompt.CharLimit = 1024
 		m.prompt.SetWidth(max(12, min(78, m.width-12)))
-		m.prompt.Placeholder = map[string]string{"dir": "请输入安装根目录", "tag": "v26Q4.08.AT.01", "local": "包含 Cargo.toml 和 admin 的目录", "archive": "安装包完整路径", "hash": "64 位 SHA-256"}[page]
+		m.prompt.Placeholder = map[string]string{"dir": tr("请输入安装根目录"), "tag": "v26Q4.08.AT.01", "local": tr("包含 Cargo.toml 和 admin 的目录"), "archive": tr("安装包完整路径"), "hash": tr("64 位 SHA-256")}[page]
 		m.prompt.SetValue(map[string]string{"dir": o.dir, "tag": o.version, "local": o.sourceDir, "archive": o.archive, "hash": o.hash}[page])
 		m.prompt.CursorEnd()
 		return m.prompt.Focus()
 	case "confirm":
-		m.rows = []row{{"execute", "确认" + actionName(o.action), "Enter 执行"}, {"back", "取消", "返回上一步"}}
+		m.rows = []row{{"execute", tr("确认 ·") + " " + actionName(o.action), tr("Enter 执行")}, {"back", tr("取消"), tr("返回上一步")}}
 		if o.action == "install" || o.action == "upgrade" {
-			m.rows = append(m.rows, row{"toggle", "完成后启动", map[bool]string{true: "开启", false: "关闭"}[o.start] + "  ·  空格切换"})
+			m.rows = append(m.rows, row{"toggle", tr("完成后启动"), map[bool]string{true: tr("开启"), false: tr("关闭")}[o.start] + "  ·  " + tr("空格切换")})
 		}
 		if o.action == "uninstall" || o.action == "rollback" {
 			m.pos = 1
@@ -152,23 +178,23 @@ func (m *ui) open(page string) tea.Cmd {
 	case "info":
 		m.lines = status(o.dir)
 	case "doctor":
-		m.lines = append(toolReport(), "建议 Rust 1.85+、Node.js 22.12+ 和本机 C/C++ 工具链。", "预编译安装和本地包无需以上工具。")
+		m.lines = append(toolReport(), tr("建议 Rust 1.85+、Node.js 22.12+ 和本机 C/C++ 工具链。"), tr("预编译安装和本地包无需以上工具。"))
 	case "done", "failure":
-		m.rows = []row{{"home", "返回主菜单", ""}, {"quit", "退出", ""}}
+		m.rows = []row{{"home", tr("返回主菜单"), ""}, {"quit", tr("退出"), ""}}
 		if page == "done" && o.action != "uninstall" {
-			m.rows = append([]row{{"start", "立即启动", "前台运行"}}, m.rows...)
+			m.rows = append([]row{{"start", tr("立即启动"), tr("前台运行")}}, m.rows...)
 		}
 	}
 	return nil
 }
 func actionName(action string) string {
-	return map[string]string{"install": "安装", "upgrade": "升级", "uninstall": "卸载", "rollback": "回滚"}[action]
+	return map[string]string{"install": tr("安装"), "upgrade": tr("升级"), "uninstall": tr("卸载"), "rollback": tr("回滚")}[action]
 }
 
 func (m *ui) submit() tea.Cmd {
 	v := strings.Trim(strings.TrimSpace(m.prompt.Value()), "\"")
 	if v == "" {
-		m.note = "内容不能为空"
+		m.note = tr("内容不能为空")
 		return nil
 	}
 	if m.page == "dir" || m.page == "local" || m.page == "archive" {
@@ -198,7 +224,7 @@ func (m *ui) submit() tea.Cmd {
 		return m.push("hash")
 	case "hash":
 		if !validHash(v) {
-			m.note = "校验值须为 64 位十六进制字符"
+			m.note = tr("校验值须为 64 位十六进制字符")
 			return nil
 		}
 		m.opts.hash = v
@@ -220,7 +246,7 @@ func (m *ui) busy(task string) tea.Cmd {
 	m.serial++
 	id, o, s, send := m.serial, m.opts, m.selected, m.send
 	m.since = time.Now()
-	m.lines = []string{map[string]string{"plan": "检查目录与安装来源…", "list": "读取 GitHub 发行记录…", "execute": "正在" + actionName(o.action) + "…"}[task]}
+	m.lines = []string{map[string]string{"plan": tr("检查目录与安装来源…"), "list": tr("读取 GitHub 发行记录…"), "execute": actionName(o.action) + "…"}[task]}
 	m.push("busy")
 	return tea.Batch(pulse(id), func() tea.Msg {
 		msg := result{id: id, task: task}
@@ -253,12 +279,12 @@ func (m *ui) finish(r result) tea.Cmd {
 			m.trail = nil
 			m.retryDir = true
 			cmd := m.open("dir")
-			m.note = "无法写入此目录。请改为可写路径，按 Enter 重新确认安装，Esc 返回主菜单。"
+			m.note = tr("无法写入此目录。请改为可写路径，按 Enter 重新确认安装，Esc 返回主菜单。")
 			if exe, err := os.Executable(); err == nil && platform == "windows" && strings.EqualFold(m.opts.dir, defaultDir()) {
 				portable := filepath.Join(filepath.Dir(exe), "Cocktail-portable")
 				m.prompt.SetValue(portable)
 				m.prompt.CursorEnd()
-				m.note = "原目录不可写。已填入便携目录，可编辑。Enter 重新确认，Esc 取消。"
+				m.note = tr("原目录不可写。已填入便携目录，可编辑。Enter 重新确认，Esc 取消。")
 			}
 			return cmd
 		}
@@ -307,13 +333,16 @@ func (m *ui) choose() tea.Cmd {
 				m.note = err.Error()
 				return nil
 			} else if k == "upgrade" && !found {
-				m.note = "这里还没有程序，请选择安装或更改安装目录。"
+				m.note = tr("这里还没有程序，请选择安装或更改安装目录。")
 				return nil
 			}
 			return m.push("method")
-		case "info", "dir", "doctor":
+		case "info", "dir", "doctor", "language":
 			return m.push(k)
 		}
+	case "language":
+		language = m.pos
+		return m.home()
 	case "method":
 		o.sourceDir = ""
 		o.version = ""
@@ -366,7 +395,7 @@ func (m *ui) choose() tea.Cmd {
 	case "start":
 		app := filepath.Join(o.dir, "app")
 		if _, err := metadata(app); err != nil {
-			m.note = "请先安装程序或选择正确的安装目录"
+			m.note = tr("这里还没有程序，请选择安装或更改安装目录。")
 			return nil
 		}
 		if err := validateApp(app); err != nil {
@@ -419,7 +448,7 @@ func (m *ui) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.page == "busy" {
 			if key == "ctrl+c" || key == "esc" {
 				m.cancel()
-				m.note = "正在停止，请等待清理完成。"
+				m.note = tr("正在停止，请等待清理完成。")
 			}
 			return m, nil
 		}
@@ -443,6 +472,10 @@ func (m *ui) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		switch key {
+		case "l", "L":
+			if m.page == "home" {
+				return m, m.push("language")
+			}
 		case "q":
 			return m, tea.Quit
 		case "up", "k", "shift+tab":
@@ -495,29 +528,52 @@ func (m *ui) View() tea.View {
 	crop := func(s string) string { return ansi.Truncate(clean(s), w, "…") }
 	var lines []string
 	line := func(s string) { lines = append(lines, s) }
-	title := map[string]string{"home": "安装与维护", "method": "选择安装方式", "channel": "选择版本来源", "versions": "发行版本", "dir": "安装根目录", "tag": "版本标签", "archive": "本地安装包", "hash": "输入 SHA-256", "local": "本地源码目录", "confirm": "确认" + actionName(m.opts.action), "rollback": "选择程序备份", "busy": "正在处理", "done": actionName(m.opts.action) + "完成", "failure": "操作未完成", "info": "安装详情", "doctor": "编译环境"}[m.page]
-	line(mint.Render("COCKTAIL") + "  " + title + "   " + muted.Render(platform+" / "+arch))
+	warning := func(text string) {
+		for _, part := range strings.Split(ansi.Hardwrap(text, w, false), "\n") {
+			line(warn.Render(part))
+		}
+	}
+	title := map[string]string{
+		"language": languageLabel(),
+		"home":     tr("安装与维护"),
+		"method":   tr("选择安装方式"),
+		"channel":  tr("选择版本来源"),
+		"versions": tr("发行版本"),
+		"dir":      tr("安装根目录"),
+		"tag":      tr("版本标签"),
+		"archive":  tr("本地安装包"),
+		"hash":     tr("输入 SHA-256"),
+		"local":    tr("本地源码目录"),
+		"confirm":  tr("确认 ·") + " " + actionName(m.opts.action),
+		"rollback": tr("选择程序备份"),
+		"busy":     tr("正在处理"),
+		"done":     tr("完成 ·") + " " + actionName(m.opts.action),
+		"failure":  tr("操作未完成"),
+		"info":     tr("安装详情"),
+		"doctor":   tr("编译环境"),
+	}[m.page]
+	line(ansi.Truncate(mint.Render("COCKTAIL")+"  "+title+"   "+muted.Render(platform+" / "+arch), w, "…"))
 	line(muted.Render(strings.Repeat("─", w)))
-	line(crop("位置  " + m.opts.dir))
+	line(crop(tr("位置") + "  " + m.opts.dir))
 	if m.page == "home" {
-		line(crop("当前  " + m.installed))
+		line(crop(tr("当前") + "  " + m.installed))
 	}
 	if m.page == "confirm" {
-		line(crop("操作  " + m.selected.name))
+		line(crop(tr("操作") + "  " + displayOrigin(m.selected.name)))
 		if m.opts.action == "uninstall" || m.opts.action == "upgrade" {
-			line(crop("当前  " + m.installed))
+			line(crop(tr("当前") + "  " + m.installed))
 		}
 		if m.opts.action == "rollback" {
-			line(crop("目标  " + m.selected.tag))
+			line(crop(tr("目标") + "  " + m.selected.tag))
 		}
 		if m.selected.hash != "" {
 			line(muted.Render(crop("SHA-256  " + m.selected.hash)))
 		}
 		if m.opts.upgrade {
-			line(warn.Render(crop("先停服并备份。保留 data 和数据库，不回滚业务数据。")))
+			warning(tr("先停服并备份。保留 data 和数据库，不回滚业务数据。"))
 		}
 		if m.opts.mode == "source" {
-			line(warn.Render(crop("编译将运行源码中的构建脚本，请确认来源可信。")))
+			warning(tr("编译将运行源码中的构建脚本，请确认来源可信。"))
 		}
 	}
 	if m.editing() {
@@ -525,7 +581,7 @@ func (m *ui) View() tea.View {
 		line(m.prompt.View())
 	}
 	if m.page == "method" {
-		line(muted.Render(crop("源码编译需要 Rust、Node.js、npm 及系统编译工具。")))
+		line(muted.Render(crop(tr("源码编译需要 Rust、Node.js、npm 及系统编译工具。"))))
 	}
 	if m.page == "busy" {
 		line(mint.Render(fmt.Sprintf("%s  %s", string([]rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")[m.frame%10]), time.Since(m.since).Round(time.Second))))
@@ -542,7 +598,7 @@ func (m *ui) View() tea.View {
 	}
 	if m.page == "done" && m.opts.action != "uninstall" {
 		name, _ := launcher()
-		line(crop("启动  " + filepath.Join(m.opts.dir, "app", name)))
+		line(crop(tr("启动") + "  " + filepath.Join(m.opts.dir, "app", name)))
 	}
 	line("")
 	available := max(1, m.height-len(lines)-5)
@@ -555,7 +611,7 @@ func (m *ui) View() tea.View {
 		}
 		label := clean(r.title)
 		if r.detail != "" {
-			label += strings.Repeat(" ", max(2, 24-lipgloss.Width(label))) + clean(r.detail)
+			label += strings.Repeat(" ", max(2, min(30, w/2)-lipgloss.Width(label))) + clean(r.detail)
 		}
 		label = crop(prefix + label)
 		if i == m.pos {
@@ -575,17 +631,27 @@ func (m *ui) View() tea.View {
 		}
 		line(warn.Render(crop(text)))
 	}
-	hint := "↑↓ 选择   Enter 确定   Esc 返回   Q 退出"
+	hint := tr("↑↓ 选择   Enter 确定   Esc 返回   Q 退出")
+	if m.page == "home" {
+		hint = "L Language   " + hint
+	}
 	if m.editing() {
-		hint = "Enter 保存   Esc 取消"
+		hint = tr("Enter 保存   Esc 取消")
 	} else if m.page == "busy" {
-		hint = "Esc 取消操作"
+		hint = tr("Esc 取消操作")
 	} else if m.page == "versions" {
-		hint = "↑↓ 选择   PgUp/PgDn 翻页   Enter 确定   Esc 返回"
+		hint = tr("↑↓ 选择   PgUp/PgDn 翻页   Enter 确定   Esc 返回")
 	}
 	line(muted.Render(strings.Repeat("─", w)))
 	line(muted.Render(crop(hint)))
 	v := tea.NewView("  " + strings.Join(lines, "\n  "))
 	v.AltScreen = true
 	return v
+}
+
+func languageLabel() string {
+	if tr("语言") == "Language" {
+		return "Language"
+	}
+	return tr("语言") + " / Language"
 }

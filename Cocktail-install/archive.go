@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,7 +23,7 @@ type unpacker struct {
 func (u *unpacker) member(name string, mode os.FileMode, size int64, r io.Reader) error {
 	u.count++
 	if u.count > 20000 || size < 0 || size > u.remaining {
-		return fmt.Errorf("安装包条目或大小超限")
+		return errors.New(tr("安装包条目或大小超限"))
 	}
 	u.remaining -= size
 	name = strings.ReplaceAll(name, "\\", "/")
@@ -34,18 +35,18 @@ func (u *unpacker) member(name string, mode os.FileMode, size int64, r io.Reader
 		}
 	}
 	if strings.Contains(name, ":") || !filepath.IsLocal(name) {
-		return fmt.Errorf("不安全的路径 %q", name)
+		return fmt.Errorf(tr("不安全的路径 %q"), name)
 	}
 	for _, part := range strings.Split(name, "/") {
 		if part == "" || part == "." || part == ".." || strings.TrimRight(part, " .") != part {
-			return fmt.Errorf("不安全的条目 %q", name)
+			return fmt.Errorf(tr("不安全的路径 %q"), name)
 		}
 	}
 	if mode.IsDir() {
 		return nil
 	}
 	if !mode.IsRegular() {
-		return fmt.Errorf("不支持链接或特殊文件 %q", name)
+		return fmt.Errorf(tr("不支持链接或特殊文件 %q"), name)
 	}
 	ext := ""
 	if u.platform == "linux" {
@@ -80,7 +81,7 @@ func (u *unpacker) member(name string, mode os.FileMode, size int64, r io.Reader
 		return err
 	}
 	if n != size {
-		return fmt.Errorf("文件长度不符 %q", name)
+		return fmt.Errorf(tr("文件长度不符 %q"), name)
 	}
 	return closeErr
 }
@@ -117,9 +118,9 @@ func unpack(src, root, system string) error {
 			return err
 		}
 		defer gz.Close()
-		tr := tar.NewReader(gz)
+		reader := tar.NewReader(gz)
 		for {
-			h, err := tr.Next()
+			h, err := reader.Next()
 			if err == io.EOF {
 				break
 			}
@@ -127,20 +128,20 @@ func unpack(src, root, system string) error {
 				return err
 			}
 			if h.Typeflag != tar.TypeReg && h.Typeflag != tar.TypeDir {
-				return fmt.Errorf("不支持的 tar 条目 %q", h.Name)
+				return fmt.Errorf(tr("不支持链接或特殊文件 %q"), h.Name)
 			}
-			if err = u.member(h.Name, h.FileInfo().Mode(), h.Size, tr); err != nil {
+			if err = u.member(h.Name, h.FileInfo().Mode(), h.Size, reader); err != nil {
 				return err
 			}
 		}
 		if n, err := io.Copy(io.Discard, io.LimitReader(gz, 1<<20)); err != nil || n >= 1<<20 {
-			return fmt.Errorf("gzip 尾部校验失败")
+			return errors.New(tr("gzip 尾部校验失败"))
 		}
 	}
 	for _, name := range []string{"cocktail-control" + ext, "cocktail-init" + ext, "cocktail-runtime" + ext, "web/index.html"} {
 		fi, err := os.Stat(filepath.Join(root, name))
 		if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
-			return fmt.Errorf("发布包缺少有效的 %s", name)
+			return fmt.Errorf(tr("缺少有效的 %s"), name)
 		}
 	}
 	return nil

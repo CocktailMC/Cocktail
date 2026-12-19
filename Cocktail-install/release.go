@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -41,12 +42,12 @@ func download(ctx context.Context, address string, dest io.Writer, limit int64) 
 		return err
 	}
 	if req.URL.Scheme != "https" || (req.URL.Host != "api.github.com" && req.URL.Host != "github.com") {
-		return fmt.Errorf("非官方发布地址")
+		return errors.New(tr("非官方发布地址"))
 	}
 	req.Header.Set("User-Agent", "Cocktail-install/1")
 	client := http.Client{Timeout: 15 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if r.URL.Scheme != "https" || len(via) > 6 {
-			return fmt.Errorf("下载重定向无效")
+			return errors.New(tr("下载重定向无效"))
 		}
 		return nil
 	}}
@@ -56,11 +57,11 @@ func download(ctx context.Context, address string, dest io.Writer, limit int64) 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("GitHub %s (%s)，可改用 --archive 和 --sha256", resp.Status, address)
+		return fmt.Errorf(tr("GitHub %s (%s)，可改用 --archive 和 --sha256"), resp.Status, address)
 	}
 	n, err := io.Copy(dest, io.LimitReader(resp.Body, limit+1))
 	if n > limit {
-		return fmt.Errorf("下载超出大小限制")
+		return errors.New(tr("下载超出大小限制"))
 	}
 	return err
 }
@@ -73,7 +74,7 @@ func choose(list []release, stable bool) (release, error) {
 		}
 	}
 	if best.Tag == "" {
-		return best, fmt.Errorf("没有符合条件的已发布版本")
+		return best, errors.New(tr("没有符合条件的已发布版本"))
 	}
 	return best, nil
 }
@@ -90,13 +91,13 @@ func (r release) match(platform, arch string) (asset, asset, error) {
 		}
 		if strings.HasPrefix(a.Name, "Cocktail.") && strings.HasSuffix(strings.ToLower(a.Name), suffix) {
 			if pkg.Name != "" {
-				return pkg, sums, fmt.Errorf("存在多个匹配的安装包")
+				return pkg, sums, errors.New(tr("存在多个匹配的安装包"))
 			}
 			pkg = a
 		}
 	}
 	if pkg.Name == "" {
-		return pkg, sums, fmt.Errorf("%s 缺少 %s/%s 的发布包", r.Tag, platform, arch)
+		return pkg, sums, fmt.Errorf(tr("%s 缺少 %s/%s 的发布包"), r.Tag, platform, arch)
 	}
 	return pkg, sums, nil
 }
@@ -107,13 +108,13 @@ func checksum(body, name string) (string, error) {
 		fields := strings.Fields(line)
 		if len(fields) == 2 && strings.TrimPrefix(fields[1], "*") == name {
 			if hash != "" {
-				return "", fmt.Errorf("校验清单有重复项")
+				return "", errors.New(tr("校验清单有重复项"))
 			}
 			hash = fields[0]
 		}
 	}
 	if !validHash(hash) {
-		return "", fmt.Errorf("未找到有效的 SHA-256 校验值：%s", name)
+		return "", fmt.Errorf(tr("未找到有效的 SHA-256 校验值：%s"), name)
 	}
 	return strings.ToLower(hash), nil
 }
@@ -122,14 +123,14 @@ func validHash(s string) bool { _, err := hex.DecodeString(s); return err == nil
 func resolve(ctx context.Context, o options) (source, error) {
 	if o.archive != "" {
 		if !validHash(o.hash) {
-			return source{}, fmt.Errorf("本地安装必须提供 --sha256 和 64 位十六进制校验值")
+			return source{}, errors.New(tr("校验值须为 64 位十六进制字符"))
 		}
 		fi, err := os.Stat(o.archive)
 		if err != nil {
 			return source{}, err
 		}
 		if !fi.Mode().IsRegular() || fi.Size() > maxPackage {
-			return source{}, fmt.Errorf("请选择不超过 1 GiB 的普通安装包文件")
+			return source{}, errors.New(tr("本地安装包超过 1 GiB 或不是普通文件"))
 		}
 		return source{"", filepath.Base(o.archive), o.archive, strings.ToLower(o.hash), false}, nil
 	}
@@ -148,7 +149,7 @@ func resolve(ctx context.Context, o options) (source, error) {
 			return source{}, err
 		}
 		if r.Draft || r.Tag != o.version {
-			return source{}, fmt.Errorf("没有找到指定的公开版本")
+			return source{}, errors.New(tr("没有符合条件的已发布版本"))
 		}
 	} else {
 		var list []release
@@ -176,12 +177,12 @@ func resolve(ctx context.Context, o options) (source, error) {
 			return source{}, err
 		}
 		if digest != "" && !strings.EqualFold(digest, h) {
-			return source{}, fmt.Errorf("发布摘要与 SHA256SUMS 不一致")
+			return source{}, errors.New(tr("发布摘要与 SHA256SUMS 不一致"))
 		}
 		digest = h
 	}
 	if !validHash(digest) {
-		return source{}, fmt.Errorf("发布包缺少 SHA-256")
+		return source{}, errors.New(tr("发布包缺少 SHA-256"))
 	}
 	return source{r.Tag, pkg.Name, pkg.URL, strings.ToLower(digest), true}, nil
 }
@@ -196,7 +197,7 @@ func (m *meter) Write(p []byte) (int, error) {
 	m.total += int64(len(p))
 	if m.total-m.reported >= 4<<20 {
 		m.reported = m.total
-		m.log(fmt.Sprintf("已下载 %.1f MiB", float64(m.total)/(1<<20)))
+		m.log(fmt.Sprintf(tr("已下载 %.1f MiB"), float64(m.total)/(1<<20)))
 	}
 	return len(p), nil
 }
@@ -218,7 +219,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 			n, err = io.Copy(w, io.LimitReader(input, maxPackage+1))
 			input.Close()
 			if n > maxPackage {
-				err = fmt.Errorf("本地安装包超过 1 GiB")
+				err = errors.New(tr("本地安装包超过 1 GiB 或不是普通文件"))
 			}
 		}
 	}
@@ -230,7 +231,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 		return closeErr
 	}
 	if hex.EncodeToString(h.Sum(nil)) != s.hash {
-		return fmt.Errorf("SHA-256 不匹配，已中止安装")
+		return errors.New(tr("SHA-256 不匹配，已中止安装"))
 	}
 	return nil
 }
@@ -251,19 +252,19 @@ func catalog(ctx context.Context, stable bool) ([]release, error) {
 		}
 	}
 	if len(items) == 0 {
-		return nil, fmt.Errorf("暂无符合条件的发行版")
+		return nil, errors.New(tr("没有符合条件的已发布版本"))
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Published.After(items[j].Published) })
 	return items, nil
 }
 func (r release) describe() string {
-	kind := "正式版"
+	kind := tr("正式版")
 	if r.Prerelease {
-		kind = "预发布"
+		kind = tr("预发布")
 	}
-	available := "预编译 / 源码"
+	available := tr("预编译 / 源码")
 	if _, _, err := r.match(platform, arch); err != nil {
-		available = "仅源码"
+		available = tr("仅源码")
 	}
 	return fmt.Sprintf("%-22s  %s  %s  %s", r.Tag, r.Published.Format("2006-01-02"), kind, available)
 }

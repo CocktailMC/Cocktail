@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -33,7 +34,7 @@ func toolReport() []string {
 	for _, name := range toolNames(true) {
 		path, err := exec.LookPath(name)
 		if err != nil {
-			path = "未找到"
+			path = tr("未找到")
 		}
 		lines = append(lines, fmt.Sprintf("%-10s %s", name, path))
 	}
@@ -77,7 +78,7 @@ func copyFile(src, dst string, mode fs.FileMode) error {
 		return err
 	}
 	if !fi.Mode().IsRegular() {
-		return fmt.Errorf("拒绝复制非普通文件 %s", src)
+		return fmt.Errorf(tr("非普通文件：%s"), src)
 	}
 	f, err := os.Open(src)
 	if err != nil {
@@ -120,18 +121,18 @@ func copyTree(from, to string) error {
 func (o options) build(ctx context.Context, s *source, work, stage string) error {
 	for _, name := range toolNames(o.sourceDir == "") {
 		if _, err := exec.LookPath(name); err != nil {
-			return fmt.Errorf("缺少 %s，请安装编译依赖或选择预编译包", name)
+			return fmt.Errorf(tr("缺少 %s，请安装编译依赖或选择预编译包"), name)
 		}
 	}
 	root := o.sourceDir
 	if root == "" {
 		root = filepath.Join(work, "repo")
-		o.log("[1/4] 获取官方源码 " + s.tag)
+		o.log("[1/4] " + tr("获取官方源码") + " " + s.tag)
 		if err := o.command(ctx, work, "git", "clone", "--depth", "1", "--single-branch", "--branch", s.tag, "https://github.com/"+repository+".git", root); err != nil {
 			return err
 		}
 	} else {
-		o.log("[1/4] 检查本地源码 " + root)
+		o.log("[1/4] " + tr("检查本地源码") + " " + root)
 	}
 	cmd := exec.CommandContext(ctx, "cargo", "metadata", "--no-deps", "--locked", "--format-version", "1")
 	cmd.Dir = root
@@ -139,7 +140,7 @@ func (o options) build(ctx context.Context, s *source, work, stage string) error
 	cmd.Stderr = &stderr
 	raw, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("读取 Cargo 工作区：%w %s", err, stderr.String())
+		return fmt.Errorf(tr("读取 Cargo 工作区：%w %s"), err, stderr.String())
 	}
 	var meta struct {
 		Target   string `json:"target_directory"`
@@ -155,12 +156,12 @@ func (o options) build(ctx context.Context, s *source, work, stage string) error
 		}
 	}
 	if version == "" || meta.Target == "" {
-		return fmt.Errorf("未找到 Cocktail 工作区")
+		return errors.New(tr("未找到 Cocktail 工作区"))
 	}
 	if s.tag == "" {
 		s.tag = version
 	}
-	o.log("[2/4] 编译 Rust 服务 " + version)
+	o.log("[2/4] " + tr("编译 Rust 服务") + " " + version)
 	args := []string{"build", "--locked", "--release", "-p", "cocktail-control", "-p", "cocktail-init", "--bins"}
 	if err = o.command(ctx, root, "cargo", args...); err != nil {
 		return err
@@ -178,7 +179,7 @@ func (o options) build(ctx context.Context, s *source, work, stage string) error
 			return err
 		}
 	}
-	o.log("[3/4] 安装管理端依赖并构建网页")
+	o.log("[3/4] " + tr("安装管理端依赖并构建网页"))
 	// Never run npm ci in the user's working tree.
 	admin := filepath.Join(work, "admin")
 	if err = copyTree(filepath.Join(root, "admin"), admin); err != nil {

@@ -32,7 +32,7 @@ func (r record) label() string {
 	if r.Origin != "" {
 		return r.Origin
 	}
-	return "版本未知"
+	return tr("版本未知")
 }
 
 func metadata(app string) (record, error) {
@@ -42,16 +42,16 @@ func metadata(app string) (record, error) {
 		return m, err
 	}
 	if !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
-		return m, fmt.Errorf("拒绝操作链接或非目录 %s", app)
+		return m, fmt.Errorf(tr("拒绝操作链接或非目录 %s"), app)
 	}
 	path := filepath.Join(app, marker)
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 8<<20 {
-		return m, fmt.Errorf("未托管目录，拒绝修改 %s", app)
+		return m, fmt.Errorf(tr("未托管目录，拒绝修改 %s"), app)
 	}
 	b, err := os.ReadFile(path)
 	if err != nil || json.Unmarshal(b, &m) != nil || m.Platform != platform || m.Arch != arch {
-		return m, fmt.Errorf("无效或不同平台的安装标记 %s", path)
+		return m, fmt.Errorf(tr("无效或不同平台的安装标记 %s"), path)
 	}
 	return m, nil
 }
@@ -73,7 +73,7 @@ func register(app string, s source) error {
 			return err
 		}
 		if !d.Type().IsRegular() {
-			return fmt.Errorf("非普通文件：%s", path)
+			return fmt.Errorf(tr("非普通文件：%s"), path)
 		}
 		rel, err := filepath.Rel(app, path)
 		if err != nil {
@@ -91,7 +91,7 @@ func register(app string, s source) error {
 		return err
 	}
 	if len(b) > 8<<20 {
-		return fmt.Errorf("安装清单过大")
+		return errors.New(tr("安装清单过大"))
 	}
 	return os.WriteFile(filepath.Join(app, marker), b, 0644)
 }
@@ -112,7 +112,7 @@ func backups(dir string) []string {
 func acquire(dir string) (func(), error) {
 	lock := filepath.Join(dir, ".cocktail-install.lock")
 	if err := os.Mkdir(lock, 0700); err != nil {
-		return nil, fmt.Errorf("无法获取安装锁 %s：%w", lock, err)
+		return nil, fmt.Errorf(tr("无法获取安装锁 %s：%w"), lock, err)
 	}
 	return func() { os.Remove(lock) }, nil
 }
@@ -121,14 +121,14 @@ func swap(dir, next string, exists bool, log func(string)) error {
 	old := filepath.Join(dir, "app-backup-"+time.Now().Format("20060102-150405.000000000"))
 	if exists {
 		if err := os.Rename(app, old); err != nil {
-			return fmt.Errorf("请先停止服务：%w", err)
+			return fmt.Errorf(tr("请先停止服务：%w"), err)
 		}
-		log("旧程序  " + old)
+		log(tr("旧程序") + "  " + old)
 	}
 	if err := os.Rename(next, app); err != nil {
 		if exists {
 			if back := os.Rename(old, app); back != nil {
-				return fmt.Errorf("部署失败：%v，旧程序位于 %s，恢复失败：%w", err, old, back)
+				return fmt.Errorf(tr("部署失败：%v，旧程序位于 %s，恢复失败：%w"), err, old, back)
 			}
 		}
 		return err
@@ -151,12 +151,12 @@ func manage(ctx context.Context, o options) error {
 	}
 	if o.action == "rollback" {
 		if !validBackup(o.dir, o.backup) {
-			return fmt.Errorf("备份不存在或已变更")
+			return errors.New(tr("备份不存在或已变更"))
 		}
 		return swap(o.dir, filepath.Join(o.dir, o.backup), existing, o.log)
 	}
 	if o.action != "uninstall" || !existing {
-		return errors.New("未找到已托管的安装")
+		return errors.New(tr("未找到已托管的安装"))
 	}
 	app := filepath.Join(o.dir, "app")
 	m, err := metadata(app)
@@ -166,7 +166,7 @@ func manage(ctx context.Context, o options) error {
 	// Detach before removing anything. Never recurse through a manifest path.
 	saved := filepath.Join(o.dir, "app-residual-"+time.Now().Format("20060102-150405.000000000"))
 	if err = os.Rename(app, saved); err != nil {
-		return fmt.Errorf("无法卸载，请停服后重试：%w", err)
+		return fmt.Errorf(tr("无法卸载，请停服后重试：%w"), err)
 	}
 	if len(m.Files) > 0 {
 		var dirs []string
@@ -199,7 +199,7 @@ func manage(ctx context.Context, o options) error {
 			return nil
 		})
 		if err != nil {
-			return fmt.Errorf("程序已移出，剩余文件保存在 %s：%w", saved, err)
+			return fmt.Errorf(tr("程序已移出，剩余文件保存在 %s：%w"), saved, err)
 		}
 		if err = os.Remove(filepath.Join(saved, marker)); err != nil {
 			return err
@@ -209,9 +209,9 @@ func manage(ctx context.Context, o options) error {
 		} // Only empty directories.
 	}
 	if _, err := os.Stat(saved); err == nil {
-		o.log("未跟踪、修改过或旧版本的文件保留在 " + saved)
+		o.log(tr("未跟踪、修改过或旧版本的文件保留在") + " " + saved)
 	}
-	o.log("已卸载当前程序，保留业务数据与历史备份。")
+	o.log(tr("已卸载当前程序，保留业务数据与历史备份。"))
 	return nil
 }
 
@@ -233,7 +233,7 @@ func validateApp(app string) error {
 	for _, file := range []string{"cocktail-control" + suffix(), "cocktail-init" + suffix(), "cocktail-runtime" + suffix(), "web/index.html"} {
 		info, err := os.Lstat(filepath.Join(app, file))
 		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-			return fmt.Errorf("缺少有效的 %s", file)
+			return fmt.Errorf(tr("缺少有效的 %s"), file)
 		}
 	}
 	return nil

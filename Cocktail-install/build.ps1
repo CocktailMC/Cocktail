@@ -1,3 +1,4 @@
+param([string]$OutputDir = 'dist')
 $ErrorActionPreference = 'Stop'
 $old = @{}
 foreach ($name in 'GOOS','GOARCH','CGO_ENABLED') {
@@ -11,16 +12,18 @@ try {
     go vet ./...
     if ($LASTEXITCODE) { throw 'go vet failed' }
     $env:GOARCH = 'amd64'
+    New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+    $OutputDir = (Resolve-Path -LiteralPath $OutputDir).Path
     $lines = foreach ($os in 'windows','linux') {
         $env:GOOS = $os
         $file = if ($os -eq 'windows') { 'Cocktail-install.exe' } else { 'Cocktail-install' }
-        go build -buildvcs=false -trimpath -ldflags="-s -w" -o "dist/$file" .
+        go build -buildvcs=false -trimpath -ldflags="-s -w" -o (Join-Path $OutputDir $file) .
         if ($LASTEXITCODE) { throw "Build failed for $os" }
-        $hash = (Get-FileHash "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = (Get-FileHash (Join-Path $OutputDir $file) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $file"
     }
-    [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'dist/SHA256SUMS'), ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
-    Copy-Item -LiteralPath 'Cocktail-portable.cmd' -Destination 'dist/Cocktail-portable.cmd'
+    [IO.File]::WriteAllText((Join-Path $OutputDir 'SHA256SUMS'), ($lines -join "`n") + "`n", [Text.Encoding]::ASCII)
+    Copy-Item -LiteralPath 'Cocktail-portable.cmd' -Destination "$OutputDir/Cocktail-portable.cmd"
     $lines
 } finally {
     Pop-Location
