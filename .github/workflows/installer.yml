@@ -1,0 +1,68 @@
+name: Cocktail installer
+on:
+  push:
+    branches: [main]
+    paths: ['Cocktail-install/release-tag']
+  pull_request:
+    paths: ['Cocktail-install/**', '.github/workflows/installer.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Cocktail-install
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: Cocktail-install/go.sum
+      - run: go test ./... && go vet ./...
+      - name: Build standalone installers
+        env:
+          CGO_ENABLED: '0'
+          GOARCH: amd64
+        run: |
+          set -eu
+          GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/Cocktail-install.exe .
+          GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o dist/Cocktail-install .
+          cd dist
+          sha256sum Cocktail-install.exe Cocktail-install > Cocktail-install.SHA256SUMS
+          cat Cocktail-install.SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers
+          path: Cocktail-install/dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers
+          path: installers
+      - name: Attach to the specified existing release without replacing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag=$(tr -d '\r\n' < Cocktail-install/release-tag)
+          [[ "$tag" =~ ^v[0-9][A-Za-z0-9.+-]+$ ]]
+          cd installers
+          sha256sum -c Cocktail-install.SHA256SUMS
+          gh release upload "$tag" Cocktail-install.exe Cocktail-install Cocktail-install.SHA256SUMS --repo "$GITHUB_REPOSITORY"

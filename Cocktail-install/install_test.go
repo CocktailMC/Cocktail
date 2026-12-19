@@ -1,0 +1,170 @@
+package main
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func bundle(t *testing.T) source {
+	t.Helper()
+	var buf bytes.Buffer
+	names := []string{"cocktail-control", "cocktail-init", "cocktail-runtime", "web/index.html"}
+	if platform == "windows" {
+		z := zip.NewWriter(&buf)
+		for i, n := range names {
+			if i < 3 {
+				n += ".exe"
+			}
+			f, err := z.Create(n)
+			must(t, err)
+			_, err = f.Write([]byte("x"))
+			must(t, err)
+		}
+		must(t, z.Close())
+	} else {
+		g := gzip.NewWriter(&buf)
+		a := tar.NewWriter(g)
+		for i, n := range names {
+			prefix := "./usr/bin/"
+			if i == 3 {
+				prefix = "./usr/share/cocktail/"
+			}
+			must(t, a.WriteHeader(&tar.Header{Name: prefix + n, Size: 1, Mode: 0644}))
+			_, err := a.Write([]byte("x"))
+			must(t, err)
+		}
+		must(t, a.Close())
+		must(t, g.Close())
+	}
+	p := filepath.Join(t.TempDir(), "package")
+	must(t, os.WriteFile(p, buf.Bytes(), 0600))
+	hash := sha256.Sum256(buf.Bytes())
+	return source{name: "local", location: p, hash: hex.EncodeToString(hash[:])}
+}
+
+func TestInstallAndUpgrade(t *testing.T) {
+	t.Setenv("COCKTAIL_DATA_DIR", "")
+	s := bundle(t)
+	o := options{dir: filepath.Join(t.TempDir(), "安装 路径")}
+	ctx := context.Background()
+	must(t, install(ctx, o, s))
+	if err := install(ctx, o, s); err == nil {
+		t.Fatal("implicit upgrade")
+	}
+	data := filepath.Join(o.dir, "data")
+	must(t, os.Mkdir(data, 0700))
+	keep := filepath.Join(data, "keep")
+	must(t, os.WriteFile(keep, []byte("sentinel"), 0600))
+	o.upgrade = true
+	bad := s
+	bad.hash = strings.Repeat("0", 64)
+	if err := install(ctx, o, bad); err == nil {
+		t.Fatal("accepted bad hash")
+	}
+	app := filepath.Join(o.dir, "app")
+	_, err := os.Stat(filepath.Join(app, marker))
+	must(t, err)
+	must(t, install(ctx, o, s))
+	got, err := os.ReadFile(keep)
+	must(t, err)
+	if string(got) != "sentinel" {
+		t.Fatal("data modified")
+	}
+	copies, err := filepath.Glob(filepath.Join(o.dir, "app-backup-*"))
+	must(t, err)
+	if len(copies) != 1 {
+		t.Fatal(copies)
+	}
+	must(t, os.Mkdir(filepath.Join(app, "data"), 0700))
+	if _, err = check(o); err == nil {
+		t.Fatal("app/data not protected")
+	}
+}
+
+func TestRefuseUnmanagedAndLocked(t *testing.T) {
+	t.Setenv("COCKTAIL_DATA_DIR", "")
+	o := options{dir: t.TempDir(), upgrade: true}
+	must(t, os.Mkdir(filepath.Join(o.dir, ".cocktail-install.lock"), 0700))
+	if err := install(context.Background(), o, bundle(t)); err == nil {
+		t.Fatal("ignored lock")
+	}
+	must(t, os.Mkdir(filepath.Join(o.dir, "app"), 0700))
+	if _, err := check(o); err == nil {
+		t.Fatal("accepted unmanaged directory")
+	}
+}
+
+func TestRejectUnsafeMembers(t *testing.T) {
+	u := unpacker{t.TempDir(), "linux", 1024, 0}
+	for _, n := range []string{"../x", "web/../bad", "web/../../x", "/root", "C:/foo", "web/a:b", "web/.. /x", "web/..\\x"} {
+		if err := u.member(n, 0644, 0, strings.NewReader("")); err == nil {
+			t.Error(n)
+		}
+	}
+	if err := u.member("web/a", os.ModeSymlink, 0, nil); err == nil {
+		t.Fatal("accepted symlink")
+	}
+	if err := u.member("web/a", 0644, 1<<20, nil); err == nil {
+		t.Fatal("size limit")
+	}
+	must(t, u.member("web/a", 0644, 1, strings.NewReader("x")))
+	if err := u.member("web/a", 0644, 1, strings.NewReader("y")); err == nil {
+		t.Fatal("duplicate")
+	}
+}
+
+func TestReleaseSelection(t *testing.T) {
+	list := []release{{Tag: "stable", Published: time.Unix(10, 0)}, {Tag: "AT", Prerelease: true, Published: time.Unix(20, 0)}, {Tag: "draft", Draft: true, Published: time.Unix(30, 0)}}
+	r, err := choose(list, false)
+	must(t, err)
+	if r.Tag != "AT" {
+		t.Fatal(r)
+	}
+	r, err = choose(list, true)
+	must(t, err)
+	if r.Tag != "stable" {
+		t.Fatal(r)
+	}
+	r.Assets = []asset{{Name: "Cocktail.x.Linux.x86_64.tar.gz"}, {Name: "Cocktail.x.Windows.x86_64.zip"}, {Name: "SHA256SUMS"}}
+	for _, sys := range []string{"windows", "linux"} {
+		_, s, err := r.match(sys, "x86_64")
+		must(t, err)
+		if s.Name != "SHA256SUMS" {
+			t.Fatal(s)
+		}
+		if _, _, err = r.match(sys, "aarch64"); err == nil {
+			t.Fatal("wrong architecture")
+		}
+	}
+}
+
+func TestChecksums(t *testing.T) {
+	line := strings.Repeat("a", 64) + "  archive\n"
+	_, err := checksum(line, "archive")
+	must(t, err)
+	for _, s := range []string{line + line, "bad  archive", ""} {
+		if _, err = checksum(s, "archive"); err == nil {
+			t.Fatal("invalid manifest")
+		}
+	}
+	if _, err = resolve(context.Background(), options{archive: "local"}); err == nil {
+		t.Fatal("missing hash")
+	}
+}
