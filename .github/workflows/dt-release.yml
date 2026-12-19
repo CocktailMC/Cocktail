@@ -218,7 +218,7 @@ jobs:
             exit 1
           fi
           (cd dist && sha256sum Cocktail.* > SHA256SUMS)
-          args=(release create "$TAG" --title "$TITLE" --notes-file dist/notes.md)
+          args=(release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file dist/notes.md)
           if [ "$PRERELEASE" = "true" ]; then
             args+=(--prerelease)
           fi

@@ -168,7 +168,7 @@ pub async fn fetch_icon(resource_id: i64) -> anyhow::Result<(String, Vec<u8>)> {
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("image/png")
                 .to_string();
-            let bytes = resp.bytes().await?.to_vec();
+            let bytes = crate::http::bounded_body(resp, 2 * 1024 * 1024).await?;
             if bytes.len() > 32 && !bytes.starts_with(b"<") {
                 return Ok((ctype, bytes));
             }
@@ -196,7 +196,7 @@ pub async fn fetch_icon(resource_id: i64) -> anyhow::Result<(String, Vec<u8>)> {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("image/jpeg")
             .to_string();
-        let bytes = resp.bytes().await?.to_vec();
+        let bytes = crate::http::bounded_body(resp, 2 * 1024 * 1024).await?;
         if bytes.len() > 32 {
             return Ok((ctype, bytes));
         }

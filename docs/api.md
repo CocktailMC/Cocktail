@@ -1,8 +1,6 @@
 # Cocktail API 参考
 
-> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）D 章、`.review/修复报告.md` 与 AT-D 验收期间的代码修正。
-> `api/mod.rs` 当前有 **128 条 `.route(...)`**（链式 `.get().post()` 叠加后"方法+路径"组合更多）。**本文按分组覆盖主要端点，完整清单以 `src/api/mod.rs` 为准**；`experimental/` 中的 OpenAPI 契约未注册路由，不得引用。
-> 标注：**未验证** = 静态可见但未实测。
+以下路径均相对于 `/api/v1`。接口按任务分组，完整路由见[控制面路由表](../crates/cocktail-control/src/api/mod.rs)。
 
 ## 1. 基础约定
 
@@ -16,7 +14,7 @@
 | Bearer | `Authorization: Bearer <token>` | 脚本、机器 Token、插件 |
 | 查询参数 | `?token=<token>` | 仅 GET/HEAD 且路径白名单：`/files/download`、`/worlds/download`、`/backups/download`、`/logs/ws`、`/events/ws`；其中 `/backups/download` 分支当前无对应路由（死分支） |
 
-- 写请求（非 GET/HEAD/OPTIONS）必须带 `X-Cocktail-CSRF: <csrf_token>`；**机器 Token 豁免**。
+- 使用管理员会话访问受保护的写接口（非 GET/HEAD/OPTIONS）时必须带 `X-Cocktail-CSRF: <csrf_token>`；**机器 Token 豁免**。
 - 申请幂等：可带 `Idempotency-Key`（Job 类动作去重）。
 - 请求体上限：API JSON 8 MiB；文件上传路由单独放宽到 2 GiB（全量读入内存，注意 OOM）。
 
@@ -31,7 +29,7 @@
 | 409 | 冲突（如重复初始化、重复创建） | `{"error":"..."}` |
 | 429 | 登录/接口限流 | `{"error":"..."}` |
 | 502 | Unit 已创建但激活失败（`desired=active` 场景） | `{"error":"unit ... created but activation failed: ..."}` |
-| 503 | 数据库连接池不可用 | `{"error":"数据库暂不可用: ..."}` |
+| 503 | 数据库连接或认证查询暂时失败 | 认证中间件返回 `code: "db_unavailable"` 和 `Retry-After: 5`，客户端应保留会话 |
 
 - 常规错误体结构为 `{ "error": string }`；权限错误额外带 `code`/`required`，插件越界带 `code: "plugin_path_forbidden"`。
 - 前端解析以 `error` 文本展示为主，脚本判断请用 HTTP 状态码。
@@ -41,12 +39,42 @@
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/health` | 健康/版本/平台/插件宿主状态 |
+| POST | `/setup/database/test` | 检测数据库连接和主备角色，已完成初始化时返回 403 |
 | POST | `/setup` | 初始化最高管理员；已初始化再调用返回 409 |
 | POST | `/auth/login` | 登录；失败限流 429 |
 | GET | `/agent/ws` | 节点 Agent 通道（WebSocket 升级，节点 Token 协商） |
 | GET | `/update/status` | 更新检查 |
 | GET | `/update/assets` | 发布资产列表 |
 | GET | `/tutorials` | 教程目录 |
+
+### 首次部署请求
+
+先读取 `GET /api/v1/health`。只有 `status=ok` 且 `setup_required=true` 时才进入初始化流程。数据库故障时可返回 `status=degraded`，此时应先恢复数据库。
+
+向 `POST /api/v1/setup/database/test` 提交数据库对象。以下示例使用 PostgreSQL，单库部署可省略 `standby_url`。
+
+```json
+{
+  "kind": "postgresql",
+  "primary_url": "postgresql://cocktail:PASSWORD@db-a:5432/cocktail",
+  "standby_url": "postgresql://cocktail:PASSWORD@db-b:5432/cocktail"
+}
+```
+
+检测成功返回 `{"ok":true}`。MySQL 使用 `kind=mysql` 和 `mysql://` 地址。SQLite 只传 `{"kind":"sqlite"}`。检测阶段检查地址格式、可连接性和读写角色，空库检查、建表及复制标识校验在正式初始化时执行。
+
+向 `POST /api/v1/setup` 提交管理员资料，将刚才检测的对象放在 `database` 字段中。以下为本机部署的请求结构，请替换密码占位符。
+
+```json
+{
+  "panel_name": "Cocktail Manager",
+  "username": "admin",
+  "password": "REPLACE_WITH_PRIVATE_PASSWORD",
+  "database": { "kind": "sqlite" }
+}
+```
+
+成功响应包含会话、`csrf_token`、角色和到期时间，并设置会话 Cookie。省略 `database` 会使用当前已连接的库，新安装默认连接本地 SQLite。管理端向导默认推荐 PostgreSQL。安装请求中断后先查健康接口，若已有管理员则直接登录。
 
 ## 4. 鉴权与账号
 

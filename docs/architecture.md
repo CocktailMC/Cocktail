@@ -1,8 +1,6 @@
 # Cocktail 架构说明
 
-> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）、`.review/修复报告.md` 与 AT-D 验收期间的代码修正；本轮验收结果见 [acceptance-report.md](./acceptance-report.md)。
-> 行号会随并发改动漂移，本文以**文件路径 + 函数/表名**定位；无法静态确认的行为标"未验证"。
-> 状态口径：**可用** = 已实现且主路径可用；**有缺陷** = 可用但有已知语义/边界问题；**仅后端** = 无 UI 入口；**未接线** = 位于 `experimental/`，不参与编译；**未验证** = 静态可见、未实测。
+浏览器通过 HTTP 和 WebSocket 访问控制面。控制面负责鉴权、持久化和调度，把实例进程与文件操作交给运行时。排查故障时，先确认请求停在控制面、数据库还是运行时，再查看相应服务日志。
 
 ## 1. 组件与二进制
 
@@ -89,7 +87,7 @@ HTTP 请求
 ```
 
 - 权限词由 `required_perm()`（`lib.rs`）按路径前缀/方法计算，角色 → 权限词映射在 `auth.rs::permissions()`；`can()` 对 superadmin 直通。
-- 公开路由（无鉴权，`lib.rs`）：`/health`、`/setup`、`/auth/login`、`/agent/ws`、`/update/status`、`/update/assets`、`/tutorials`。
+- 公开路由（无鉴权，`lib.rs`）：`/health`、`/setup`、`/setup/database/test`、`/auth/login`、`/agent/ws`、`/update/status`、`/update/assets`、`/tutorials`。
 - 错误语义见 [API 文档](./api.md)；鉴权细节见 [安全文档](./security.md)。
 
 ## 5. 状态与持久化
@@ -102,6 +100,12 @@ HTTP 请求
 - PostgreSQL / MySQL 可配置已同步的备库。设置阶段核对复制集群标识；连接分配时检查集群身份与可写状态，自动连接到晋升后的可写备库。事务始终留在原连接，复制、隔离旧主库和晋升由数据库 HA 系统提供。
 - 审计双写：数据库 `audit_log`（主查询，支持 action/instance/actor/q 过滤）+ `data/audit.jsonl`（兼容追加）；旧 jsonl 启动时迁入数据库并改名 `.migrated`。
 - 密钥：`data/master.key`；passphrase 模式另有 `data/master.salt`。Unix 0600，Windows 无 ACL 处理（**未验证**）。
+
+### 首次配置与写库选择
+
+首次配置由 `setup_lock` 串行处理。执行数据库配置的阻塞任务同时持有 `persist_lock`，客户端断开后，后台任务结束前仍会保持互斥。配置成功后切换业务连接池和审计连接池，再通过事务创建最高管理员和会话。
+
+外部数据库的两个连接池共用写库选择。每次借出连接时检查角色与 `cocktail_db_identity`，并拒绝已切离的端点。切换后尝试把选择写入 `database-writer.json`。重启时仅采用集群标识匹配的记录，随后仍需通过可写性检查。部署和演练步骤见[运维手册](operations.md#首次部署数据库与主备切换)。
 
 ## 6. 实例状态机与 reconcile
 

@@ -92,7 +92,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 
 | ID | 检查项 | 预期行为 | 方法 | 证据 / 结果位置 | Windows 本机 | Linux |
 |:---|:---|:---|:---|:---|:---|:---|
-| ACC-SCHED-01 | 计划任务 CRUD 与失败语义 | `backup` / `restart` / `command` 计划任务可创建 / 列出 / 删除；`schedules` 及 `next_run` / `enabled` **只持久化在 `data/state.json`**（无 SQLite 表；`state.json` 缺失或损坏会丢计划；AT-D 已改为 tmp + rename 原子写入）；失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计与面板事件；失败计数 / 健康状态仅进程内存，重启清零 | 自动（单测 / API） | 报告 `ACC-SCHED-01`；`instance/registry.rs` 相关测试/审计记录；`data/state.json` | 见报告（单测 / 脚本） | CI ubuntu 单测覆盖 |
+| ACC-SCHED-01 | 计划任务 CRUD 与失败语义 | `backup` / `restart` / `command` 计划任务可创建 / 列出 / 删除；配置和下次执行时间写入数据库 control_state；失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计与面板事件；失败计数 / 健康状态仅进程内存，重启清零 | 自动（单测 / API） | 报告 `ACC-SCHED-01`；`instance/registry.rs` 相关测试/审计记录；`data/state.json` | 见报告（单测 / 脚本） | CI ubuntu 单测覆盖 |
 | ACC-SCHED-02 | 自动化规则 | `/automations` 规则 CRUD 受 `automations` 权限约束；规则执行不绕过 Job / 审计语义 | 自动 / 手工 | 报告 `ACC-SCHED-02` | 未纳入本机运行（见报告） | CI 单测覆盖 |
 
 ## 8. 通用 Unit 与 Job
@@ -113,7 +113,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 | ACC-CONT-01 | 控制面重启持久化 | 同一数据目录重启控制面：管理员账号 / 实例 / Unit 记录仍在；重新登录或会话仍有效（按实现）；`/health` 正常；Job 恢复收敛；临时数据目录与端口在验收脚本结束后清理 | 自动（脚本） | 报告 `ACC-CONT-01` | 见报告（最终结果） | CI 单测覆盖部分 |
 | ACC-CONT-02 | 热接管运行中实例 / Unit | 控制面重启时仍在运行的实例 / Unit 被认回，不误报 Stopped；Windows 通过命名管道继续写控制台；Unix detached 由 `cocktail-runtime` 监督 | 自动 / 手工 | 报告 `ACC-CONT-02` | 见报告（如脚本可构造运行中 Unit / 实例则验证） | 未本地验证 |
 | ACC-CONT-03 | embedded / detached 差异 | Windows 使用 embedded（control 退出带走 `cocktail-init` 子进程），detached 被禁用；Unix 默认 detached + systemd 双服务，`cocktail-control stop-runtime` 停止自动重拉；`COCKTAIL_RUNTIME_EMBEDDED=1` / `COCKTAIL_RUNTIME_DISABLED=1` 语义符合文档 | 静态 / 手工 | 报告 `ACC-CONT-03`；`docs/operations.md`、`docs/architecture.md` | 静态确认（Windows embedded） | 未本地验证（CI 工作流定义） |
-| ACC-CONT-04 | 数据存储与迁移 | SQLite `data/cocktail.db` 为实例 / Unit / Job / 审计等主存储（20 张表）；**`data/state.json` 仍是计划任务（`schedules` / `next_run` / `enabled`）的唯一存储**，必须随数据迁移 / 备份，缺失或损坏会丢计划；`state.json` 写入原子化（tmp + rename）；`master.key` 必须随数据迁移；跨版本 schema 无显式 migration 框架（未验证） | 静态 + 手工 | 报告 `ACC-CONT-04` | 见报告（如有数据迁移验证） | 未本地验证 |
+| ACC-CONT-04 | 数据存储与迁移 | 数据库存储实例、计划任务、Unit、Job 和审计。SQLite 旧版 state.json 作为首次迁移来源，需随数据库和密钥备份 | 静态 + 手工 | 报告 ACC-CONT-04 | 见报告 | 未本地验证 |
 
 ## 10. 更新检查、社区、内容 / 插件、JRE 与网络运维
 
@@ -135,7 +135,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 | ACC-INSTALL-01 | Windows 便携 zip | `scripts/package-windows.ps1` 产出 `dist/cocktail-<version>-windows-x64.zip`；包含 `cocktail-control.exe`、`cocktail-init.exe`、可选 `cocktail-runtime.exe` / `cocktail-agent.exe`、`web/`、`cocktail.env.example`、`Start-Cocktail.cmd`、`README.txt`；解压启动后 `/api/v1/health`、`/`、manifest、`sw.js`、tutorials、更新检查探活通过（CI `windows-smoke.yml`） | 自动（CI 工作流）/ 手工 | 报告 `ACC-INSTALL-01`；`.github/workflows/windows-smoke.yml` | 见报告 / CI 工作流；未在本机单独验包则如实标注 | 不适用 |
 | ACC-INSTALL-02 | Linux 包与 systemd | deb / rpm / tar.gz 产物命名符合规范；payload 含 `/usr/bin/cocktail-control`、`/usr/bin/cocktail-init`、`/usr/bin/cocktail-runtime` 与 `/usr/share/cocktail/web/index.html`；安装后 systemd 双 unit、健康 / 安全头 / setup、密钥 0600、purge 通过（CI `install-smoke.yml`） | 自动（CI 工作流） | 报告 `ACC-INSTALL-02`；`.github/workflows/install-smoke.yml` | 不适用 | 未本地执行（CI 工作流定义） |
 | ACC-INSTALL-03 | 升级与回滚 | 停止 control（detached 可保留 runtime）→ 备份 `data/`（含 `master.key`）→ 安装新包 / 替换 zip 二进制与 `web/` → 启动 → 检查 `/api/v1/health`、管理端、热接管；回滚 = 旧包 + 恢复 `data/`；同时升级两个 systemd 服务；跨版本 SQLite 反向兼容未验证 | 手工（按 `operations.md` §10） | 报告 `ACC-INSTALL-03`；`docs/operations.md` §10 | 未纳入本机运行（见报告） | 未本地验证 |
-| ACC-INSTALL-04 | 数据迁移 | 整目录迁移 `data/`（含 `master.key` 与 `state.json`）；`state.json` 仍承载计划任务（无 SQLite 表），缺失 / 损坏会丢计划；`master.key` 丢失后已加密字段不可恢复；Windows zip 迁移整目录复制；无显式 schema migration 框架（未验证） | 手工 + 静态 | 报告 `ACC-INSTALL-04`；`docs/operations.md` §4 | 见报告（如有迁移验证） | 未本地验证 |
+| ACC-INSTALL-04 | 数据迁移 | 整目录迁移 `data/`（含 `master.key` 与 `state.json`）；`state.json` 用于旧版首次导入，后续以数据库为准；`master.key` 丢失后已加密字段不可恢复；Windows zip 迁移整目录复制；无显式 schema migration 框架（未验证） | 手工 + 静态 | 报告 `ACC-INSTALL-04`；`docs/operations.md` §4 | 见报告（如有迁移验证） | 未本地验证 |
 | ACC-INSTALL-05 | MSI（可选） | `scripts/package-windows-msi.ps1` + WiX v3 为可选产物；缺 WiX 时 zip 仍生成且 CI 不失败；MSI 安装路径 / 服务注册 / 文件名未验证，不是门禁 | 静态 / 手工 | 报告 `ACC-INSTALL-05`；`packaging/windows/Cocktail.wxs` | 未验证（本环境不验 MSI） | 不适用 |
 
 ## 12. 明确未验证 / 延期项（不作为 AT-D 通过条件）
@@ -168,7 +168,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 | EXIT-04 | 自动化门禁通过：发布提交上的 CI `checks` 全绿（fmt、clippy、四包测试、WASM 插件构建、admin lint + build）；release 脚本单测通过；验收脚本在 Windows 上通过或所有失败均已解释 | CI 运行结果 + 报告 `ACC-ENV-02` |
 | EXIT-05 | Windows 本机验收覆盖冻结范围的关键路径：身份 / setup / 登录 / CSRF / 登出 / RBAC 负向、实例 CRUD、备份与世界导出的隔离不变量、恢复安全不变量（或明确接受的未覆盖原因）、process Unit 生命周期、Job 列表 / 状态、控制面重启持久化；报告结论为 `pass`，或 `conditional` 且附带维护者接受的未决项清单 | 验收报告结论 + `ACC-*` |
 | EXIT-06 | Linux 差异有明确结论：CI `ubuntu-latest` 检查在发布提交上通过（或维护者书面接受缺口）；未做 Linux 本地验收这一事实在报告、README 与发布说明中保留；aarch64 仍标注未实测 | CI 结果 + 报告 `ACC-LINUX-*` |
-| EXIT-07 | 安装 / 升级 / 迁移：Windows zip 或本机运行路径已验证；升级步骤（停 control → 备份 `data/` 含 `master.key` 与 `state.json` → 安装 / 替换 → 启动 → 检查 health / 管理端 / 热接管）与回滚步骤有记录；从 DP / DT 数据目录升级或迁移的结果已验证，或作为已接受风险由维护者书面接受并列入 AT 检查项（含跨版本 SQLite schema 迁移未验证、计划任务只存 `state.json` 的披露） | 报告 `ACC-INSTALL-*`、`ACC-CONT-04`；`operations.md` §10 |
+| EXIT-07 | 安装 / 升级 / 迁移：Windows zip 或本机运行路径已验证；升级步骤（停 control → 备份 `data/` 含 `master.key` 与 `state.json` → 安装 / 替换 → 启动 → 检查 health / 管理端 / 热接管）与回滚步骤有记录；从 DP / DT 数据目录升级或迁移的结果已验证，或作为已接受风险由维护者书面接受并列入 AT 检查项（含跨版本 SQLite schema 迁移未验证、旧版计划任务依赖 `state.json` 的披露） | 报告 `ACC-INSTALL-*`、`ACC-CONT-04`；`operations.md` §10 |
 | EXIT-08 | 明确未验证项（Docker / Podman、真实 JRE 下载与 `java -version` 校验、真实 MC 启动 / 停止、Linux 本地运行、netops 管理员路径、MSI）已逐项列入 `Known issues` / 已接受限制，**不得**写成已验证；Docker / Podman 与 MSI 不作为 AT-D 阻塞项 | 报告 + 发布说明 `Known issues` |
 | EXIT-09 | 文档与发布材料完整：README、docs 索引、development、operations、admin README、feature-freeze、acceptance 一致；`docs/acceptance-report.md` 就绪；`docs/releases/<AT 版本>.md` 在晋级发布前写好并通过脚本校验；发布说明含变更、已知问题、升级注意、批准行 | `ACC-DOCS-*`；发布脚本校验 |
 | EXIT-10 | 冻结纪律：AT-D 期间无非例外的新功能 / 破坏性变更 / 未记录的范围变更；所有例外在 `feature-freeze.md` 例外日志中登记并已复验；延期项未被静默删除 | `feature-freeze.md` §7、§8 |
@@ -190,7 +190,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 | LIM-06 | `units` 表是 `instances` 只读投影；P3b 未做 | 通用 Unit 不是独立主数据；实例不可经 Unit API 修改 | 后续版本线 |
 | LIM-07 | Unit 只读控制台，无创建 / 编辑表单；Driver 表单 / 依赖图 / 时间线（P7）未做 | 通用 Unit 管理依赖 API | 后续版本线 |
 | LIM-08 | Unit 仅 TCP 5s 就绪探针；重启 attempts 仅进程内存；无 HTTP / 进程级健康检查 | 健康判断有限，重启计数会清零 | 后续版本线 |
-| LIM-09 | 计划任务存储：`schedules` 及 `next_run` / `enabled` 只存 `data/state.json`（无 SQLite 表）；失败计数 / 健康状态仅进程内存 | `state.json` 缺失或损坏会丢计划任务；重启后失败计数清零；AT-D 已把 `state.json` 写入改为 tmp + rename 原子替换，但不等于 SQLite 级持久化；备份必须包含 `state.json` | 后续版本线（补 SQLite 表） |
+| LIM-09 | 计划任务配置和下次执行时间存于数据库，失败计数和健康状态在内存 | 旧版首次迁移依赖 state.json，重启清零失败计数 | AT 验证恢复与调度 |
 | LIM-10 | 文件上传 / 下载全量内存缓冲（body 上限 2 GiB）；世界下载读入内存后删除 | 大文件 OOM 风险 | 后续版本线 |
 | LIM-11 | 世界重置 API 无服务端确认、不自动备份；UI 已要求输入名称 | 直接 API 调用可误删世界 | 已知风险，文档提示 |
 | LIM-12 | 视频教程进度内存态、列表进度恒 0 | 教程进度不可靠 | 后续版本线 |
@@ -229,7 +229,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 **升级（AT-D 及其后）**
 
 1. 停止 `cocktail-control`（detached 模式下 `cocktail-runtime` 可继续运行实例）。
-2. 备份 `data/`，**必须包含 `master.key`**（丢失后已加密字段不可恢复）**与 `state.json`**（计划任务只存于此，缺失或损坏会丢计划任务）。
+2. 备份 `data/`，**必须包含 `master.key`**（丢失后已加密字段不可恢复）**与 `state.json`**（旧版首次导入依赖此文件）。
 3. Windows：替换 zip 内二进制与 `web/` 静态目录（或解压新包并迁移 `data/`）；Linux：安装新 deb / rpm。不要只替换二进制而保留旧 `web/`，否则可能出现新旧前端 / 后端不匹配。
 4. 启动服务，检查 `/api/v1/health`（版本、`status=ok`）、管理端可打开、实例热接管是否正常、`/events/ws` 是否正常。
 5. detached 建议同时重启 `cocktail-control` 与 `cocktail-runtime`，避免版本不一致（未验证）。
@@ -241,7 +241,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 
 **迁移**
 
-1. 整目录迁移 `data/`（含 `master.key`、`state.json`、`cocktail.db`、`instances/`、`backups/`、`exports/`）；`data/state.json` 不只是兼容快照——计划任务（`schedules` / `next_run` / `enabled`）只存于此，缺失或损坏会丢计划任务。
+1. 整目录迁移 `data/`（含 `master.key`、`state.json`、`cocktail.db`、`instances/`、`backups/`、`exports/`）；`data/state.json` 是 SQLite 兼容快照及旧计划任务首次导入来源，迁移后以数据库为准。
 2. 迁移后检查 `data/` 属主与 `master.key` 权限（Unix 0600；Windows 依赖 NTFS ACL 加固，未验证）。
 3. 从旧版（DP / DT）数据目录升级：需验证启动后 SQLite schema 兼容与数据可见；如本环境未执行，必须在验收报告中记为未验证 / 已接受风险，并列入 AT 检查项。
 

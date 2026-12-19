@@ -1,8 +1,6 @@
 # Cocktail 运维手册
 
-> 事实基线：2026-12-17 工作树（AT-D），依据 `.review/doc-audit.md`（下称"审计"）H/E/F 章、`.review/修复报告.md` 与打包脚本。
-> 标注约定：**未验证** = 静态可见但本轮未实测；**待确认** = 审计未逐行核对的目标环境细节。
-> 本手册不重复 [README](../README.md) 的功能与安全说明，只写部署、配置与排障。
+首次安装可直接使用[跨平台安装器](../README.md#快速开始)。本手册记录服务的启动方式、需要备份的数据和故障恢复步骤。文中 `data/` 表示实际数据根目录。设置了 `COCKTAIL_DATA_DIR` 时请替换成配置值。
 
 ## 1. 平台与产物
 
@@ -14,7 +12,7 @@
 
 - 打包入口：Linux `python3 scripts/package_linux.py`（deb/rpm，缺 `nfpm` 自动下载）；Windows `scripts/package-windows.ps1`（zip）、`scripts/package-windows-msi.ps1` + `packaging/windows/Cocktail.wxs`（WiX v3，CI 视为 optional）。
 - Linux 安装包 payload 至少包含 `cocktail-control`、`cocktail-init`、`cocktail-runtime` 三个二进制与管理端静态站点（`install-smoke.yml` 断言）。
-- 版本来源：发布流水线从 git tag 计算并注入 `Cargo.toml` / `admin/package.json` / `/health`；本地工作树 semver 为 `26.4.8-AT-D-01`（映射到产品版本 `26Q4.08.AT-D.01`），**不会自动跟随 tag**。当前阶段 AT-D；最新公开版本 `v26Q4.07.DT.01`，`v26Q4.08.AT-D.01` **尚未发布**（需维护者在 Actions 手动发布，见 [development.md](./development.md)）。
+- 用 `GET /api/v1/health` 的 `version` 和 `release` 核对运行版本。下载前在[发布页](https://github.com/CocktailMC/Cocktail/releases)核对标签、系统和架构。
 
 ## 2. Linux 安装与 systemd
 
@@ -51,15 +49,15 @@ sudo systemctl restart cocktail-runtime   # 会使由它监督的实例进入重
 cocktail-control stop-runtime
 ```
 
-- 数据目录为 `/var/lib/cocktail`（安装冒烟以此作为工作目录/数据根）。
+- 两个服务的工作目录都是 `/var/lib/cocktail`。未设置 `COCKTAIL_DATA_DIR` 时，相对路径 `data/` 对应 `/var/lib/cocktail/data/`。
 - 环境变量文件 `/etc/cocktail/cocktail.env` 由 systemd `EnvironmentFile=` 加载；修改后需 `systemctl restart` 才生效。
-- systemd 服务运行用户、`WorkingDirectory` 以 `packaging/systemd/` 单元文件为准（**待确认**）。
+- 如使用 systemd 覆盖配置，可执行 `systemctl show cocktail-control cocktail-runtime -p WorkingDirectory -p User` 核对实际工作目录和账号。
 
 ### 2.3 首次启动
 
-1. 启动服务后访问 `http://<host>:11011`。
-2. 未初始化时进入 setup 页，`POST /api/v1/setup` 创建最高管理员（superadmin）。
-3. 立即按 [安全文档](./security.md) 加固：改绑定地址、配 TLS 反代、设置 `COCKTAIL_COOKIE_SECURE=1`。
+1. 首次启动前限制管理端口的访问范围。在 `/etc/cocktail/cocktail.env` 设置 `COCKTAIL_BIND=127.0.0.1:11011`，重启控制面。
+2. 通过本机浏览器或 SSH 端口转发访问 <http://127.0.0.1:11011>，完成[数据库与管理员初始化](#首次部署数据库与主备切换)。
+3. 需要远程管理时，启用 HTTPS 反代和 WebSocket 转发，并按[安全手册](security.md)配置会话 Cookie。
 
 ## 3. Windows 安装
 
@@ -105,19 +103,11 @@ data/
   runtime.disabled       # stop-runtime 标记，阻止自动重拉
 ```
 
-迁移步骤（离线）：
+### 迁移到另一台主机
 
-```bash
-sudo systemctl stop cocktail-control cocktail-runtime
-sudo tar -C /var/lib -czf cocktail-data-$(date +%F).tar.gz cocktail
-# 目标机恢复后确保 master.key 权限 0600，属主与运行用户一致
-sudo systemctl start cocktail-runtime cocktail-control
-```
+先按第 9 节创建一致的备份。目标机应安装相同版本，并使用与原机一致的工作目录路径。检查两个服务的 `COCKTAIL_DATA_DIR` 和实例的绝对路径，确认运行账号有读写权限，再启动目标机。迁移期间保持原控制面停机，避免两个调度器同时执行计划任务。
 
-- 目录根可通过 `COCKTAIL_DATA_DIR` 改到其他路径。control、runtime 和插件宿主应使用相同的目录；systemd 的两个服务均读取 `/etc/cocktail/cocktail.env`。
-- 从旧版已设置 `COCKTAIL_DATA_DIR` 的部署升级时，数据库、状态、密钥、备份、日志等可能仍在默认 `data/`。先停止两个服务并备份，再将原数据合并到配置的目录，保留现有实例文件及数据库中的工作目录路径。确认旧数据迁移完成后再启动服务。
-- 升级旧版 SQLite 前备份 `data/state.json`，迁移完成后数据库保存计划任务；备份 `data/master.key`。外部数据库部署还需要备份服务端数据库及 `data/database.json`、`data/.database.key`。
-- **未验证**：跨版本 SQLite schema 迁移脚本（`db.rs` 启动时建表，未见显式 migration 框架）。
+旧版部署可能把实例放在自定义目录，却仍将数据库、状态和密钥写入原工作目录的 `data/`。迁移前对照两处内容，分别留存原件。若原有面板出现首次部署向导，先停止服务，检查是否指向了空目录。
 
 ### 首次部署数据库与主备切换
 
@@ -128,13 +118,31 @@ postgresql://cocktail:<password>@db-primary:5432/cocktail?sslmode=verify-full
 mysql://cocktail:<password>@db-primary:3306/cocktail?ssl-mode=verify_identity
 ```
 
-密码若包含 URL 保留字符，需要进行 URL 百分号编码。连接检测通过后，安装向导初始化数据库表、写入集群标识并创建管理员。已有初始化数据的数据库禁止重复初始化；已有 SQLite 部署升级时沿用原数据库，跨引擎迁移需要安排离线数据迁移。
+将示例中的用户名、密码、主机和库名替换为实际值。密码中的 `@`、`/`、`#` 等保留字符需要百分号编码。上面的 TLS 示例要求客户端信任证书链且主机名匹配证书。
 
-要启用数据库冗余，填入主库和备库连接地址，两个地址应连接同一个数据库集群、同名数据库。部署时主库必须可写，备库必须只读且复制主库的数据。Cocktail 在初始化时等待备库同步集群标识；连接池每次分配连接时检查可写状态和集群身份。主库不可用或失去写入角色后，连接池会尝试已晋升并同步的备库。已经开始的事务留在原连接，失败后由调用者重新发起操作，避免重复执行数据库写入；切换后不会在旧主库恢复连接时主动抢回写入角色。
+1. 如需主备，请先在数据库侧配置复制、故障晋升和旧主库隔离。两端使用不同主机或端口，库名相同。向导要求主库可写、备库只读。
+2. 选择“检测并继续”确认连接角色。点击“安装并进入”后，控制面在主库创建表并写入集群标识，配置备库时还会等待标识复制。若提示同步失败，先检查复制延迟、目标库名和备库查询权限。
+3. 初始化后查看健康接口。外部库部署的 `database.json` 和 `.database.key` 必须配套保存。已配置外部库但尚未创建管理员时，重新打开向导可继续使用当前库。
+4. 已初始化的 SQLite 部署升级时会沿用原文件。跨引擎迁移需要单独导出、转换和校验数据。首次部署向导只负责初始化。
 
-主备复制、旧主库隔离与故障晋升由数据库高可用系统提供，例如 PostgreSQL 的 Patroni 管理集群或 MySQL InnoDB Cluster。请配置合适的同步复制策略以满足数据丢失容忍度。SQLite 是单机数据库，应使用 SQLite 在线备份或冗余文件系统；应用层自动主备切换用于 PostgreSQL / MySQL。数据库冗余不等同于 control/runtime 多实例高可用。
+#### 验证故障切换
 
-`/api/v1/health` 返回 `database_kind`、`database_redundant` 和 `database_endpoint`（`primary`、`standby` 或 `local`）。配置凭据加密保存于数据目录，迁移外部数据库部署时需将配置、配置密钥与数据库备份一起保存。
+在隔离环境中先创建一条可核对的记录，再通过数据库集群管理工具执行受控切换。切换期间持续检查健康接口。
+
+```bash
+curl -fsS http://127.0.0.1:11011/api/v1/health
+```
+
+| 字段 | 如何判断 |
+|---|---|
+| `status` | `ok` 表示面板与管理员状态可读。数据库读取失败时可能返回 HTTP 200 和 `degraded`，监控应解析响应体。 |
+| `database_kind` | `postgresql`、`mysql` 或 `sqlite`。 |
+| `database_redundant` | `true` 表示配置了备库地址。复制延迟和备库健康需在数据库侧监控。 |
+| `database_endpoint` | `primary` / `standby` 对应向导里的两个地址，`local` 表示 SQLite。晋升后显示 `standby` 表示当前写入配置的第二个地址。 |
+
+确认新主库可写后，核对原记录，再保存并重新读取一项测试修改。连接池在分配连接时校验集群身份与可写状态，切换后将地址选择记录到 `database-writer.json`。旧主库恢复时，控制面会继续使用当前可写节点。
+
+切换期间，已开始的事务可能失败。控制面不会自动重放事务。请求超时后先查询操作结果，确认尚未执行再重试。异步复制可能有数据延迟，集群标识只能证明身份。若两端都不可写，先恢复数据库写入角色，再检查控制面日志。启动阶段无法建立连接池时，恢复数据库后还需重新启动控制面。
 
 ## 5. 环境变量全表
 
@@ -216,35 +224,32 @@ mysql://cocktail:<password>@db-primary:3306/cocktail?ssl-mode=verify_identity
 - 恢复流程：要求实例已停止，并再做一次运行时观测确认无存活进程；先创建**恢复前自动快照**（快照失败则取消恢复；工作目录不存在时跳过并告警；快照不裁剪保留数，可能增加磁盘占用；快照不会覆盖被恢复的那个备份），随后先完整解压到 `.cocktail/tmp` staging → 旧目录改名 `.pre-restore-<ts>` → 原子替换 → 失败回滚；损坏备份失败时原 workdir 保留。该流程的实际验证状态见 [acceptance-report.md](./acceptance-report.md)，未见验收证据前不要当作已保证。
 - 限制：仅本地 zip，无 S3/WebDAV；上传/下载当前全量读入内存（body 上限 2 GiB），大文件注意内存峰值；世界重置 API 直接删除目录、无服务端确认（管理端要求输入名称确认），删除前请先备份；世界导入先完整解压再原子替换，损坏 zip 不会先删旧世界。
 
-### 9.2 整机备份（运维功能）
+### 9.2 整机备份与恢复
+
+1. 记录版本、工作目录、数据根目录与外部挂载位置。停止实例和其他写入任务，再停止控制面与运行时。仅停止控制面时，独立运行时可能仍在写文件。
+2. 备份完整数据根目录，包含隐藏文件、`master.key`、实例文件和备份。把目录外的实例工作区、服务配置和环境文件一起纳入备份。
+3. SQLite 采用停机复制，保留同目录的 WAL 文件。PostgreSQL / MySQL 另用数据库工具制作同一停机窗口的备份，记录恢复点，并保存 `database.json`、`.database.key` 和已有的 `database-writer.json`。
+4. 在隔离环境恢复并检查管理员登录、实例列表、计划任务及其下次执行时间。验证外部数据库时使用隔离的数据库副本，避免演练环境接入线上写库。
+
+以下命令适用于使用默认目录的 Linux 系统包。先完成实例停机，再在备份目录执行。归档包含密钥，应限制访问。
 
 ```bash
 sudo systemctl stop cocktail-control cocktail-runtime
-sudo tar -C /var/lib -czf cocktail-full-$(date +%F).tar.gz cocktail
-sudo systemctl start cocktail-runtime cocktail-control
+sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc/cocktail
 ```
 
-- 必须包含 `data/master.key`；旧版升级还需要 `data/state.json`。外部数据库需使用相应数据库的备份工具，并保留 `data/database.json` 与 `data/.database.key`。
-- 热备份不可靠：SQLite 需用 `sqlite3 data/cocktail.db ".backup ..."` 或停机复制。
-- 恢复后检查 `data/` 属主与 `master.key` 权限（Unix 0600）。
+完成数据库和外部目录备份后，执行 `sudo systemctl start cocktail-runtime cocktail-control`。恢复时先还原数据库、文件和权限，再启动服务。Unix 上检查密钥文件权限和属主。
 
 ## 10. 升级与回滚
 
-**升级到 AT-D（`26Q4.08.AT-D.01`）**：本版本是 AT-D 开发者验收版，不是 GA；升级前先读 [releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md) 的 `Upgrade notes`。本版本没有显式 SQLite schema 迁移脚本；跨版本 schema 反向兼容未验证，升级 / 回滚前必须备份 `data/`（含 `master.key` 与 `state.json`）。升级后 `/api/v1/health` 应显示 `26Q4.08.AT-D.01` / release `26Q4`。
-
-1. 停止 `cocktail-control`（detached 模式下 `cocktail-runtime` 可继续跑实例）。
-2. 备份 `data/`（含 `master.key` 与 `state.json`；计划任务只存于 `state.json`）。
-3. 安装新版本包（deb/rpm）或替换 zip 内二进制与 `web/` 静态目录。
-4. 启动服务，检查 `/api/v1/health` 的版本与 `status=ok`、管理端可打开、实例热接管是否正常。
-5. 回滚：装回旧版本包 + 恢复备份的 `data/`；**未验证**：跨版本 SQLite 反向兼容性。
-
-注意：
-
-- 只替换二进制而不替换 `web/` 会出现新旧前端/后端不匹配（API 变更时页面报错）。
-- detached manager 版本与 control 不一致时行为未验证；升级建议同时重启两个服务。
-- 升级到 AT-D 的行为变化（Cookie 变为 HttpOnly + SameSite=Strict、关闭 / 重绑 2FA 需密码 + TOTP、插件 Token 降权、`fleet/bulk` 删除需 `settings`、世界导出 / 下载改落 `data/exports/`、备份恢复要求实例已停止并先做快照、计划任务仍只存 `state.json` 等）见发布说明的 `Upgrade notes`；升级前先核对自动化脚本与插件。
+1. 阅读目标版本的升级说明，记录旧版本并保存对应制品。按第 9 节备份后保持服务停机。
+2. 便携版用原安装根目录重新运行安装器，系统版用对应包管理器升级。控制面、运行时和 `web/` 应来自同一版本。
+3. 启动服务并核对健康接口、登录、实例状态与计划任务。旧版 SQLite 首次迁移会读取 `state.json` 中的计划任务，后续以数据库为准。
+4. 如果升级失败，停止新版服务，恢复同一备份时间点的数据库、数据目录、配置和旧版程序，再启动验证。跨版本表结构的反向兼容性尚未验证。
 
 ## 11. 日志与排障
+
+运行时按字节分块读取日志，单行超过 64 KiB 时截断并追加 `[truncated]`。插件宿主的 HTTP 请求响应体上限为 16 MiB，Spiget 图标直连下载上限为 2 MiB。便携安装器解压 ZIP 或 TAR.GZ 时，最多接受 100,000 个条目，累计解压大小上限为 4 GiB。
 
 | 日志 | 位置 | 用途 |
 |---|---|---|
@@ -269,7 +274,7 @@ sudo systemctl start cocktail-runtime cocktail-control
 | 容器 Unit 启动即失败 | `workdir` 用了相对路径被当 bind mount | 改成绝对路径（**未实测**） |
 | Windows 网络功能报错 | 未以管理员运行 | 以管理员身份启动；IPv6 踢连接本就缺失 |
 | Windows 密钥文件担心可读 | 仅 Unix 设 0600，Windows 无 ACL | 依赖 NTFS 目录权限加固（**未验证**） |
-| 面板 503 `db_unavailable` | SQLite 连接池不可用/文件被锁 | 检查磁盘空间、文件权限、是否有第二个进程写同一 DB |
+| 面板 503 `db_unavailable` | 连接池繁忙或数据库查询失败 | 保留当前会话。SQLite 检查文件权限、空间和锁，外部库检查网络、可写角色和集群标识。 |
 | 节点显示在线但操作无响应 | 心跳无超时、命令丢失 | 重启 agent；注意 agent 重启不会 adopt 运行中实例（已知缺陷） |
 
 ## 12. 权限与运行身份
@@ -286,5 +291,9 @@ sudo systemctl start cocktail-runtime cocktail-control
 - API 调用：[api.md](./api.md)
 - 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
 - 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
-- 本版本升级注意：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)
+- 本版本升级注意：[releases/26Q4.08.AT.01.md](./releases/26Q4.08.AT.01.md)
 - 项目总览：[../README.md](../README.md)
+
+### 早期 SQLite 升级检查
+
+若 instances 仅含 id、name、kind、created_at 四列，空表会保留为 instances_legacy_metadata 并创建当前表。非空表不能还原启动参数，服务会拒绝启动。保持旧库离线副本，使用旧版核对完整实例配置后再迁移，不要手工删除记录。迁移旧版逐事件登录记录时保留 login_attempts_legacy_events。升级失败时恢复整套旧版离线备份。

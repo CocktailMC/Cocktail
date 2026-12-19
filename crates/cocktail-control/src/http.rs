@@ -343,6 +343,37 @@ pub async fn download_to_path(
     Ok(r.written)
 }
 
+pub async fn bounded_body(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> anyhow::Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        anyhow::bail!("response exceeds {limit} bytes");
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        anyhow::ensure!(
+            chunk.len() <= limit - body.len(),
+            "response exceeds {limit} bytes"
+        );
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn response_limit_without_content_length() {
+    for (limit, accepted) in [(5, true), (4, false)] {
+        let response = axum::http::Response::new(reqwest::Body::from("hello"));
+        let result = bounded_body(response.into(), limit).await;
+        assert_eq!(result.is_ok(), accepted);
+    }
+}
+
 pub async fn download_vec(
     client: &reqwest::Client,
     url: &str,

@@ -45,7 +45,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd='pg_isready -U cocktail -d cocktail'
+          --health-cmd="pg_isready -U cocktail -d cocktail"
           --health-interval=5s --health-timeout=5s --health-retries=15
       mysql:
         image: mysql:8.4
@@ -57,7 +57,7 @@ jobs:
         ports:
           - 3306:3306
         options: >-
-          --health-cmd='mysqladmin ping -h 127.0.0.1 --silent'
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --silent"
           --health-interval=5s --health-timeout=5s --health-retries=20
     env:
       COCKTAIL_TEST_POSTGRES_URL: postgresql://cocktail:cocktail-test@127.0.0.1:5432/cocktail

@@ -1,6 +1,27 @@
 # 开发指南
 
-本文覆盖本地构建、运行、测试、lint、CI、打包、版本号与发布流程。事实来源为当前工作树（AT-D，2026-12-17）、`.review/doc-audit.md`（2026-12-13）与 `.review/修复报告.md`；**CI 命令来自 workflow 定义，本轮环境未实际执行**，绿/红状态以 Actions 运行结果与 [acceptance-report.md](./acceptance-report.md) 为准。
+从仓库根目录运行命令。开发时可分别启动控制面和管理端，验证完整安装流程时使用 `--source-dir .` 构建当前工作树。
+
+## 提交前检查
+
+```bash
+cargo fmt --all -- --check
+cargo check --locked --workspace --all-targets
+cargo test --locked -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit --lib
+npm --prefix admin ci
+npm --prefix admin run lint
+npm --prefix admin run build
+python3 scripts/test_install.py
+```
+
+Windows 可用 `py -3 scripts/test_install.py`。普通 Rust 测试跳过真实数据库用例。使用可丢弃的专用空库运行以下测试，它们会创建表、管理员和业务数据。分别通过环境变量 `COCKTAIL_TEST_POSTGRES_URL` 和 `COCKTAIL_TEST_MYSQL_URL` 提供连接串。服务版本与准备步骤见 [CI 配置](../.github/workflows/checks.yml)。
+
+```bash
+cargo test --locked -p cocktail-control --lib db_config::tests::postgres_integration -- --ignored --exact
+cargo test --locked -p cocktail-control --lib db_config::tests::mysql_integration -- --ignored --exact
+```
+
+物理主备测试 `postgres_physical_failover` 会停止主库并晋升备库，需另建隔离集群。测试所需的目录、连接串和 `pg_ctl` 路径见[测试实现](../crates/cocktail-control/src/db_config.rs)。
 
 ## 工具链
 
@@ -17,12 +38,14 @@
 ## 本地构建与运行
 
 ```powershell
-# 控制面（default-run = cocktail-control），默认监听 0.0.0.0:11011
+# 终端一
+$env:COCKTAIL_BIND = '127.0.0.1:11011'
+cargo build --locked -p cocktail-init --bins
 cargo run -p cocktail-control
 
 # 管理端开发服务器（另开终端）
 cd admin
-npm install
+npm ci
 npm run dev
 ```
 
@@ -115,21 +138,21 @@ SHA256SUMS
 
 ## 版本号
 
-AT-D 工作树的版本口径：
+AT 工作树的版本口径：
 
 | 位置 | 值 | 说明 |
 |:---|:---|:---|
-| `Cargo.toml` `[workspace.package] version` | `26.4.8-AT-D-01` | Cargo 可接受的 semver；`Cargo.lock` 同步 |
-| `admin/package.json` / `admin/package-lock.json` 根 `version` | `26.4.8-AT-D-01` | 与 workspace 一致 |
-| 产品版本（`/api/v1/health`、发布 tag / 标题） | `26Q4.08.AT-D.01` | `YYQn.MAJOR.STAGE.MINOR`，release 为 `26Q4` |
-| 发布 tag | `v26Q4.08.AT-D.01` | 不含构建号 |
-| 制品文件名 | `Cocktail.26Q4.08.AT-D.01+B<run_number>.*` | 构建号只出现在文件名 / 二进制 |
+| `Cargo.toml` `[workspace.package] version` | `26.4.8-AT-01` | Cargo 可接受的 semver；`Cargo.lock` 同步 |
+| `admin/package.json` / `admin/package-lock.json` 根 `version` | `26.4.8-AT-01` | 与 workspace 一致 |
+| 产品版本（`/api/v1/health`、发布 tag / 标题） | `26Q4.08.AT.01` | `YYQn.MAJOR.STAGE.MINOR`，release 为 `26Q4` |
+| 发布 tag | `v26Q4.08.AT.01` | 不含构建号 |
+| 制品文件名 | `Cocktail.26Q4.08.AT.01+B<run_number>.*` | 构建号只出现在文件名 / 二进制 |
 
-- 工作树 semver 到产品版本的映射：`YYQn.MAJOR.STAGE.MINOR` ↔ `YY.Q.MAJOR-STAGE-MINOR`，例如 `26Q4.08.AT-D.01` ↔ `26.4.8-AT-D-01`；`/api/v1/health` 与 `release_check` 按此解析 `AT-D` / `BT-D` / `RC-D` 与 minor ID。
+- 工作树 semver 到产品版本的映射：`YYQn.MAJOR.STAGE.MINOR` ↔ `YY.Q.MAJOR-STAGE-MINOR`，例如 `26Q4.08.AT.01` ↔ `26.4.8-AT-01`；`/api/v1/health` 与 `release_check` 按此解析 `AT-D` / `BT-D` / `RC-D` 与 minor ID。
 - 管理端构建时由 `vite.config.ts` 注入 `__APP_VERSION__`（来自 `package.json`）与 `__BUILD_TAG__`（`git describe --tags --always`）；About 页展示规范产品版本，不直接把未格式化 semver 当产品版本。
 - 发布版本由 `scripts/release/cocktail_release.py` 计算，格式为 `YYQn.MAJOR.STAGE.MINOR+BUILD`（规则见 `scripts/release/rules.toml`，tag 前缀 `v`）。
 - 发布流水线在打包前调用 `cocktail_release.py set-version`，把版本写回 `Cargo.toml` 与 `admin/package.json`（`to_semver` 保留阶段与小版本号）；`scripts/release/README.md` 已同步为“**会写回** Cargo.toml / package.json”，不再保留“不写回 Cargo.toml”的旧说法。
-- 本地工作树不会自动跟随 tag；发布注入发生在 CI 打包阶段。**AT-D 的 `v26Q4.08.AT-D.01` 尚未发布**（最新公开 tag 为 `v26Q4.07.DT.01`），不要让文档暗示该 tag 已存在。
+- 发布流水线在打包阶段注入版本号。本地工作树版本与可下载标签分别核对。
 
 ## 发布流程
 
@@ -139,17 +162,17 @@ AT-D 工作树的版本口径：
 2. `checks` 通过后执行 `plan`：
    - 自动模式（push `main`）只在满足规则时发布：`rules.toml` 要求至少 2 个计入的合并 PR，且改动命中控制面/管理端/插件/打包；纯 Markdown、`design/**`、`docs/**`、`.github/**`、`logo.png`、`logo.ai` 不计入；带 `release:skip` / `dt:skip` 标签的 PR 不计入；一次流水线最多发一个 DT。自动阶段只允许 `DT`。
    - 手动模式（`--mode manual --stage <stage> --bump major|minor --minor NN`）发布 DP/AT-D/AT/BT-D/BT/RC-D/RC/GA/HF/LTS；`bump=minor` 要求本季度已有该阶段，否则失败。
-3. **发布说明源文件**：非 DT 阶段必须存在 `docs/releases/<version-base>.md`（例如 `docs/releases/26Q4.08.AT-D.01.md`），否则 `plan` 失败。该文件整篇作为 GitHub Release 正文；首行必须是 H1（如 `# Cocktail Manager 26Q4.08.AT-D.01`），且含 H2 小节 `## Changes`、`## Known issues`、`## Upgrade notes`（`## Approval` 可选但推荐）；其余小节保留。DT 自动发布在无该文件时使用脚本生成的说明，有文件时覆盖并校验。AT-D 的说明文件已写好：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)。
+3. **发布说明源文件**：非 DT 阶段必须存在 `docs/releases/<version-base>.md`（例如 `docs/releases/26Q4.08.AT.01.md`），否则 `plan` 失败。该文件整篇作为 GitHub Release 正文；首行必须是 H1（如 `# Cocktail Manager 26Q4.08.AT.01`），且含 H2 小节 `## Changes`、`## Known issues`、`## Upgrade notes`（`## Approval` 可选但推荐）；其余小节保留。DT 自动发布在无该文件时使用脚本生成的说明，有文件时覆盖并校验。AT 的说明文件已写好：[releases/26Q4.08.AT.01.md](./releases/26Q4.08.AT.01.md)。
 4. `package-linux` 与 `package-windows` 注入版本并打包，`publish` 生成 `SHA256SUMS` 并创建 GitHub Release；已存在的 tag 不会被覆盖。
-5. 新 tag 形如 `v26Q4.08.AT-D.01`，文件名额外带 `+B<build>`。发布后抽查资产大小与校验和，不替换已上传文件。
+5. 新 tag 形如 `v26Q4.08.AT.01`，文件名额外带 `+B<build>`。发布后抽查资产大小与校验和，不替换已上传文件。
 
-**发布 AT-D（待维护者执行，尚未发生）**：在 Actions 手动运行 **DT release**，`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`，检查通过且发布说明校验通过后由 `publish` 创建 `v26Q4.08.AT-D.01`。CI 不会自动创建该版本；AT-D 入口已获维护者批准（2026-12-17），但当前不存在 `v26Q4.08.AT-D.01` tag / Release。
+AT 发布由维护者手动触发，版本标记与发布说明校验规则见[发布工具说明](../scripts/release/README.md)。
 
 本地试算与校验（不访问 GitHub）：
 
 ```bash
 python3 scripts/release/test_cocktail_release.py
-python3 scripts/release/cocktail_release.py validate '26Q4.08.AT-D.01+B1842'
+python3 scripts/release/cocktail_release.py validate '26Q4.08.AT.01+B1842'
 python3 scripts/release/cocktail_release.py plan --mode auto --build-id 12 \
   --now 2026-10-04T00:00:00Z --fixture path/to/prs.json
 ```
@@ -165,5 +188,5 @@ python3 scripts/release/cocktail_release.py plan --mode auto --build-id 12 \
 - 发布产物与安装：[../README.md](../README.md)、[operations.md](./operations.md)
 - 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
 - 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
-- 本版本发布说明：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)
+- 本版本发布说明：[releases/26Q4.08.AT.01.md](./releases/26Q4.08.AT.01.md)
 - 审计事实与未验证项：`.review/doc-audit.md`

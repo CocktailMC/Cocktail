@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use sysinfo::{Pid, ProcessesToUpdate, System};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 use tokio::sync::{Mutex, broadcast, mpsc};
 use tracing::{error, info, warn};
@@ -412,8 +412,73 @@ fn build_command(
     Ok(cmd.spawn()?)
 }
 
+const MAX_LOG_LINE: usize = 64 * 1024;
+
+#[derive(Default)]
+struct LogBuffer {
+    bytes: Vec<u8>,
+    truncated: bool,
+}
+
+impl LogBuffer {
+    fn append(&mut self, part: &[u8]) {
+        let count = part.len().min(MAX_LOG_LINE - self.bytes.len());
+        self.bytes.extend_from_slice(&part[..count]);
+        self.truncated |= count < part.len();
+    }
+
+    fn finish(&mut self) -> String {
+        let bytes = self.bytes.strip_suffix(b"\r").unwrap_or(&self.bytes);
+        let mut line = String::from_utf8_lossy(bytes).into_owned();
+        if self.truncated {
+            line.push_str(" [truncated]");
+        }
+        self.bytes.clear();
+        self.truncated = false;
+        line
+    }
+
+    async fn consume(
+        &mut self,
+        input: &[u8],
+        stream: &str,
+        instance_id: &str,
+        events: &broadcast::Sender<InstanceEvent>,
+        live: &Mutex<LiveStats>,
+        skip_empty: bool,
+    ) {
+        for part in input.split_inclusive(|byte| *byte == b'\n') {
+            let Some(content) = part.strip_suffix(b"\n") else {
+                self.append(part);
+                continue;
+            };
+            self.append(content);
+            let line = self.finish();
+            if skip_empty && line.is_empty() {
+                continue;
+            }
+            let parsed = util::parse_game_stats(&line);
+            {
+                let mut g = live.lock().await;
+                util::merge_game_stats(&mut g.game, &parsed);
+                if util::minecraft_ready(&line) {
+                    g.ready = true;
+                }
+            }
+            let _ = events.send(InstanceEvent::Log {
+                instance_id: instance_id.to_owned(),
+                line: LogLine {
+                    ts: Utc::now(),
+                    stream: stream.to_owned(),
+                    line,
+                },
+            });
+        }
+    }
+}
+
 async fn pipe_lines<R>(
-    reader: R,
+    mut reader: R,
     stream: String,
     instance_id: String,
     events: broadcast::Sender<InstanceEvent>,
@@ -421,24 +486,20 @@ async fn pipe_lines<R>(
 ) where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let parsed = util::parse_game_stats(&line);
-        {
-            let mut g = live.lock().await;
-            util::merge_game_stats(&mut g.game, &parsed);
-            if util::minecraft_ready(&line) {
-                g.ready = true;
+    let mut buffer = LogBuffer::default();
+    let mut chunk = [0; 8192];
+    while let Ok(n) = reader.read(&mut chunk).await {
+        if n == 0 {
+            if !buffer.bytes.is_empty() {
+                buffer
+                    .consume(b"\n", &stream, &instance_id, &events, &live, false)
+                    .await;
             }
+            break;
         }
-        let _ = events.send(InstanceEvent::Log {
-            instance_id: instance_id.clone(),
-            line: LogLine {
-                ts: Utc::now(),
-                stream: stream.clone(),
-                line,
-            },
-        });
+        buffer
+            .consume(&chunk[..n], &stream, &instance_id, &events, &live, false)
+            .await;
     }
 }
 
@@ -1013,14 +1074,14 @@ async fn follow_file(
     live: Arc<Mutex<LiveStats>>,
     mut stop_rx: mpsc::Receiver<()>,
 ) {
-    use tokio::io::AsyncReadExt;
     let mut offset = 0u64;
     if from_end {
         if let Ok(meta) = std::fs::metadata(&path) {
             offset = meta.len();
         }
     }
-    let mut buf = String::new();
+    let mut buf = LogBuffer::default();
+    let mut chunk = vec![0; 256 * 1024];
     loop {
         tokio::select! {
             _ = stop_rx.recv() => break,
@@ -1031,6 +1092,7 @@ async fn follow_file(
                 let Ok(meta) = file.metadata().await else { continue };
                 let len = meta.len();
                 if len < offset {
+                    buf = LogBuffer::default();
                     offset = 0;
                 }
                 if len == offset {
@@ -1039,38 +1101,9 @@ async fn follow_file(
                 if tokio::io::AsyncSeekExt::seek(&mut file, std::io::SeekFrom::Start(offset)).await.is_err() {
                     continue;
                 }
-                let mut chunk = Vec::new();
-                if file.read_to_end(&mut chunk).await.is_err() {
-                    continue;
-                }
-                offset = len;
-                buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(idx) = buf.find('\n') {
-                    let mut line = buf[..idx].to_string();
-                    buf = buf[idx + 1..].to_string();
-                    if line.ends_with('\r') {
-                        line.pop();
-                    }
-                    if line.is_empty() {
-                        continue;
-                    }
-                    let parsed = util::parse_game_stats(&line);
-                    {
-                        let mut g = live.lock().await;
-                        util::merge_game_stats(&mut g.game, &parsed);
-                        if util::minecraft_ready(&line) {
-                            g.ready = true;
-                        }
-                    }
-                    let _ = events.send(InstanceEvent::Log {
-                        instance_id: instance_id.clone(),
-                        line: LogLine {
-                            ts: Utc::now(),
-                            stream: stream.clone(),
-                            line,
-                        },
-                    });
-                }
+                let Ok(n) = file.read(&mut chunk).await else { continue };
+                offset += n as u64;
+                buf.consume(&chunk[..n], &stream, &instance_id, &events, &live, true).await;
             }
         }
     }
@@ -1190,6 +1223,17 @@ async fn metric_ticker(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn log_buffer_bounds_and_preserves_split_utf8() {
+        let mut buf = super::LogBuffer::default();
+        buf.append(&vec![b'x'; super::MAX_LOG_LINE + 1]);
+        assert_eq!(buf.bytes.len(), super::MAX_LOG_LINE);
+        assert!(buf.finish().ends_with("[truncated]"));
+        buf.append(&[0xe2]);
+        buf.append(&[0x82, 0xac, 13]);
+        assert_eq!(buf.finish(), "\u{20ac}");
+    }
+
     use super::wrap_script_command;
 
     fn args(list: &[&str]) -> Vec<String> {

@@ -88,6 +88,41 @@ pub(crate) fn restrict_db_files(path: &Path) {
     }
 }
 
+// Pre-snapshot databases used metadata-only instances and one row per failed login.
+// Keep the old tables for recovery. Never guess a launch configuration from a name.
+fn migrate_sqlite_schema(conn: &Connection, schema: &str) -> rusqlite::Result<()> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let columns = |table: &str| -> rusqlite::Result<Vec<String>> {
+        let mut stmt = tx.prepare(&format!("PRAGMA table_info({table})"))?;
+        stmt.query_map([], |row| row.get(1))?.collect()
+    };
+    let instances = columns("instances")?;
+    if !instances.is_empty() && !instances.iter().any(|c| c == "payload") {
+        let populated: bool =
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM instances)", [], |r| r.get(0))?;
+        if populated || instances != ["id", "name", "kind", "created_at"] {
+            return Err(rusqlite::Error::InvalidParameterName(
+                "legacy instances missing payload: back up data and migrate instance configurations with the previous version before upgrading".into(),
+            ));
+        }
+        tx.execute_batch("ALTER TABLE instances RENAME TO instances_legacy_metadata")?;
+    }
+    let attempts = columns("login_attempts")?;
+    let legacy_attempts = attempts == ["id", "username", "at"];
+    if legacy_attempts {
+        tx.execute_batch("ALTER TABLE login_attempts RENAME TO login_attempts_legacy_events")?;
+    }
+    tx.execute_batch(schema)?;
+    if legacy_attempts {
+        tx.execute_batch("INSERT INTO login_attempts(username, fails, first_at)
+            SELECT username, COUNT(*), MIN(at) FROM login_attempts_legacy_events GROUP BY username COLLATE NOCASE")?;
+    }
+    ensure_column(&tx, "audit_log", "instance_id", "TEXT")?;
+    ensure_column(&tx, "audit_log", "actor", "TEXT NOT NULL DEFAULT 'legacy'")?;
+    ensure_column(&tx, "audit_log", "detail", "TEXT NOT NULL DEFAULT ''")?;
+    tx.commit()
+}
+
 pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     let schema = r#"
         CREATE TABLE IF NOT EXISTS panel_settings (
@@ -352,7 +387,7 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         );
         "#;
     if conn.kind() == DatabaseKind::Sqlite {
-        conn.execute_batch(schema)?;
+        migrate_sqlite_schema(conn, schema)?;
     } else {
         migrate_server_schema(conn, schema)?;
     }
@@ -2216,4 +2251,49 @@ pub fn aggregate_leaderboard(
         out.push(row?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod legacy_schema {
+    use super::*;
+    const OLD: &str = "CREATE TABLE instances(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL);
+        CREATE TABLE login_attempts(id INTEGER PRIMARY KEY, username TEXT NOT NULL, at TEXT NOT NULL);
+        CREATE TABLE audit_log(id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL);";
+    #[test]
+    fn upgrade_and_reopen() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(OLD).unwrap();
+        db.execute_batch(
+            "INSERT INTO login_attempts VALUES (1,'Alice','2026-01-01'),(2,'alice','2026-01-02');
+            INSERT INTO audit_log VALUES(1,'2026-01-01','login')",
+        )
+        .unwrap();
+        migrate(&db).unwrap();
+        migrate(&db).unwrap();
+        assert!(load_instances(&db).unwrap().is_empty());
+        assert_eq!(login_attempts(&db, "ALICE").unwrap().0, 2);
+        let actor: String = db
+            .query_row("SELECT actor FROM audit_log WHERE id=1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(actor, "legacy");
+        db.execute("INSERT INTO instances VALUES ('a','local','{}')", [])
+            .unwrap();
+    }
+    #[test]
+    fn populated_metadata_is_preserved() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(OLD).unwrap();
+        db.execute_batch("INSERT INTO instances VALUES ('a','keep','game','2026')")
+            .unwrap();
+        assert!(
+            migrate(&db)
+                .unwrap_err()
+                .to_string()
+                .contains("missing payload")
+        );
+        let name: String = db
+            .query_row("SELECT name FROM instances", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(name, "keep");
+    }
 }

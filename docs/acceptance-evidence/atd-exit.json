@@ -1,0 +1,462 @@
+{
+  "date": "2026-12-19",
+  "run_id": "20261219-112127-9a43fc",
+  "summary": {
+    "pass_cases": 33,
+    "fail_cases": 0,
+    "skip_cases": 24,
+    "all_checks": 277,
+    "failed_checks": 0
+  },
+  "verdict": "pass",
+  "version": "26Q4.08.AT-D.01",
+  "cases": [
+    {
+      "id": "ACC-ENV-01",
+      "status": "PASS",
+      "checks": 7,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-ENV-03",
+      "status": "PASS",
+      "checks": 7,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-ID-01",
+      "status": "PASS",
+      "checks": 9,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-ID-02",
+      "status": "PASS",
+      "checks": 19,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-ID-03",
+      "status": "PASS",
+      "checks": 3,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-04",
+      "status": "PASS",
+      "checks": 8,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-01",
+      "status": "PASS",
+      "checks": 8,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-02",
+      "status": "PASS",
+      "checks": 12,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-03",
+      "status": "PASS",
+      "checks": 4,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-05",
+      "status": "PASS",
+      "checks": 15,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-RBAC-01",
+      "status": "PASS",
+      "checks": 20,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-INST-01",
+      "status": "PASS",
+      "checks": 13,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-INST-02",
+      "status": "PASS",
+      "checks": 10,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-INST-03",
+      "status": "PASS",
+      "checks": 9,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-INST-05",
+      "status": "PASS",
+      "checks": 8,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-DATA-01",
+      "status": "PASS",
+      "checks": 8,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-DATA-02",
+      "status": "PASS",
+      "checks": 11,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-DATA-03",
+      "status": "PASS",
+      "checks": 11,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-DATA-05",
+      "status": "PASS",
+      "checks": 9,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-SCHED-01",
+      "status": "PASS",
+      "checks": 4,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-UNIT-01",
+      "status": "PASS",
+      "checks": 14,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-JOB-01",
+      "status": "PASS",
+      "checks": 7,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-UNIT-03",
+      "status": "PASS",
+      "checks": 7,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-UNIT-04",
+      "status": "PASS",
+      "checks": 5,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-UNIT-05",
+      "status": "PASS",
+      "checks": 5,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-DOCKER-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "no Docker/Podman available; container instance/Unit end-to-end not validated (deferred to BT-D)"
+      ]
+    },
+    {
+      "id": "ACC-DOCKER-02",
+      "status": "PASS",
+      "checks": 2,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-UPD-01",
+      "status": "PASS",
+      "checks": 3,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-COMM-01",
+      "status": "PASS",
+      "checks": 6,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-SCHED-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "automations not exercised by this script; covered by unit tests only"
+      ]
+    },
+    {
+      "id": "ACC-INST-04",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "WebSocket log/event streams not exercised by this stdlib-only script; REST /logs covered under ACC-INST-02"
+      ]
+    },
+    {
+      "id": "ACC-DATA-04",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "destructive world-reset UI confirmation requires manual/UI review; backend reset is covered only as a running-state negative under ACC-DATA-03"
+      ]
+    },
+    {
+      "id": "ACC-INSTALL-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "Windows zip packaging not run by this script; CI windows-smoke workflow is the packaging gate (not executed locally)"
+      ]
+    },
+    {
+      "id": "ACC-INSTALL-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "Linux packaging/CI install smoke not executable on Windows"
+      ]
+    },
+    {
+      "id": "ACC-INSTALL-03",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "upgrade/rollback runbook not executed by this script"
+      ]
+    },
+    {
+      "id": "ACC-INSTALL-04",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "whole data/ migration not executed by this script"
+      ]
+    },
+    {
+      "id": "ACC-INSTALL-05",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "MSI optional artifact not validated"
+      ]
+    },
+    {
+      "id": "ACC-JRE-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "no real JRE download/java -version validation in this environment"
+      ]
+    },
+    {
+      "id": "ACC-PLUG-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "content repository installs require external network and are not validated"
+      ]
+    },
+    {
+      "id": "ACC-PLUG-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "WASM plugin builds are a baseline check (scripts/build-wasm-plugins.ps1), not run by this script"
+      ]
+    },
+    {
+      "id": "ACC-NET-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "netops/fleet admin operations require administrator rights; not exercised"
+      ]
+    },
+    {
+      "id": "ACC-NET-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "firewall/permission prerequisite check is static/documentation review"
+      ]
+    },
+    {
+      "id": "ACC-COMM-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "tutorial progress is documented in-memory with known defects; not exercised"
+      ]
+    },
+    {
+      "id": "ACC-LINUX-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "no Linux host in this environment; CI workflow results are not executed locally"
+      ]
+    },
+    {
+      "id": "ACC-LINUX-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "Linux detached/systemd/e2e/install-smoke scripts cannot run on Windows"
+      ]
+    },
+    {
+      "id": "ACC-RBAC-03",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "rbac_matrix.sh is a Linux bash script; not run on Windows"
+      ]
+    },
+    {
+      "id": "ACC-DOCS-01",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "docs link/version consistency reviewed separately by docs owner/Lead/QA, not by this script"
+      ]
+    },
+    {
+      "id": "ACC-DOCS-03",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "release notes validity validated by scripts/release tests, not by this script"
+      ]
+    },
+    {
+      "id": "ACC-DOCS-04",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "no-over-claiming review is a documentation review, not a runtime check"
+      ]
+    },
+    {
+      "id": "ACC-ENV-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "baseline cargo fmt/clippy/tests/WASM/admin build are run separately (see report ACC-ENV-02)"
+      ]
+    },
+    {
+      "id": "ACC-ID-04",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "release_check parse/order unit tests are part of the cargo test baseline (see report ACC-ID-04)"
+      ]
+    },
+    {
+      "id": "ACC-CONT-02",
+      "status": "SKIP",
+      "checks": 0,
+      "failed": [],
+      "skips": [
+        "hot reattach of a live process needs an abrupt control-only kill and was not exercised by the default script path (see report ACC-CONT-02)"
+      ]
+    },
+    {
+      "id": "ACC-CONT-03",
+      "status": "PASS",
+      "checks": 2,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-CONT-04",
+      "status": "PASS",
+      "checks": 3,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-CONT-01",
+      "status": "PASS",
+      "checks": 13,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-AUTH-06",
+      "status": "PASS",
+      "checks": 6,
+      "failed": [],
+      "skips": []
+    },
+    {
+      "id": "ACC-RBAC-02",
+      "status": "PASS",
+      "checks": 9,
+      "failed": [],
+      "skips": []
+    }
+  ]
+}

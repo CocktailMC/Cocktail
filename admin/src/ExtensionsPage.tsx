@@ -1,5 +1,5 @@
 import { scheduleLoad } from './scheduleLoad'
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, type ExtensionInfo, type PluginUiView } from './api'
 
 type Props = {
@@ -43,10 +43,29 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
   const [formState, setFormState] = useState<Record<string, unknown>>({})
   const [hint, setHint] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const viewEpoch = useRef(0)
+  const listEpoch = useRef(0)
+  const [viewOwner, setViewOwner] = useState(active)
+  if (viewOwner !== active) {
+    setViewOwner(active)
+    setPayload(null)
+    setRawText('')
+    setCodeDraft('')
+    setFormState({})
+    setHint(null)
+    setLoadError(null)
+  }
+
+  useLayoutEffect(() => () => {
+    viewEpoch.current += 1
+    listEpoch.current += 1
+  }, [active, online, focusId])
 
   const load = async () => {
+    const request = ++listEpoch.current
     try {
       const list = await api.listExtensions()
+      if (request !== listEpoch.current) return
       setOnline(list.online)
       setHost(list.host)
       setHostError(list.error ?? null)
@@ -61,6 +80,7 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
         setActive(next)
       }
     } catch (e) {
+      if (request !== listEpoch.current) return
       onError(e instanceof Error ? e.message : String(e))
     }
   }
@@ -84,9 +104,13 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
   }, [ext])
 
   const loadViewData = async (pluginId: string) => {
+    const request = ++viewEpoch.current
     const dataPath = ext?.ui?.path || views.find((v) => v.type !== 'code' && v.type !== 'actions')?.path || '/summary'
     setLoadError(null)
-    const data = await api.extensionGet(pluginId, dataPath)
+    const data = await api.extensionGet(pluginId, dataPath).catch((error) => {
+      if (request === viewEpoch.current) throw error
+    })
+    if (request !== viewEpoch.current) return
     setPayload(data)
     if (typeof data === 'string') {
       setRawText(data)
@@ -106,8 +130,9 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
     if (codeView?.path) {
       try {
         const text = await api.extensionText(pluginId, codeView.path)
-        setCodeDraft(text)
+        if (request === viewEpoch.current) setCodeDraft(text)
       } catch (e) {
+        if (request !== viewEpoch.current) return
         setCodeDraft(e instanceof Error ? e.message : String(e))
       }
     }
@@ -155,11 +180,13 @@ export default function ExtensionsPage({ onBack, onError, focusId, onOpenPlugin 
 
   const post = async (path: string, body: unknown) => {
     if (!active) return
+    const request = ++viewEpoch.current
     setBusy(true)
     onError(null)
     setHint(null)
     try {
       const result = await api.extensionPost(active, path, body)
+      if (request !== viewEpoch.current) return
       if (result && typeof result === 'object' && 'hint' in result) {
         const h = (result as { hint?: string; panelPassword?: string }).hint
         const pw = (result as { panelPassword?: string }).panelPassword

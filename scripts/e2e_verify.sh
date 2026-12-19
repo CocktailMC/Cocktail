@@ -1046,6 +1046,9 @@ import sqlite3, sys
 conn = sqlite3.connect(sys.argv[1])
 c = conn.cursor()
 required = {
+    'instances': ['node_id', 'payload'],
+    'audit_log': ['actor', 'detail', 'instance_id'],
+    'login_attempts': ['fails', 'first_at', 'locked_until'],
     'panel_settings': ['webhook_url'],
     'sessions': ['expires_at', 'csrf_token'],
     'nodes': ['hostname', 'os', 'arch', 'last_seen', 'token_hash', 'protocol_version', 'last_seq'],

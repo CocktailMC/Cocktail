@@ -798,10 +798,10 @@ host_fn!(cocktail_http(user_data: HostCtx; req: String) -> String {
             .iter()
             .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        let bytes = res.bytes().await.unwrap_or_default();
+        let bytes = crate::http::bounded_body(res, 16 * 1024 * 1024).await?;
         use base64::Engine;
         let body_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        let body = String::from_utf8(bytes.to_vec()).unwrap_or_default();
+        let body = String::from_utf8(bytes).unwrap_or_default();
         Ok(json!({
             "status": status,
             "body": body,

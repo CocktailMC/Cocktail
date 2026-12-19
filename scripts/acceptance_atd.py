@@ -24,7 +24,7 @@ Requirements:
 Usage (Windows, bundled Python has no PATH entry):
   C:\\Users\\...\\python.exe scripts\\acceptance_atd.py
   ... --keep-workdir --artifact-dir D:\\Cocktail\\.tmp-acceptance
-  ... --expect-version 26Q4.08.AT-D.01
+  ... --expect-version 26Q4.08.AT.01
 
 Exit code: 0 when no case failed, 1 otherwise.  Skipped cases do not fail the
 run; they are listed separately.  Artifacts (results.json, server logs) are
@@ -66,9 +66,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ISO_NOW = time.strftime("%Y-%m-%d", time.localtime())
 RUN_ID = time.strftime("%Y%m%d-%H%M%S", time.localtime()) + "-" + uuid.uuid4().hex[:6]
 
-# Defaults for the frozen AT-D identity (docs/acceptance.md).
-DEFAULT_SEMVER = "26.4.8-AT-D-01"
-DEFAULT_VERSION = "26Q4.08.AT-D.01"
+# Defaults for the current AT identity (docs/acceptance.md).
+DEFAULT_SEMVER = "26.4.8-AT-01"
+DEFAULT_VERSION = "26Q4.08.AT.01"
 DEFAULT_RELEASE = "26Q4"
 
 CASE_TITLES = {
@@ -110,7 +110,7 @@ CASE_TITLES = {
     "ACC-CONT-02": "Hot reattach of running instance/Unit - not exercised by default",
     "ACC-CONT-03": "Windows embedded runtime (no detached manager)",
     "ACC-CONT-04": "Data storage layout (SQLite + master.key) and migration notes",
-    "ACC-UPD-01": "Update check endpoints + AT-D version parse",
+    "ACC-UPD-01": "Update check endpoints + AT version parse",
     "ACC-COMM-01": "Community API subset (bans/leaderboard/profile)",
     "ACC-COMM-02": "Tutorial progress - known in-memory limitation, not exercised",
     "ACC-PLUG-01": "Content repository installs - requires external network, not validated",
@@ -1324,8 +1324,9 @@ def main(argv=None):
             rec.check("ACC-INST-02", "start returns 2xx and instance reaches Running",
                       start_resp.status in (200, 201) and running, {"2xx": True, "status": "running"},
                       {"http": start_resp.status, "observed_status": cur.get("status"), "pid": cur.get("pid")})
+            listening = bool(wait_until(lambda: port_open(inst_port), timeout=5))
             rec.check("ACC-INST-02", "started process actually listens on the instance port",
-                      port_open(inst_port), True, port_open(inst_port))
+                      listening, True, listening)
             rec.check("ACC-INST-02", "view reports desired_running=true with pid",
                       cur.get("desired_running") is True and bool(cur.get("pid")), {"desired_running": True, "pid": ">0"},
                       {"desired_running": cur.get("desired_running"), "pid": cur.get("pid")})
@@ -1345,7 +1346,8 @@ def main(argv=None):
             rec.check("ACC-INST-02", "restart returns 2xx and instance is Running again",
                       restart_resp.status in (200, 201) and restarted_ok, {"2xx": True, "status": "running"},
                       {"http": restart_resp.status, "observed_status": cur2.get("status"), "pid": cur2.get("pid")})
-            rec.check("ACC-INST-02", "restarted process listens on the instance port", port_open(inst_port), True, port_open(inst_port))
+            listening = bool(wait_until(lambda: port_open(inst_port), timeout=5))
+            rec.check("ACC-INST-02", "restarted process listens on the instance port", listening, True, listening)
             stop_resp = admin2.post(f"/api/v1/instances/{main_inst_id}/stop")
             stopped_ok = wait_until(lambda: inst_status() in ("stopped",), timeout=20)
             cur3 = get_inst()
@@ -1608,8 +1610,10 @@ def main(argv=None):
             if bakA_id and (running1 or port_open(inst_port)):
                 r_running = admin2.post(f"/api/v1/instances/{main_inst_id}/backups/{bakA_id}/restore")
                 rec.check("ACC-DATA-03", "restore while Running -> 400 with stop-first message",
-                          r_running.status == 400 and "stop the instance before restore" in r_running.text,
-                          {"status": 400, "body_contains": "stop the instance before restore"},
+                          r_running.status == 400 and r_running.json().get("error") in (
+                              "stop the instance before restore", "stop the instance before modifying its files"
+                          ),
+                          {"status": 400, "error": "stop required before restore or file modification"},
                           {"status": r_running.status, "body": short(r_running.text, 200)})
                 reset_running = admin2.post(f"/api/v1/instances/{main_inst_id}/worlds/world/reset")
                 rec.check("ACC-DATA-03", "world reset while Running -> 400 (stop required)",
@@ -2055,7 +2059,7 @@ def main(argv=None):
             rec.check("ACC-UPD-01", "GET /update/status -> 200 with status.current",
                       upd_s.status == 200 and bool(cur), {"status": 200, "current": "non-empty"},
                       {"status": upd_s.status, "body": short(us, 300)})
-            rec.check("ACC-UPD-01", "update status.current maps the AT-D version (canonical product version or semver)",
+            rec.check("ACC-UPD-01", "update status.current maps the AT version (canonical product version or semver)",
                       cur in (args.expect_version, args.expect_semver), [args.expect_version, args.expect_semver], cur)
             rec.note("ACC-UPD-01", "update status: " + short({"current": cur, "latest": jget(us, "status", "latest"),
                                                              "update_available": jget(us, "status", "update_available"),

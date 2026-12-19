@@ -132,7 +132,7 @@ pub async fn setup(
     State(state): State<SharedState>,
     Json(body): Json<SetupRequest>,
 ) -> impl IntoResponse {
-    let _setup = state.setup_lock.lock().await;
+    let mut setup_guard = state.setup_lock.clone().lock_owned().await;
     let username = match crate::auth::validate_username(&body.username) {
         Ok(u) => u,
         Err(e) => return bad_request(e.to_string()).into_response(),
@@ -172,7 +172,7 @@ pub async fn setup(
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
     if let Some(config) = body.database {
-        let _persist = state.persist_lock.lock().await;
+        let persist = state.persist_lock.clone().lock_owned().await;
         if state.db.kind() == crate::db_backend::DatabaseKind::Sqlite
             && config.kind != crate::db_backend::DatabaseKind::Sqlite
             && (!state.instances.read().await.is_empty()
@@ -181,11 +181,17 @@ pub async fn setup(
             return bad_request("已有实例或计划任务，请先迁移数据库").into_response();
         }
         let pool = state.db.clone();
-        match tokio::task::spawn_blocking(move || pool.configure(config)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(e)) => return bad_request(e.to_string()).into_response(),
+        // Keep both locks alive until configuration finishes even if the client disconnects.
+        setup_guard = match tokio::task::spawn_blocking(move || {
+            let _persist = persist;
+            (pool.configure(config), setup_guard)
+        })
+        .await
+        {
+            Ok((Ok(()), guard)) => guard,
+            Ok((Err(e), _)) => return bad_request(e.to_string()).into_response(),
             Err(_) => return bad_request("数据库初始化任务失败").into_response(),
-        }
+        };
     }
 
     let conn = match db_conn(&state) {
@@ -231,6 +237,7 @@ pub async fn setup(
     if let Err(e) = tx.commit() {
         return bad_request(e.to_string()).into_response();
     }
+    drop(setup_guard);
     crate::util::audit(
         "auth.setup",
         None,

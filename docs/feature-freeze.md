@@ -1,5 +1,7 @@
 # 功能冻结与 AT-D 阶段声明
 
+> 2026-12-19 维护者批准按现有范围推进 26Q4.08.AT.01，前提是候选提交通过 CI 与验收。以下原始 AT-D 声明及其版本仅用于回溯。例外见 §7，后续限制见 [AT 发布说明](releases/26Q4.08.AT.01.md)。
+
 > 状态：**生效中**（自 2026-12-17）
 > 阶段：**AT-D**（Developer Acceptance Testing / 开发者验收测试）
 > 目标版本：`26Q4.08.AT-D.01`（工作树 semver `26.4.8-AT-D-01`；构建号 `+B<run_number>` 在发布时由 CI 生成）
@@ -24,7 +26,7 @@
 | 控制面热接管 | 控制面重启后认回运行中的进程 / 容器；Windows 命名管道、Unix detached runtime | “运行中实例跨重启”的实际验证受本环境限制，见验收报告 |
 | 控制台 / 指标 / 事件 | 实例日志 WebSocket（先回填再增量）、命令发送、`/events/ws` 状态与指标事件、断线重连与 REST 回填 | TPS 依赖核心输出，Vanilla 常取不到；指标不是资源精确计费依据 |
 | 文件与世界 / 备份 | 文件浏览 / 读写 / 上传 / 下载 / mkdir；世界列表 / 导出 / 导入 / 下载 / 重置；备份创建 / 列表 / 预览 / 删除 / 恢复 | 世界导出与下载落 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；恢复前自动快照已在代码中实现，实际结果以验收报告为准；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID |
-| 计划任务与自动化 | 定时备份 / 重启 / 指令；失败重试、连续失败自动停用与审计；自动化规则 CRUD | `schedules` 及 `next_run` / `enabled` 只存 `data/state.json`（缺失 / 损坏会丢计划）；失败计数与健康状态仅进程内存，重启清零（§4） |
+| 计划任务与自动化 | 定时备份 / 重启 / 指令；失败重试、连续失败自动停用与审计；自动化规则 CRUD | `schedules` 及 `next_run` / `enabled` 存入数据库 control_state，旧 SQLite 首次从 state.json 迁移；失败计数与健康状态仅进程内存，重启清零（§4） |
 | 玩家管理 | kick / ban / pardon / op / deop / 白名单；玩家名与 RCON 命令动词白名单校验 | 其余玩家动作走 `/players/{name}/rcon` 或 `/rcon/exec` |
 | 通用 Unit 与 process Driver | Unit CRUD / 激活 / 停用 / 日志 / 模板 / Driver schema；`process` Driver 的 command / args / port / `stop_mode`；TCP 5s 就绪探针；启动前端口预检；指数退避重启；观测失败置 `unknown`/`failed` | `units` 表仍是 `instances` 的只读投影；UI 为只读 Units/Job 控制台，无创建 / 编辑表单 |
 | Job | 13 态状态机、deadline（默认 1800s，`COCKTAIL_JOB_TIMEOUT_SECS`）、超时 `timed_out`、运行中取消（best-effort）、重启后恢复收敛、列表 / 详情 / 取消接口 | 取消不保证运行时侧动作回滚；不承诺分布式事务 |
@@ -48,7 +50,7 @@
 | Docker / Podman 全量验证 | 本环境无 Docker / Podman；容器实例与 `container` Unit 的 attach stdin、stop+remove、podman 兼容、workdir 绝对路径、日志采集均**未实测**。本轮代码修复不构成容器路径已验证 | BT-D（届时需真实容器回归） |
 | `experimental/` 模块接线 | 自定义 RBAC、SSO / OIDC / LDAP、workflow 引擎、内容寻址备份、S3 / WebDAV、Prometheus / 告警 / 诊断、Webhook 重试、OpenAPI 生成、i18n 均不参与编译 | 后续版本线 |
 | SSO / RBAC 扩展、S3 / WebDAV 备份 | 未接线；备份只支持本地 zip | 后续版本线 |
-| 高可用（HA）、多副本、事务 DAG、Allocator | SQLite 单文件存储；无 HA | 路线图 |
+| 高可用（HA）、多副本、事务 DAG、Allocator | 数据库端点切换已批准，控制面多副本与自动选主仍延期 | 路线图 |
 | 自动升级 | 更新检查仅检测，无下载 / 安装 / 回滚闭环 | 后续版本线 |
 | 社区玩家自助门户 | 未实现 | 后续版本线 |
 | Unit Driver 表单、依赖图、Job 时间线（P7） | 未实现；仅有只读 Units/Job 页面 | 后续版本线 |
@@ -62,7 +64,7 @@
 
 | 项 | 当前状态 | AT-D 处理 |
 |:---|:---|:---|
-| 计划任务只存 `data/state.json`（无 SQLite 表）；失败计数 / 健康状态仅进程内存 | 失败重试（60s）、连续 5 次停用与 `schedule.disabled` 审计已实现；`schedules` 及 `next_run` / `enabled` **只持久化在 `data/state.json`**，缺失 / 损坏会丢计划任务；`state.json` 写入已改 tmp + rename 原子替换（AT-D）；失败计数重启清零 | 作为已知限制记录；补 SQLite 表留待后续（涉及 `cocktail-shared` 模型）；备份必须含 `state.json` |
+| 计划任务失败计数 / 健康状态仅进程内存 | 调度配置和下次执行时间已持久化到 control_state，重启后失败计数清零 | 备份数据库与旧 state.json，AT 复查重启语义 |
 | Unit 重启 attempts 仅进程内存；只有 TCP 就绪探针 | 重启退避 2/4/8…上限 60s、单周期最多 5 次；崩溃循环不因单次启动成功清零 attempts，连续稳定存活 60s 才重置预算（显式 activate 重新获得预算）；观测失败置 `unknown`/`failed`；无 HTTP / 进程级健康检查 | 以验收报告为准；不做新健康检查能力 |
 | 世界重置 API 无服务端二次确认 | 后端直接删除世界目录；管理端已用 `confirmDanger` 要求输入名称确认 | 已知风险；验收只确认 UI 确认与删除语义，不新增服务端确认协议 |
 | 备份恢复前快照与恢复数据完整性 | 代码在恢复前自动创建快照（工作目录不存在时跳过；快照不覆盖被恢复的备份；失败则取消恢复）；先完整解压再 staging → rename → 回滚；损坏备份失败时原 workdir 保留；备份 ID 改为时间戳 + 随机后缀并拒绝路径穿越 | 需验收确认；未见证据前不写成“已验证” |
@@ -113,8 +115,10 @@
 | 日期 | 请求 / 批准人 | 变更 | 关联 ID | 影响 | 验证 | 状态 |
 |:---|:---|:---|:---|:---|:---|:---|
 | 2026-12-17 | 维护者（启动指令） | 启动 feature freeze 并进入 AT-D；目标 `26Q4.08.AT-D.01` | 本次阶段转换 | 功能范围冻结 | 见 [acceptance-report.md](./acceptance-report.md) | 已批准（阶段转换本身） |
+| 2026-12-19 | 维护者书面追认 | PostgreSQL、MySQL、主备连接切换与计划任务持久化 | 8b3d175 | 首次部署、认证、备份与迁移 | PostgreSQL 19 物理切换、MySQL 8.4 集成、SQLite 升级，详见验收报告 | 批准，MySQL 物理主备转 AT |
+| 2026-12-19 | 维护者书面追认 | 跨平台自动与交互安装器 | 58443ae、83d2589 | 安装路径与首次启动 | 安装脚本单测 18 项，联网安装及真实部署转 AT | 批准 |
 
-> 截至本文件写入时，没有针对具体功能范围的个别例外请求。后续例外必须在此表登记；不得只在提交说明里口头带过。
+> 已登记的例外仅覆盖下表范围。未列出的功能仍适用冻结规则。
 
 ## 8. 与 AT / BT 冻结的关系
 
@@ -132,7 +136,7 @@
 
 ## 9. 发布与晋级
 
-- **AT-D 入口已批准**，但 `v26Q4.08.AT-D.01` 的 tag / GitHub Release **尚未创建**。发布只能由维护者在 GitHub Actions 手动执行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）；流水线会校验发布说明文件存在且含必需小节（规则见 [development.md](./development.md) 与 `scripts/release/README.md`）。
+- **历史 AT-D 入口已批准**，但 `v26Q4.08.AT-D.01` 的 tag / GitHub Release **尚未创建**。发布只能由维护者在 GitHub Actions 手动执行 `DT release`（`confirm=release`、`stage=AT-D`、`bump=major`、`minor=01`）；流水线会校验发布说明文件存在且含必需小节（规则见 [development.md](./development.md) 与 `scripts/release/README.md`）。
 - **AT-D → AT** 的退出条件、验收范围、已接受限制与 Windows / Linux 差异见 [acceptance.md](./acceptance.md)。晋级同样需要维护者书面批准，并在发布说明中列出变更、已知问题与升级注意。
 - 发布说明源文件：[releases/26Q4.08.AT-D.01.md](./releases/26Q4.08.AT-D.01.md)。它是 GitHub Release 正文的来源，整篇使用；发布时由 CI 生成构建号与 tag，不在此文件里伪造构建号。
 
