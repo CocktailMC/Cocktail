@@ -106,7 +106,7 @@ func parseLanguage(args []string) ([]string, error) {
 		default:
 			rest = append(rest, a)
 			switch strings.TrimLeft(key, "-") {
-			case "install-dir", "source-dir", "mode", "backup", "archive", "version", "sha256":
+			case "bind", "install-dir", "source-dir", "mode", "backup", "archive", "version", "sha256":
 				if !hasValue && i+1 < len(args) {
 					i++
 					rest = append(rest, args[i])

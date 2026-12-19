@@ -74,6 +74,32 @@ Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd`
 
 默认编译最新公开标签。后台执行 cargo build --locked --release，构建控制面、运行时、init 和 agent。前端复制到隔离临时目录执行 npm ci 与 npm run build，保留原有 node_modules。编译需要网络或已有依赖缓存、足够磁盘和时间。可通过 CARGO_TARGET_DIR 指定绝对缓存路径。doctor 仅检查命令路径，不自动修改系统工具链。
 
+## 网络与服务
+
+主菜单按 `S`。在“监听地址”中填写 IP 和端口，例如 `127.0.0.1:11011`、`192.168.1.20:18080` 或 `[::1]:11011`。端口为 1–65535。选择“后台启动”即可关闭终端，后续可在同一菜单停止或重启。安装后默认不注册服务。
+
+命令行示例中每次操作都指向同一个安装根目录。Windows 将 `./Cocktail-install` 替换为 `.\Cocktail-install.exe`。这些操作默认要求确认，自动化可追加 `--yes`。
+
+```sh
+./Cocktail-install network --install-dir ./Cocktail-portable --bind 127.0.0.1:18080
+./Cocktail-install background --install-dir ./Cocktail-portable
+./Cocktail-install status --install-dir ./Cocktail-portable
+./Cocktail-install restart --install-dir ./Cocktail-portable
+./Cocktail-install stop --install-dir ./Cocktail-portable
+```
+
+- `network` 不带 `--bind` 时查看配置。设置保存在安装根目录的 `cocktail.bind`，升级和程序回滚时保留，下次启动生效。启动进程环境中的 `COCKTAIL_BIND` 优先，系统服务通常不继承终端环境变量。旧版启动脚本请通过升级更新，也可直接使用新版安装器启动。
+- 监听设置作用于管理面板和 API。默认端口 11011，`0.0.0.0` 表示监听所有 IPv4 接口。HTTP 明文传输，建议仅监听回环地址，远程访问使用 SSH 隧道或 HTTPS 反向代理。安装器不修改防火墙、路由器端口映射或下载代理。
+- 后台输出追加到安装根目录的 `cocktail.log`。状态表示管理进程是否运行，应用就绪可访问 `/api/v1/health` 检查。前台启动通过 Ctrl+C 停止。
+
+### 自动启动
+
+先停止正在运行的实例，选择“注册自动服务”并确认，或执行 `./Cocktail-install service-install --install-dir ./Cocktail-portable`。注册后用“后台启动”立即启动，后台启停命令会自动转到系统服务。
+
+- **Windows** 使用管理员终端注册、管理和移除 Windows 自动服务。服务通过 SCM 在开机时启动，使用 `NT AUTHORITY\LocalService`。确保此账户能进入安装目录、读取执行 app，并写入运行锁、日志和数据。请使用受信任的固定目录，不要授予普通用户对服务程序的写权限。安装器不会自动修改 ACL。
+- **Linux** 注册为当前用户的 systemd 服务，写入用户配置目录下的 `systemd/user/`，登录时自启。需要可用的 `systemctl --user`。若需开机即启动且退出登录后继续运行，可由管理员为该账户启用 `loginctl enable-linger 用户名`。该设置影响整个用户账户，安装器不会自动更改。
+- 服务名根据安装路径生成，见 `status`。迁移或卸载前先执行 `stop` 和 `service-remove`，均传相同的 `--install-dir`。移除服务保留程序、数据、监听配置与日志。升级或回滚先停服，回滚到没有服务宿主的旧版前需移除服务。
+
 ## 数据与恢复
 
 | 平台 | 默认目录 | 手动启动 |
@@ -81,7 +107,7 @@ Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd`
 | Windows | `%LOCALAPPDATA%\Cocktail` | `app\Start-Cocktail.cmd` |
 | Linux | `~/.local/opt/cocktail` | `app/start-cocktail.sh` |
 
-安装器沿用 Python 版的便携布局，程序放在 app，业务数据默认在同级 data。可设置 COCKTAIL_BIND 和 COCKTAIL_DATA_DIR。首次启动建议仅监听回环地址。不要把数据、密钥或安装器放进 app。不会注册系统服务，也不修改防火墙。
+安装器沿用 Python 版的便携布局，程序放在 app，业务数据默认在同级 data。可设置 COCKTAIL_BIND 和 COCKTAIL_DATA_DIR。首次启动建议仅监听回环地址。不要把数据、密钥或安装器放进 app。仅在手动选择后注册服务，不修改防火墙。
 
 升级、回滚、卸载前请停掉控制面和运行时，备份数据、密钥和外部数据库。安装器只管理同平台且有有效标记的 app。升级和回滚会保留原程序到 app-backup-时间戳。程序回滚不恢复数据库，如涉及数据格式变化请同时恢复匹配的离线备份。
 

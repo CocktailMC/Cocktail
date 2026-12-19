@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -21,6 +21,7 @@ const marker = ".cocktail-install.json"
 var arch = map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[runtime.GOARCH]
 
 type options struct {
+	bind                             string
 	action, mode, sourceDir, backup  string
 	tui                              bool
 	notify                           func(string)
@@ -54,10 +55,11 @@ func parse(args []string) (options, error) {
 	}
 	f := flag.NewFlagSet("Cocktail-install", flag.ContinueOnError)
 	f.Usage = func() {
-		fmt.Fprintln(f.Output(), "Cocktail-install  ·  Windows / Linux\n\nCocktail-install [install|upgrade|uninstall|rollback|status|start|list|doctor] [--lang CODE] [...]\n"+tr("无参数打开 TUI。默认选择最新公开版本（含预发布），安装前确认。"))
+		fmt.Fprintln(f.Output(), "Cocktail-install  ·  Windows / Linux\n\nCocktail-install [install|upgrade|uninstall|rollback|status|start|list|doctor|network|background|stop|restart|service-install|service-remove] [--lang CODE] [...]\n"+tr("无参数打开 TUI。默认选择最新公开版本（含预发布），安装前确认。"))
 		f.PrintDefaults()
 		fmt.Fprintln(f.Output(), "\n"+tr("示例")+"  Cocktail-install --version v26Q4.08.AT.01 --start\n      Cocktail-install --archive FILE --sha256 HEX --yes")
 	}
+	f.StringVar(&o.bind, "bind", "", tr("监听地址")+" (network --bind 127.0.0.1:11011)")
 	f.String("lang", "auto", tr("语言")+" · "+strings.Join(codes[:], ", "))
 	f.BoolVar(&o.tui, "tui", o.tui, tr("打开交互式管理菜单"))
 	f.StringVar(&o.mode, "mode", "", tr("download 预编译包、source 源码编译、archive 本地包"))
@@ -81,9 +83,19 @@ func parse(args []string) (options, error) {
 	switch o.action {
 	case "upgrade":
 		o.upgrade = true
-	case "install", "status", "uninstall", "rollback", "doctor", "list", "start":
+	case "install", "status", "uninstall", "rollback", "doctor", "list", "start", "network", "background", "stop", "restart", "service-install", "service-remove":
 	default:
 		return o, fmt.Errorf(tr("未知操作 %q"), o.action)
+	}
+	if o.bind != "" {
+		if o.action != "network" {
+			return o, errors.New("network --bind IP:PORT")
+		}
+		var e error
+		o.bind, e = validBind(o.bind)
+		if e != nil {
+			return o, e
+		}
 	}
 	if o.upgrade && o.action == "install" {
 		o.action = "upgrade"
@@ -160,15 +172,13 @@ func (o options) log(msg string) {
 
 func launcher() (string, string) {
 	if platform == "windows" {
-		return "Start-Cocktail.cmd", "@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d \"%~dp0..\" || exit /b 1\r\nset \"COCKTAIL_WEB_ROOT=%~dp0web\"\r\nif not defined COCKTAIL_BIND set \"COCKTAIL_BIND=127.0.0.1:11011\"\r\n\"%~dp0cocktail-control.exe\" %*\r\n"
+		return "Start-Cocktail.cmd", "@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d \"%~dp0..\" || exit /b 1\r\n\"%~dp0cocktail-host.exe\" start --install-dir \"%CD%\" %*\r\n"
 	}
 	return "start-cocktail.sh", `#!/bin/sh
 set -eu
 APP=$(CDPATH= cd "$(dirname "$0")" && pwd)
 cd "$APP/.."
-export COCKTAIL_WEB_ROOT="$APP/web"
-export COCKTAIL_BIND="${COCKTAIL_BIND:-127.0.0.1:11011}"
-exec "$APP/cocktail-control" "$@"
+exec "$APP/cocktail-host" start --install-dir "$PWD" "$@"
 `
 }
 
@@ -256,6 +266,9 @@ func install(ctx context.Context, o options, s source) error {
 			return err
 		}
 	}
+	if err = hostCopy(filepath.Join(stage, "cocktail-host"+suffix())); err != nil {
+		return err
+	}
 	name, body := launcher()
 	if err = os.WriteFile(filepath.Join(stage, name), []byte(body), 0755); err != nil {
 		return err
@@ -279,10 +292,23 @@ func install(ctx context.Context, o options, s source) error {
 	} else {
 		o.log("[3/3] " + tr("部署程序"))
 	}
+	if err = checkStopped(o.dir, false); err != nil {
+		return err
+	}
 	return swap(o.dir, stage, existing, o.log)
 }
 
 func plan(ctx context.Context, o options) (source, error) {
+	if isOperation(o.action) {
+		if o.action == "network" {
+			v, e := validBind(o.bind)
+			return source{name: v}, e
+		}
+		return source{name: serviceName(o.dir) + " · " + actionName(o.action)}, nil
+	}
+	if e := checkStopped(o.dir, o.action == "uninstall"); e != nil {
+		return source{}, e
+	}
 	if err := o.validate(); err != nil {
 		return source{}, err
 	}
@@ -336,6 +362,9 @@ func plan(ctx context.Context, o options) (source, error) {
 }
 
 func execute(ctx context.Context, o options, s source) error {
+	if isOperation(o.action) {
+		return operate(ctx, o)
+	}
 	if o.action == "uninstall" || o.action == "rollback" {
 		return manage(ctx, o)
 	}
@@ -343,7 +372,7 @@ func execute(ctx context.Context, o options, s source) error {
 }
 
 func status(dir string) []string {
-	lines := []string{tr("位置") + "  " + dir}
+	lines := []string{tr("位置") + "  " + dir, bindInfo(dir), serviceInfo(dir)}
 	r, err := metadata(filepath.Join(dir, "app"))
 	if os.IsNotExist(err) {
 		lines = append(lines, tr("尚未安装"))
@@ -372,6 +401,11 @@ func run() error {
 	}
 	ctx := context.Background()
 	switch o.action {
+	case "network":
+		if o.bind == "" {
+			fmt.Println(bindInfo(o.dir))
+			return nil
+		}
 	case "doctor":
 		fmt.Println(strings.Join(toolReport(), "\n"))
 		return nil
@@ -406,6 +440,12 @@ func run() error {
 	}
 	fmt.Println("Cocktail Manager ·", platform, arch, "·", actionName(o.action))
 	fmt.Println(displayOrigin(s.name))
+	if o.action == "network" && external(o.bind) {
+		fmt.Println(tr("非本机监听，HTTP 未加密，请限制访问"))
+	}
+	if o.action == "service-install" {
+		fmt.Println(serviceHint())
+	}
 	if s.hash != "" {
 		fmt.Println("SHA-256 ", s.hash)
 	}
@@ -434,6 +474,10 @@ func run() error {
 	if err = execute(ctx, o, s); err != nil {
 		return err
 	}
+	if isOperation(o.action) {
+		fmt.Println(operationResult(o))
+		return nil
+	}
 	if o.action == "uninstall" {
 		return nil
 	}
@@ -445,25 +489,17 @@ func run() error {
 	return startApp(o)
 }
 func startApp(o options) error {
-	app := filepath.Join(o.dir, "app")
-	if _, err := metadata(app); err != nil {
+	cmd, err := appCommand(o.dir)
+	if err != nil {
 		return err
 	}
-	if err := validateApp(app); err != nil {
+	lock, err := runtimeLock(o.dir)
+	if err != nil {
 		return err
 	}
-	exe := "cocktail-control"
-	if platform == "windows" {
-		exe += ".exe"
-	}
-	cmd := exec.Command(filepath.Join(app, exe))
-	cmd.Dir = o.dir
-	cmd.Env = append(os.Environ(), "COCKTAIL_WEB_ROOT="+filepath.Join(app, "web"))
-	bind := os.Getenv("COCKTAIL_BIND")
-	if bind == "" {
-		bind = "127.0.0.1:11011"
-		cmd.Env = append(cmd.Env, "COCKTAIL_BIND="+bind)
-	}
+	defer lock.Close()
+	os.Remove(filepath.Join(o.dir, ".cocktail-background"))
+	bind, _ := currentBind(o.dir)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
@@ -472,6 +508,13 @@ func startApp(o options) error {
 }
 
 func main() {
+	if ok, e := specialHost(); ok {
+		if e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "Cocktail-install:", err)
 		os.Exit(1)

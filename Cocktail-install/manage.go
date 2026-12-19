@@ -142,6 +142,9 @@ func manage(ctx context.Context, o options) error {
 		return err
 	}
 	defer release()
+	if e := checkStopped(o.dir, o.action == "uninstall"); e != nil {
+		return e
+	}
 	existing, err := check(o)
 	if err != nil {
 		return err
@@ -152,6 +155,11 @@ func manage(ctx context.Context, o options) error {
 	if o.action == "rollback" {
 		if !validBackup(o.dir, o.backup) {
 			return errors.New(tr("备份不存在或已变更"))
+		}
+		if registered(o.dir) {
+			if _, e := os.Stat(filepath.Join(o.dir, o.backup, "cocktail-host"+suffix())); e != nil {
+				return errors.New(tr("请先移除系统服务"))
+			}
 		}
 		return swap(o.dir, filepath.Join(o.dir, o.backup), existing, o.log)
 	}

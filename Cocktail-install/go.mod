@@ -3,6 +3,7 @@ module github.com/CocktailMC/Cocktail/Cocktail-install
 go 1.26.0
 
 require (
+	golang.org/x/sys v0.47.0
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1
@@ -25,5 +26,4 @@ require (
 	github.com/rivo/uniseg v0.4.8-0.20261110175422-3a370411ca06 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
 )

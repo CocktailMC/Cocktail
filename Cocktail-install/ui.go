@@ -117,10 +117,21 @@ func (m *ui) open(page string) tea.Cmd {
 			{"dir", tr("更改安装目录"), tr("切换要管理的安装位置")},
 			{"doctor", tr("检查编译环境"), "Git / Rust / Node.js / npm"},
 			{"language", languageLabel(), "L · " + names[language]},
+			{"services", tr("网络与服务"), "S · " + serviceInfo(o.dir)},
 			{"quit", tr("退出"), ""},
 		}
 		if err == nil {
 			m.pos = 1
+		}
+	case "services":
+		m.rows = []row{
+			{"network", tr("监听地址"), "IP:PORT"},
+			{"background", tr("后台启动"), serviceInfo(o.dir)},
+			{"stop", tr("停止服务"), ""},
+			{"restart", tr("重启服务"), ""},
+			{"service-install", tr("注册自动服务"), serviceName(o.dir)},
+			{"service-remove", tr("移除系统服务"), ""},
+			{"home", tr("返回主菜单"), ""},
 		}
 	case "language":
 		for i, code := range codes {
@@ -158,13 +169,13 @@ func (m *ui) open(page string) tea.Cmd {
 		if len(m.rows) == 0 {
 			m.note = tr("没有可用的程序备份。按 Esc 返回。")
 		}
-	case "dir", "tag", "local", "archive", "hash":
+	case "network", "dir", "tag", "local", "archive", "hash":
 		m.prompt = textinput.New()
 		m.prompt.Prompt = "› "
 		m.prompt.CharLimit = 1024
 		m.prompt.SetWidth(max(12, min(78, m.width-12)))
-		m.prompt.Placeholder = map[string]string{"dir": tr("请输入安装根目录"), "tag": "v26Q4.08.AT.01", "local": tr("包含 Cargo.toml 和 admin 的目录"), "archive": tr("安装包完整路径"), "hash": tr("64 位 SHA-256")}[page]
-		m.prompt.SetValue(map[string]string{"dir": o.dir, "tag": o.version, "local": o.sourceDir, "archive": o.archive, "hash": o.hash}[page])
+		m.prompt.Placeholder = map[string]string{"network": defaultBind, "dir": tr("请输入安装根目录"), "tag": "v26Q4.08.AT.01", "local": tr("包含 Cargo.toml 和 admin 的目录"), "archive": tr("安装包完整路径"), "hash": tr("64 位 SHA-256")}[page]
+		m.prompt.SetValue(map[string]string{"network": o.bind, "dir": o.dir, "tag": o.version, "local": o.sourceDir, "archive": o.archive, "hash": o.hash}[page])
 		m.prompt.CursorEnd()
 		return m.prompt.Focus()
 	case "confirm":
@@ -172,7 +183,7 @@ func (m *ui) open(page string) tea.Cmd {
 		if o.action == "install" || o.action == "upgrade" {
 			m.rows = append(m.rows, row{"toggle", tr("完成后启动"), map[bool]string{true: tr("开启"), false: tr("关闭")}[o.start] + "  ·  " + tr("空格切换")})
 		}
-		if o.action == "uninstall" || o.action == "rollback" {
+		if o.action == "uninstall" || o.action == "rollback" || o.action == "stop" || o.action == "service-install" || o.action == "service-remove" || o.action == "network" && external(o.bind) {
 			m.pos = 1
 		}
 	case "info":
@@ -181,14 +192,14 @@ func (m *ui) open(page string) tea.Cmd {
 		m.lines = append(toolReport(), tr("建议 Rust 1.85+、Node.js 22.12+ 和本机 C/C++ 工具链。"), tr("预编译安装和本地包无需以上工具。"))
 	case "done", "failure":
 		m.rows = []row{{"home", tr("返回主菜单"), ""}, {"quit", tr("退出"), ""}}
-		if page == "done" && o.action != "uninstall" {
+		if page == "done" && o.action != "uninstall" && !isOperation(o.action) {
 			m.rows = append([]row{{"start", tr("立即启动"), tr("前台运行")}}, m.rows...)
 		}
 	}
 	return nil
 }
 func actionName(action string) string {
-	return map[string]string{"install": tr("安装"), "upgrade": tr("升级"), "uninstall": tr("卸载"), "rollback": tr("回滚")}[action]
+	return map[string]string{"network": tr("监听地址"), "background": tr("后台启动"), "stop": tr("停止服务"), "restart": tr("重启服务"), "service-install": tr("注册自动服务"), "service-remove": tr("移除系统服务"), "install": tr("安装"), "upgrade": tr("升级"), "uninstall": tr("卸载"), "rollback": tr("回滚")}[action]
 }
 
 func (m *ui) submit() tea.Cmd {
@@ -211,6 +222,13 @@ func (m *ui) submit() tea.Cmd {
 		v = path
 	}
 	switch m.page {
+	case "network":
+		addr, e := validBind(v)
+		if e != nil {
+			m.note = e.Error()
+			return nil
+		}
+		m.opts.bind = addr
 	case "dir":
 		m.opts.dir = v
 		if m.retryDir {
@@ -305,6 +323,9 @@ func (m *ui) finish(r result) tea.Cmd {
 		m.selected = r.src
 		return m.open("confirm")
 	}
+	if isOperation(m.opts.action) {
+		m.lines = []string{operationResult(m.opts)}
+	}
 	if m.opts.start && m.opts.action != "uninstall" {
 		m.launch = true
 		return tea.Quit
@@ -337,9 +358,19 @@ func (m *ui) choose() tea.Cmd {
 				return nil
 			}
 			return m.push("method")
-		case "info", "dir", "doctor", "language":
+		case "info", "dir", "doctor", "language", "services":
 			return m.push(k)
 		}
+	case "services":
+		if k == "home" {
+			return m.home()
+		}
+		*o = options{dir: o.dir, action: k, mode: "download"}
+		if k == "network" {
+			o.bind, _ = savedBind(o.dir)
+			return m.push("network")
+		}
+		return m.busy("plan")
 	case "language":
 		language = m.pos
 		return m.home()
@@ -418,7 +449,7 @@ func (m *ui) toggle() tea.Cmd {
 }
 func (m *ui) editing() bool {
 	switch m.page {
-	case "dir", "tag", "archive", "hash", "local":
+	case "network", "dir", "tag", "archive", "hash", "local":
 		return true
 	}
 	return false
@@ -472,6 +503,10 @@ func (m *ui) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		switch key {
+		case "s", "S":
+			if m.page == "home" {
+				return m, m.push("services")
+			}
 		case "l", "L":
 			if m.page == "home" {
 				return m, m.push("language")
@@ -533,7 +568,7 @@ func (m *ui) View() tea.View {
 			line(warn.Render(part))
 		}
 	}
-	title := map[string]string{
+	title := map[string]string{"services": tr("网络与服务"), "network": tr("监听地址"),
 		"language": languageLabel(),
 		"home":     tr("安装与维护"),
 		"method":   tr("选择安装方式"),
@@ -558,7 +593,25 @@ func (m *ui) View() tea.View {
 	if m.page == "home" {
 		line(crop(tr("当前") + "  " + m.installed))
 	}
+	if m.page == "services" {
+		line(crop(bindInfo(m.opts.dir)))
+		warning(serviceHint())
+	}
+	if m.page == "network" {
+		line(crop("127.0.0.1:11011  ·  0.0.0.0:11011  ·  [::1]:11011"))
+	}
 	if m.page == "confirm" {
+		if m.opts.action == "service-install" {
+			warning(serviceHint())
+		}
+		if m.opts.action == "network" {
+			if external(m.opts.bind) {
+				warning(tr("非本机监听，HTTP 未加密，请限制访问"))
+			}
+			if os.Getenv("COCKTAIL_BIND") != "" {
+				warning("COCKTAIL_BIND=" + clean(os.Getenv("COCKTAIL_BIND")))
+			}
+		}
 		line(crop(tr("操作") + "  " + displayOrigin(m.selected.name)))
 		if m.opts.action == "uninstall" || m.opts.action == "upgrade" {
 			line(crop(tr("当前") + "  " + m.installed))
@@ -596,7 +649,7 @@ func (m *ui) View() tea.View {
 			line(crop(s))
 		}
 	}
-	if m.page == "done" && m.opts.action != "uninstall" {
+	if m.page == "done" && m.opts.action != "uninstall" && !isOperation(m.opts.action) {
 		name, _ := launcher()
 		line(crop(tr("启动") + "  " + filepath.Join(m.opts.dir, "app", name)))
 	}
@@ -633,7 +686,7 @@ func (m *ui) View() tea.View {
 	}
 	hint := tr("↑↓ 选择   Enter 确定   Esc 返回   Q 退出")
 	if m.page == "home" {
-		hint = "L Language   " + hint
+		hint = "L Language   S " + tr("网络与服务") + "   " + hint
 	}
 	if m.editing() {
 		hint = tr("Enter 保存   Esc 取消")
