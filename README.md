@@ -15,7 +15,7 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ### 一键启动安装向导
 
-Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/README.md)。命令会下载独立安装器，核对 SHA-256 后打开中文 TUI。安装预编译包无需 Python、Go、Rust 或 Node.js。
+Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/README.md)。命令会下载独立安装器，核对 SHA-256 后打开多语言 TUI。安装预编译包无需 Python、Go、Rust 或 Node.js。
 
 **Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
 
@@ -28,6 +28,8 @@ Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/READM
 ```sh
 script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/main/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
 ```
+
+主菜单按 `L` 切换简体中文、繁體中文、English、Русский、Deutsch、日本語、Español、한국어 或 Français。默认识别系统语言，也可以在命令末尾加 `--lang ja` 等[语言参数](Cocktail-install/README.md#语言)。
 
 用 ↑ ↓ 选择，Enter 确定，Esc 返回。在“安装 Cocktail”中选择预编译包、在线源码、本地源码或离线包。确认页按空格可切换安装后启动。源码安装需预先准备编译环境。再次运行同一命令即可升级、回滚或卸载。
 
