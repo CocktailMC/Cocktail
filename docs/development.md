@@ -73,6 +73,7 @@ cd admin && npm ci && npm run build
 | E2E | `bash scripts/e2e_verify.sh` | 需要先构建 `target/release/cocktail-control`、`target/release/cocktail-init` 与 `admin/dist`；脚本设置 `COCKTAIL_BIND=127.0.0.1:11011`、`COCKTAIL_WEB_ROOT=admin/dist`；工作目录 `target/e2e-run`，日志 `/tmp/e2e`；失败以非 0 退出。未实测 |
 | RBAC 矩阵 | `bash scripts/rbac_matrix.sh` | 独立控制面端口 `11012`，工作目录 `target/rbac-run`，日志 `/tmp/rbac`。未实测 |
 | Windows 压测 | `powershell scripts/stress.ps1`、`scripts/stress2.ps1` | 默认 `http://127.0.0.1:11011`，使用 `stressadmin` 账号；CI `stress-windows.yml` 在内存峰值超过 1200 MB 时失败。未实测 |
+| 独立安装器 | `cd Cocktail-install && go test ./... && go vet ./...` | 语言和交互、网络设置、运行锁、安装与回滚。真实系统服务需单独验证。 |
 | 安装冒烟 | `.github/workflows/install-smoke.yml` | 构建 deb → 断言 payload 含 `cocktail-control`/`cocktail-init`/`cocktail-runtime` 与 `usr/share/cocktail/web/index.html` → 安装 → 断言 systemd 双 unit → 健康/安全头/setup → 密钥 0600 → purge。未实测 |
 | 发布脚本单测 | `python3 scripts/release/test_cocktail_release.py` | 不访问网络的纯单测（规则与版本规划）；CI 中未见显式调用 |
 
@@ -93,6 +94,7 @@ cd admin && npm ci && npm run build
 |:---|:---|:---|
 | `.github/workflows/ci.yml` | PR、手动 | 调用 `checks.yml` |
 | `.github/workflows/checks.yml` | `workflow_call` | rustfmt + clippy + Rust 测试（ubuntu）；Windows 测试（`windows-latest`）；4 个 WASM 插件构建；管理端 `npm ci` + lint + build |
+| [installer.yml](../.github/workflows/installer.yml) | 安装器相关 PR、推送到 main 时改动 release-tag 或 release-revision、手动触发 | Go 测试与 vet，交叉编译 Linux 和 Windows x64。在 main 上发布到指定的已有 Release，保留旧附件 |
 | `.github/workflows/install-smoke.yml` | PR（`packaging/**`、`scripts/package_linux.py`、`crates/cocktail-init/**`、`crates/cocktail-control/**`、`Cargo.toml`、`Cargo.lock`、自身）；手动 | deb 构建 → 安装 → systemd/健康/权限断言 → purge |
 | `.github/workflows/e2e-verify.yml` | 手动；push `main`、`feat/**` | 构建 control/init + admin → `scripts/e2e_verify.sh` → `scripts/rbac_matrix.sh` |
 | `.github/workflows/windows-smoke.yml` | PR（`packaging/windows/**`、`scripts/package-windows.ps1`、`crates/cocktail-init/**`、`crates/cocktail-control/**`、`admin/**`、`Cargo.toml`、`Cargo.lock`、自身）；手动 | 构建 Windows zip，断言 payload（control/init/Start-Cocktail.cmd/web/index.html）→ 解压启动 → `/api/v1/health`、`/`、manifest、sw.js、tutorials、更新检查探活 |
@@ -101,6 +103,15 @@ cd admin && npm ci && npm run build
 | `.github/workflows/dt-release.yml` | push `main`；手动（`confirm=release`） | checks → plan → 注入版本 → Linux deb/rpm/tar.gz → Windows zip → GitHub Release + 校验和 |
 
 ## 打包
+
+### 独立终端安装器
+
+在 `Cocktail-install/` 下运行 `go test ./...` 和 `go vet ./...`。本地构建及命令行示例见[安装器说明](../Cocktail-install/README.md#构建安装器)。安装器的修订号与面板版本分开管理。
+
+1. 用 Windows 和 Linux 的临时目录检查安装、改端口、后台启停和卸载。单独记录 Windows SCM 和 Linux systemd 用户服务的实际验证范围。
+2. 确认 `release-tag` 指向已存在的面板 Release，递增 `release-revision`，推送后检查 [Cocktail installer](https://github.com/CocktailMC/Cocktail/actions/workflows/installer.yml)。
+3. 核对带修订号的两个可执行文件与专用 SHA-256 清单。更新 `get.ps1`、`get.sh` 的文件名和对应摘要，提交并推送脚本。
+4. 将根 README 两条命令的原始文件 URL 固定到脚本提交的完整 SHA。同步安装器手动下载链接，再从公开地址以 `install --dry-run` 验证两端入口。不要覆盖旧版附件，旧入口仍按原摘要校验。
 
 ### Linux（deb / rpm）
 

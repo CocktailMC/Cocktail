@@ -15,31 +15,37 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ### 一键启动安装向导
 
-Windows x64 和 Linux x86_64 可使用 [Cocktail-install](Cocktail-install/README.md)。命令会下载独立安装器，核对 SHA-256 后打开多语言 TUI。安装预编译包无需 Python、Go、Rust 或 Node.js。
+Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktail-install r3](Cocktail-install/README.md)，校验 SHA-256 后打开终端向导。安装预编译包无需 Python、Go、Rust 或 Node.js。也可以[手动下载安装器](Cocktail-install/README.md#手动下载)。
 
 **Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/fb1a13a05d10b114f9df13cdddf709ba907a2109/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
+& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
 ```
 
 **Linux x86_64** 需要 curl 和 sha256sum，默认安装到 `~/.local/opt/cocktail`。
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/fb1a13a05d10b114f9df13cdddf709ba907a2109/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
+script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
 ```
+
+**首次安装** 用 ↑ ↓ 选择，Enter 确定，Esc 返回。选择“安装 Cocktail → 预编译安装 → 最新版本”，核对安装目录和版本。想在当前终端运行，可在确认页按空格开启“完成后启动”。想关闭终端后继续运行，保持该选项关闭，安装后返回主菜单按 `S`，选择“后台启动”。
+
+**修改 IP、端口或自启方式** 再次运行相同命令，按 `S` 进入[网络与服务](Cocktail-install/README.md#网络与服务)。默认仅监听 `127.0.0.1:11011`。保存地址后重启生效。可选注册 Windows 自动服务或 Linux systemd 用户服务，详见[自动启动](Cocktail-install/README.md#自动启动)。
 
 主菜单按 `L` 切换简体中文、繁體中文、English、Русский、Deutsch、日本語、Español、한국어 或 Français。默认识别系统语言，也可以在命令末尾加 `--lang ja` 等[语言参数](Cocktail-install/README.md#语言)。
 
-用 ↑ ↓ 选择，Enter 确定，Esc 返回。在“安装 Cocktail”中选择预编译包、在线源码、本地源码或离线包。确认页按空格可切换安装后启动。源码安装需预先准备编译环境。再次运行同一命令即可升级、回滚或卸载。
+还可选择[离线安装](Cocktail-install/README.md#离线安装)或[从源码编译](Cocktail-install/README.md#源码编译安装)。再次打开向导即可升级、回滚或卸载。
 
-**直接安装并启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.08.AT.01` 指定版本。只检查计划可用 `install --dry-run`。
+**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.08.AT.01` 指定版本。只检查计划可用 `install --dry-run`。
 
-启动后打开 <http://127.0.0.1:11011> 初始化数据库和管理员。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
+使用默认地址时，启动后打开 <http://127.0.0.1:11011> [初始化数据库和管理员](#首次部署数据库)。如已更改监听地址，请同步调整访问地址和隧道端口。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
 
-### Python 安装脚本（macOS、系统服务和自动准备依赖）
+<details>
+<summary>其他安装方式：macOS、Linux deb/rpm 和自动准备编译依赖（Python 3.11+）</summary>
 
-以下命令和参数仅适用于 Python 安装脚本。需要 Python 3.11+，Linux 和 macOS 还需要 curl。下面的命令从 GitHub 的 `main` 分支下载入口脚本，入口再获取 `scripts/install.py`。首次启动仅监听本机，便携版在当前终端前台运行。
+
+以下命令和参数仅适用于 Python 安装脚本。需要 Python 3.11+，Linux 和 macOS 还需要 curl。下面的命令从 GitHub 的 `main` 分支下载入口脚本，入口再获取 `scripts/install.py`。下方命令指定回环地址，便携版在当前终端前台运行。
 
 **Linux / macOS**
 
@@ -53,8 +59,6 @@ curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/in
 $env:COCKTAIL_BIND = '127.0.0.1:11011'
 & ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.ps1' -ErrorAction Stop))) --mode auto --start
 ```
-
-打开 <http://127.0.0.1:11011>。如果你在远程服务器上安装，可在自己的电脑上执行 `ssh -L 11011:127.0.0.1:11011 user@server`，把 `user@server` 换成实际登录信息，再打开同一地址。
 
 #### Python 脚本安装方式
 
@@ -105,12 +109,14 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 离线部署时，将对应平台的入口脚本与 `install.py` 放在同一目录，使用 `--archive` 指向本地安装包并用 `--sha256` 校验。
 
+</details>
+
 ### 首次部署数据库
 
-1. 进入向导的“数据库”页，按下表选择存储方式。
+1. 在浏览器中进入首次设置向导的“数据库”页，按下表选择存储方式。
 2. 点击“检测并继续”。外部数据库需要先创建专用空库，并授权账号建表、建索引和读写数据。
 3. 填写面板名称、最高管理员账号和密码，点击“安装并进入”。此时才会初始化表结构并创建管理员。
-4. 打开 [健康接口](http://127.0.0.1:11011/api/v1/health)，确认 `status` 为 `ok`、`setup_required` 为 `false`，并核对 `database_kind`。
+4. 使用默认地址时，打开 [健康接口](http://127.0.0.1:11011/api/v1/health)，确认 `status` 为 `ok`、`setup_required` 为 `false`，并核对 `database_kind`。
 
 | 数据库 | 适用场景 | 向导中填写 |
 |---|---|---|
@@ -122,13 +128,15 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 ### 下次启动
 
+使用后台模式请在向导中按 `S` 查看状态并启动。已注册服务时，同一入口控制系统服务。下表中的脚本用于前台运行，请勿重复启动同一安装。
+
 | 便携安装 | 默认启动文件 |
 |---|---|
 | Linux / macOS | `~/.local/opt/cocktail/app/start-cocktail.sh` |
 | Windows 一键向导 | `.\Cocktail-portable\app\Start-Cocktail.cmd` |
 | Windows 默认路径（未传 `--install-dir`） | `%LOCALAPPDATA%\Cocktail\app\Start-Cocktail.cmd` |
 
-便携版把程序放在 `app/`，默认数据放在同级的 `data/`。上面的监听地址只对设置了变量的进程生效。长期运行时请在启动环境中配置 `COCKTAIL_BIND`，远程访问可通过支持 WebSocket 的 HTTPS 反向代理。详见[安全配置](docs/security.md)。
+便携版把程序放在 `app/`，默认数据放在同级的 `data/`。r3 将监听设置保存在安装根目录的 `cocktail.bind`。启动进程的 `COCKTAIL_BIND` 优先于该文件。远程访问可通过支持 WebSocket 的 HTTPS 反向代理。详见[安全配置](docs/security.md)。
 
 ## 管理服务器
 
@@ -143,7 +151,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 ## 部署边界
 
-当前版本为 AT 验收测试版。Linux 本地部署及 aarch64 实机尚未验证。数据库主备只覆盖数据库连接切换。控制面、运行时和实例文件仍需各自的恢复方案。实例 ZIP 只覆盖实例文件，整机恢复还需要数据库、部署配置和密钥。
+当前版本为 AT 验收测试版。r3 的后台启停和端口切换已在 Windows x64 与 WSL 中的 Rocky Linux x86_64 验证。Linux systemd 用户服务已验证注册、启停和移除。Windows SCM 注册、实际开机自启、原生 Linux 部署和 aarch64 实机仍待验证。数据库主备只覆盖数据库连接切换。控制面、运行时和实例文件仍需各自的恢复方案。实例 ZIP 只覆盖实例文件，整机恢复还需要数据库、部署配置和密钥。
 
 容器、远程节点与本地进程的能力有差异。选型前可查阅[架构与已知限制](docs/architecture.md)、[验收记录](docs/acceptance-report.md)和[版本说明](docs/releases/26Q4.08.AT.01.md)。
 

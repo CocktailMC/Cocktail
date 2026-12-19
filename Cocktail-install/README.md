@@ -4,6 +4,17 @@ Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可
 
 [一键启动命令](../README.md#一键启动安装向导)适用于 Windows x64 和 Linux x86_64。可将命令中的 `--tui` 换为下方子命令及参数。
 
+## 手动下载
+
+安装器修订号 `r3` 与面板版本分别管理。在 [AT.01 发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.08.AT.01) 选择带 `-r3` 的文件。旧版安装器没有“网络与服务”菜单。
+
+| 平台 | 下载 | 校验后的本地文件名 |
+|---|---|---|
+| Windows x64 | [Cocktail-install-r3.exe](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.exe) | `Cocktail-install.exe` |
+| Linux x86_64 | [Cocktail-install-r3](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3) | `Cocktail-install` |
+
+下载[安装器专用校验清单](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.SHA256SUMS)。Windows 用 `Get-FileHash .\Cocktail-install-r3.exe -Algorithm SHA256`，Linux 用 `sha256sum Cocktail-install-r3`。逐字符比对对应行的摘要，匹配后按表格重命名，再运行下方命令。面板 ZIP 或 tar.gz 的校验值仅用于面板安装包。
+
 ## 语言
 
 主菜单按 `L` 打开 Language，使用 ↑ ↓ 或数字键选择，Enter 应用到当前会话。语言包内置，可离线切换。使用 `--lang` 指定本次语言，或设置环境变量 `COCKTAIL_INSTALL_LANG` 供后续启动使用。
@@ -26,7 +37,9 @@ Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可
 
 Windows PowerShell 运行 `.\Cocktail-install.exe`。Linux 首次运行先执行 `chmod +x ./Cocktail-install`，再执行 `./Cocktail-install`。也可以用 `--tui --install-dir <路径>` 指定初始位置。建议使用普通用户和仅本账号可写的目录。
 
-Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd` 启动向导。程序和数据保存在安装器旁的 `Cocktail-portable` 目录。后续维护也请使用此入口，清理构建目录前请先移走整个便携目录。
+Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页手动下载后，在相同工作目录执行 `.\Cocktail-install.exe --tui --install-dir "$PWD\Cocktail-portable"` 可管理这套安装。未指定目录时 Windows 使用 `%LOCALAPPDATA%\Cocktail`。遇到写入错误可在向导中改用固定的可写目录，避免在临时下载目录保存数据。
+
+从源码运行 `build.ps1` 还会生成 `Cocktail-portable.cmd`，双击可管理脚本旁的 `Cocktail-portable`。清理构建目录前请先移走整个便携目录。
 
 用 ↑ ↓ 或 J K 选择，Enter 确定，Esc 返回。数字键 1–9 定位菜单项，版本列表支持 PgUp / PgDn。安装确认页按空格切换完成后启动。编译时可查看进度与最近日志，Esc 请求取消。已开始切换目录时会先完成切换或恢复。
 
@@ -78,7 +91,7 @@ Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd`
 
 主菜单按 `S`。在“监听地址”中填写 IP 和端口，例如 `127.0.0.1:11011`、`192.168.1.20:18080` 或 `[::1]:11011`。端口为 1–65535。选择“后台启动”即可关闭终端，后续可在同一菜单停止或重启。安装后默认不注册服务。
 
-命令行示例中每次操作都指向同一个安装根目录。Windows 将 `./Cocktail-install` 替换为 `.\Cocktail-install.exe`。这些操作默认要求确认，自动化可追加 `--yes`。
+命令行示例中每次操作都指向同一个安装根目录。Windows 将 `./Cocktail-install` 替换为 `.\Cocktail-install.exe`。写入和启停操作默认要求确认，自动化可追加 `--yes`。Linux 一键安装若沿用默认目录，请删去示例中所有的 `--install-dir ./Cocktail-portable`。
 
 ```sh
 ./Cocktail-install network --install-dir ./Cocktail-portable --bind 127.0.0.1:18080
@@ -94,11 +107,21 @@ Windows 默认目录拒绝访问时，可用同目录的 `Cocktail-portable.cmd`
 
 ### 自动启动
 
-先停止正在运行的实例，选择“注册自动服务”并确认，或执行 `./Cocktail-install service-install --install-dir ./Cocktail-portable`。注册后用“后台启动”立即启动，后台启停命令会自动转到系统服务。
+先停止正在运行的控制面，选择“注册自动服务”并确认，或执行 `./Cocktail-install service-install --install-dir ./Cocktail-portable`。注册后用“后台启动”立即启动，后台启停命令会自动转到系统服务。
 
 - **Windows** 使用管理员终端注册、管理和移除 Windows 自动服务。服务通过 SCM 在开机时启动，使用 `NT AUTHORITY\LocalService`。确保此账户能进入安装目录、读取执行 app，并写入运行锁、日志和数据。请使用受信任的固定目录，不要授予普通用户对服务程序的写权限。安装器不会自动修改 ACL。
 - **Linux** 注册为当前用户的 systemd 服务，写入用户配置目录下的 `systemd/user/`，登录时自启。需要可用的 `systemctl --user`。若需开机即启动且退出登录后继续运行，可由管理员为该账户启用 `loginctl enable-linger 用户名`。该设置影响整个用户账户，安装器不会自动更改。
 - 服务名根据安装路径生成，见 `status`。迁移或卸载前先执行 `stop` 和 `service-remove`，均传相同的 `--install-dir`。移除服务保留程序、数据、监听配置与日志。升级或回滚先停服，回滚到没有服务宿主的旧版前需移除服务。
+
+### 常见问题
+
+| 现象 | 处理办法 |
+|---|---|
+| 找不到原安装或显示“尚未安装” | 对照原来的目录运行 `status --install-dir <安装根目录>`。不要指向其中的 `app` 或 `data`。 |
+| 地址已保存但仍使用旧端口 | 检查 `network` 的输出和服务环境中的 `COCKTAIL_BIND`。前台进程按 Ctrl+C 停止后重新启动，后台进程用 `restart`。 |
+| 后台启动后页面打不开 | 查看安装根目录的 `cocktail.log`，确认端口未被占用、IP 属于本机。浏览器访问具体 IP，不能把通配监听地址当作远程主机地址。 |
+| Windows 服务拒绝访问 | 确认管理终端已提升权限，并核对服务账户对程序、配置、数据和日志目录的权限。仅需关闭终端后继续运行时，可直接使用普通后台模式。 |
+| Linux 提示无法连接用户总线 | 在安装用户的正常登录会话执行 `systemctl --user status` 检查用户管理器，或选择无需注册服务的后台模式。 |
 
 ## 数据与恢复
 

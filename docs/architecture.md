@@ -66,7 +66,7 @@
 7. 周期任务：scheduler（15s）、reconciler（10s）、`ops::spawn`。
 8. 组装 Router：API + CORS + 安全响应头 + Trace（`api_router` / `app`）。
 9. 解析管理端静态目录 `resolve_web_root()`：`COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录 `web`、`../share/cocktail/web`。
-10. 绑定 `COCKTAIL_BIND`，默认 `0.0.0.0:11011`；非 loopback 仅打印告警，**不变更默认值**。
+10. 绑定 `COCKTAIL_BIND`。Cocktail-install r3 启动时默认传入 `127.0.0.1:11011`。直接启动控制面且未指定时默认 `0.0.0.0:11011`；非 loopback 仅打印告警，**不变更默认值**。
 
 ## 4. 请求链路
 

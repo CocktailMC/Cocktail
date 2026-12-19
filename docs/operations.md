@@ -6,13 +6,28 @@
 
 | 平台 | 产物 | 运行时形态 |
 |---|---|---|
-| Linux x86_64 | `.deb` / `.rpm` / tar.gz | detached：`cocktail-runtime.service` 常驻，`cocktail-control.service` 提供 API |
+| Windows x64 / Linux x86_64 | Cocktail-install r3 管理的便携安装 | 前台、普通后台、Windows SCM 自动服务或 Linux systemd 用户服务 |
+| Linux x86_64 | `.deb` / `.rpm` | detached：`cocktail-runtime.service` 常驻，`cocktail-control.service` 提供 API |
 | Windows | zip 便携包；MSI（可选产物） | embedded：control 以子进程方式拉起 `cocktail-init` |
 | 容器 | 无官方镜像（实例可用 Docker/Podman 运行，控制面本身不提供镜像） | — |
 
 - 打包入口：Linux `python3 scripts/package_linux.py`（deb/rpm，缺 `nfpm` 自动下载）；Windows `scripts/package-windows.ps1`（zip）、`scripts/package-windows-msi.ps1` + `packaging/windows/Cocktail.wxs`（WiX v3，CI 视为 optional）。
 - Linux 安装包 payload 至少包含 `cocktail-control`、`cocktail-init`、`cocktail-runtime` 三个二进制与管理端静态站点（`install-smoke.yml` 断言）。
 - 用 `GET /api/v1/health` 的 `version` 和 `release` 核对运行版本。下载前在[发布页](https://github.com/CocktailMC/Cocktail/releases)核对标签、系统和架构。
+
+### 便携安装的服务管理
+
+通过[一键命令](../README.md#一键启动安装向导)安装后，在同一目录重新打开向导，按 `S`。安装根目录下的 `app/` 存放程序，`cocktail.bind` 保存监听地址，`cocktail.log` 记录后台输出。以下命令均传入原来的 `--install-dir`，或在默认目录下省略该参数。
+
+| 操作 | 安装器子命令 | 生效方式 |
+|---|---|---|
+| 查看地址与状态 | `network`、`status` | 运行状态指管理进程，应用就绪请另查健康接口 |
+| 更改监听地址 | `network --bind 127.0.0.1:18080` | 重启后使用，进程环境变量优先 |
+| 普通后台运行 | `background`、`restart`、`stop` | 未注册服务时由安装器管理，日志追加到安装根目录 |
+| 注册服务 | `service-install` | 先停止控制面，注册后用 `background` 立即启动 |
+| 取消自启并移除服务 | `stop` 后执行 `service-remove` | 保留程序、配置和数据，迁移和卸载前执行 |
+
+Windows 使用管理员权限管理 SCM 服务，运行账户为 `LocalService`。Linux 使用当前账户的 `systemctl --user`，默认登录自启。需在无人登录时启动请参阅[自动启动](../Cocktail-install/README.md#自动启动)。服务名由安装目录生成，可在注册后用 `status` 查询。以下第 2 节的系统级 unit 和环境文件适用于 deb/rpm。
 
 ## 2. Linux 安装与 systemd
 
@@ -61,11 +76,13 @@ cocktail-control stop-runtime
 
 ## 3. Windows 安装
 
+使用 Cocktail-install 时，按上面的[便携安装说明](#便携安装的服务管理)操作。以下说明适用于直接解压 ZIP 或使用 MSI 的场景。
+
 ### 3.1 zip 便携包
 
-- 解压即用，数据默认在包内 `data\`（与 exe 同级，便携模式）。
+- 从解压目录启动，数据默认位于工作目录的 `data\`。首次运行前可在 PowerShell 中设置 `$env:COCKTAIL_BIND = '127.0.0.1:11011'`。
 - 运行 `cocktail-control.exe`；Windows 上运行时为 embedded（`cocktail-init` 子进程）。
-- 建议以**管理员**运行：全局防火墙/netops 功能需要管理员权限（IPv4 `SetTcpEntry` 即时踢连接；IPv6 仅能靠防火墙规则）。
+- 普通运行建议使用非管理员账户。全局防火墙/netops 功能需要管理员权限（IPv4 `SetTcpEntry` 即时踢连接；IPv6 仅能靠防火墙规则）。
 
 ### 3.2 MSI（可选）
 
@@ -74,7 +91,7 @@ cocktail-control stop-runtime
 
 ### 3.3 便携模式注意事项
 
-- 控制面退出会带走 `cocktail-init` 子进程；需要"关面板不关实例"时使用 Unix detached，Windows 不支持。
+- 关闭浏览器或退出安装向导不会停止后台服务。Windows 控制面进程退出时会停止其托管的 `cocktail-init`。后台运行和控制面退出后继续托管实例是两种不同需求。
 - 从 zip 迁移到另一台机器：整目录复制（含 `data\`）即可；密钥 `data\master.key` 必须一起迁移，否则已加密凭据无法解密。
 
 ## 4. 数据目录与迁移
@@ -146,7 +163,7 @@ curl -fsS http://127.0.0.1:11011/api/v1/health
 
 ## 5. 环境变量全表
 
-所有变量均可写入 `cocktail.env`（Linux）或进程环境（Windows）。"默认"列为代码默认值。
+Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方式请检查实际启动进程的环境。下表列出直接运行控制面的代码默认值。Cocktail-install r3 启动时依次使用进程的 `COCKTAIL_BIND`、安装根目录的 `cocktail.bind`、`127.0.0.1:11011`。
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
@@ -192,7 +209,7 @@ curl -fsS http://127.0.0.1:11011/api/v1/health
 
 | 端口 | 用途 | 说明 |
 |---|---|---|
-| 11011/tcp | 控制面 HTTP + WS | 默认 `0.0.0.0`，**明文**；生产请置于 TLS 反代后并改绑定为 `127.0.0.1:11011` |
+| 11011/tcp | 控制面 HTTP + WS | 安装器默认监听 `127.0.0.1`，直接运行控制面默认监听 `0.0.0.0`。HTTP 为明文，对外访问建议使用 TLS 反向代理 |
 | 各实例端口 | Minecraft 游戏端口 | 由实例 `server.properties`/创建参数决定 |
 | Unit `port` | 通用服务端口 | 启动前会做端口占用预检与 TCP readiness 探针 |
 | 容器端口 | `container_port` → 宿主 `port` | 需要 Docker/Podman 可用 |
@@ -249,11 +266,12 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 
 ## 11. 日志与排障
 
-运行时按字节分块读取日志，单行超过 64 KiB 时截断并追加 `[truncated]`。插件宿主的 HTTP 请求响应体上限为 16 MiB，Spiget 图标直连下载上限为 2 MiB。便携安装器解压 ZIP 或 TAR.GZ 时，最多接受 100,000 个条目，累计解压大小上限为 4 GiB。
+运行时按字节分块读取日志，单行超过 64 KiB 时截断并追加 `[truncated]`。插件宿主的 HTTP 请求响应体上限为 16 MiB，Spiget 图标直连下载上限为 2 MiB。Cocktail-install r3 接受的压缩包最大为 1 GiB，解压时最多 20,000 个条目，累计上限 2 GiB。Python 安装脚本的解压限制为 100,000 个条目和 4 GiB。
 
 | 日志 | 位置 | 用途 |
 |---|---|---|
-| 控制面 | systemd journal（Linux）/ 控制台窗口 | `journalctl -u cocktail-control -f` |
+| 便携版控制面 | 后台运行看安装根目录的 `cocktail.log`，前台运行看终端 | 排查端口占用、目录权限与启动错误 |
+| deb/rpm 控制面 | systemd journal | `journalctl -u cocktail-control -f` |
 | 运行时管理器 | `data/logs/runtime.log` | detached 拉起、churn、重连 |
 | supervisor 服务 | `data/logs/services/` | 托管子进程输出 |
 | 实例控制台 | `data/logs/<id>.console.log` | 也可在管理端控制台 tab 看 |
