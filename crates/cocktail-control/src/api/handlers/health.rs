@@ -137,10 +137,14 @@ mod tests {
     }
 
     #[test]
-    fn worktree_version_is_first_atd_release() {
-        // 发布身份守卫：进入 AT-D 的首个版本，升级下一个版本时同步更新此断言。
+    fn worktree_version_is_first_at_release() {
+        // 发布身份守卫：进入 AT 的首个版本，升级下一个版本时同步更新此断言。
         let raw = env!("CARGO_PKG_VERSION");
-        assert_eq!(super::product_version_from_semver(raw), "26Q4.08.AT-D.01");
+        assert_eq!(super::product_version_from_semver(raw), "26Q4.08.AT.01");
+        assert_eq!(
+            super::product_version_from_semver("26.4.8-AT-01+B47"),
+            "26Q4.08.AT.01"
+        );
         assert_eq!(super::release_from_semver(raw), "26Q4");
     }
 
