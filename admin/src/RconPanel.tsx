@@ -78,11 +78,14 @@ export default function RconPanel({ instanceId, running, onError }: Props) {
   }
 
   return (
-    <div className="card-panel" style={{ marginTop: '1rem' }}>
-      <h3 className="card-title">RCON 控制通道</h3>
-      <p className="meta mb-1">
-        通过 Minecraft 原生 RCON 协议直连服务器，绕开标准输入，可在不重启的前提下执行任意服务端命令。
-        当前状态：{enabled ? `已开启 ${host ?? ''}:${port ?? ''}` : '未开启'}
+    <details className="card-panel rcon-panel">
+      <summary>
+        <strong>RCON 控制通道</strong>
+        <span>{enabled ? '已开启' : '未开启'}</span>
+      </summary>
+      <p className="meta">
+        通过 Minecraft 的 RCON 接口发送命令，无需重启实例。
+        {enabled && host && port ? `连接地址 ${host}:${port}` : ''}
       </p>
       <div className="settings">
         <label>
@@ -104,7 +107,7 @@ export default function RconPanel({ instanceId, running, onError }: Props) {
           {enabled ? '关闭 RCON' : '开启 RCON'}
         </button>
       </div>
-      <div className="settings" style={{ marginTop: '0.75rem' }}>
+      <div className="settings">
         <label>
           命令
           <input
@@ -145,6 +148,6 @@ export default function RconPanel({ instanceId, running, onError }: Props) {
           {output.join('\n')}
         </pre>
       )}
-    </div>
+    </details>
   )
 }

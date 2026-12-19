@@ -22,16 +22,42 @@ const SPINNER_INTERVAL: Duration = Duration::from_millis(120);
 const MARQUEE_WIDTH: usize = 16;
 const MARQUEE_BLOCK: usize = 6;
 
-/// 全局重绘锁：串行化多个 live 行对同一终端行的 `\r` 写入。
-fn redraw_lock() -> &'static Mutex<()> {
-    static L: OnceLock<Mutex<()>> = OnceLock::new();
-    L.get_or_init(|| Mutex::new(()))
+const CLEAR: &[u8] = b"\r\x1b[2K";
+
+#[derive(Default)]
+struct Terminal {
+    owner: u64,
+    frame: String,
 }
 
-/// 当前持有终端行所有权的 live 行 id（0 表示无）。后开的行会接管终端行。
-fn owner_slot() -> &'static Mutex<u64> {
-    static O: OnceLock<Mutex<u64>> = OnceLock::new();
-    O.get_or_init(|| Mutex::new(0))
+impl Terminal {
+    fn record(&self, mut out: impl Write, line: &[u8]) -> std::io::Result<()> {
+        if !self.frame.is_empty() {
+            out.write_all(CLEAR)?;
+        }
+        out.write_all(line)?;
+        out.write_all(self.frame.as_bytes())?;
+        out.flush()
+    }
+
+    fn release(&mut self, id: u64, mut out: impl Write) {
+        if self.owner == id {
+            self.owner = 0;
+            if !self.frame.is_empty() {
+                self.frame.clear();
+                let _ = out.write_all(CLEAR);
+                let _ = out.flush();
+            }
+        }
+    }
+}
+
+fn terminal() -> std::sync::MutexGuard<'static, Terminal> {
+    static SCREEN: Mutex<Terminal> = Mutex::new(Terminal {
+        owner: 0,
+        frame: String::new(),
+    });
+    SCREEN.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 fn next_id() -> u64 {
@@ -39,25 +65,65 @@ fn next_id() -> u64 {
     N.fetch_add(1, Ordering::Relaxed)
 }
 
-/// 是否 TTY（stderr）。
-pub fn is_tty() -> bool {
-    std::io::stderr().is_terminal()
+fn json_mode() -> bool {
+    static JSON: OnceLock<bool> = OnceLock::new();
+    *JSON.get_or_init(|| {
+        std::env::var("COCKTAIL_LOG_FORMAT").is_ok_and(|v| v.eq_ignore_ascii_case("json"))
+    })
 }
 
-/// 直接打印一行（非实时），输出到 stderr。
-///
-/// 与跑马灯线程共用重绘锁：TTY 下先回车清除当前实时行，避免新日志与
-/// 跑马灯行在同一终端行上互相覆盖、错位。
-pub fn emit(badge: Badge, source: &str, event: &str, kv: Vec<(String, String)>) {
-    let line = logfmt::render_line(Local::now(), badge, source, event, &kv);
-    let _guard = redraw_lock().lock().unwrap();
-    let mut err = std::io::stderr().lock();
-    if is_tty() {
-        let _ = write!(err, "\r{line}\n");
-    } else {
-        let _ = writeln!(err, "{line}");
+pub fn is_tty() -> bool {
+    !json_mode()
+        && std::io::stderr().is_terminal()
+        && std::env::var("TERM").as_deref() != Ok("dumb")
+}
+
+fn render(json: bool, badge: Badge, source: &str, event: &str, kv: &[(String, String)]) -> String {
+    if json {
+        let level = if badge == Badge::Running {
+            "RUNNING"
+        } else {
+            badge.text()
+        };
+        return serde_json::json!({
+            "timestamp":Local::now().to_rfc3339(), "level":level, "source":source, "event":event,
+            "fields":kv.iter().map(|(k,v)|(k,v)).collect::<std::collections::BTreeMap<_,_>>()
+        })
+        .to_string();
     }
-    let _ = err.flush();
+    logfmt::render_line(Local::now(), badge, source, event, kv)
+}
+
+// tracing creates a writer per event. Commit only the complete record, even
+// when a formatter writes the timestamp, fields and newline separately.
+#[derive(Default)]
+pub struct LogWriter(Vec<u8>);
+
+impl Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let result = terminal().record(std::io::stderr().lock(), &self.0);
+        self.0.clear();
+        result
+    }
+}
+
+impl Drop for LogWriter {
+    fn drop(&mut self) {
+        let _ = self.flush();
+    }
+}
+
+pub fn emit(badge: Badge, source: &str, event: &str, kv: Vec<(String, String)>) {
+    let line = render(json_mode(), badge, source, event, &kv);
+    let _ = writeln!(LogWriter::default(), "{line}");
 }
 
 /// 实时进度行句柄：TTY 上原地刷新（`\r` + 跑马灯），非 TTY 只打印静态行。
@@ -88,40 +154,42 @@ impl LiveLine {
         let id = next_id();
 
         let handle = if tty {
-            // 接管终端行
-            *owner_slot().lock().unwrap() = id;
-            let source_c = source.clone();
-            let event_c = event.clone();
+            terminal().owner = id;
             let kv_c = Arc::clone(&kv);
             let stop_c = Arc::clone(&stop);
             Some(std::thread::spawn(move || {
                 let mut tick = 0u64;
-                loop {
-                    if stop_c.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    // 失去所有权后停止重绘，避免与更晚的 live 行互踩
-                    if *owner_slot().lock().unwrap() != id {
-                        break;
-                    }
-                    let kv = kv_c.lock().unwrap().clone();
-                    let base =
-                        logfmt::render_line(Local::now(), Badge::Running, &source_c, &event_c, &kv);
-                    let line = format!(
-                        "{base} {}",
-                        logfmt::marquee(tick, MARQUEE_WIDTH, MARQUEE_BLOCK)
-                    );
+                while !stop_c.load(Ordering::Relaxed) {
+                    let detail = kv_c
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(k, _)| matches!(k.as_str(), "method" | "received" | "total"))
+                        .map(|(_, v)| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    // Keep paths, URLs, control characters and long labels out of the live row.
+                    let label: String = (if detail.is_empty() { &event } else { &detail })
+                        .chars()
+                        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+                        .take(32)
+                        .collect();
                     {
-                        let _guard = redraw_lock().lock().unwrap();
-                        if *owner_slot().lock().unwrap() != id {
+                        let mut screen = terminal();
+                        if screen.owner != id {
                             break;
                         }
+                        screen.frame = format!(
+                            "{} {label}",
+                            logfmt::marquee(tick, MARQUEE_WIDTH, MARQUEE_BLOCK)
+                        );
                         let mut err = std::io::stderr().lock();
-                        let _ = write!(err, "\r{line}");
+                        let _ = err.write_all(CLEAR);
+                        let _ = err.write_all(screen.frame.as_bytes());
                         let _ = err.flush();
                     }
                     tick = tick.wrapping_add(1);
-                    std::thread::sleep(SPINNER_INTERVAL);
+                    std::thread::park_timeout(SPINNER_INTERVAL);
                 }
             }))
         } else {
@@ -162,25 +230,10 @@ impl LiveLine {
         self.finish(Badge::Fail, event.into(), kv);
     }
 
-    /// 是否仍持有终端行所有权。
-    fn owns(&self) -> bool {
-        self.tty && *owner_slot().lock().unwrap() == self.id
-    }
-
-    /// 释放终端行所有权（仅当自己仍是 owner 时）。
-    fn release(&self) {
-        if !self.tty {
-            return;
-        }
-        let mut o = owner_slot().lock().unwrap();
-        if *o == self.id {
-            *o = 0;
-        }
-    }
-
     fn stop_and_join(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(h) = self.handle.take() {
+            h.thread().unpark();
             let _ = h.join();
         }
     }
@@ -188,43 +241,22 @@ impl LiveLine {
     /// 收尾：停线程后，若仍持有终端行则用最终行覆盖跑马灯行，否则退化为普通新行。
     fn finish(mut self, badge: Badge, event: String, kv: Vec<(String, String)>) {
         self.stop_and_join();
-        let owns = self.owns();
-        let line = logfmt::render_line(Local::now(), badge, &self.source, &event, &kv);
-        {
-            let _guard = redraw_lock().lock().unwrap();
-            let mut err = std::io::stderr().lock();
-            if owns {
-                let _ = write!(err, "\r{line}\n");
-            } else {
-                let _ = writeln!(err, "{line}");
-            }
-            let _ = err.flush();
-        }
         self.release();
-        // self 在此 drop：handle 已为 None，release 已完成，Drop 不会再动终端。
+        emit(badge, &self.source, &event, kv);
+    }
+
+    fn release(&mut self) {
+        if self.tty {
+            terminal().release(self.id, std::io::stderr().lock());
+            self.tty = false;
+        }
     }
 }
 
 impl Drop for LiveLine {
     fn drop(&mut self) {
-        let had_handle = self.handle.is_some();
         self.stop_and_join();
-        if !self.tty {
-            return;
-        }
-        // 未显式收尾（如 `?` 提前返回）时，终结跑马灯行，避免残留 `\r`。
-        if *owner_slot().lock().unwrap() == self.id {
-            let _guard = redraw_lock().lock().unwrap();
-            let mut err = std::io::stderr().lock();
-            if had_handle {
-                let _ = writeln!(err);
-            }
-            let _ = err.flush();
-        }
-        let mut o = owner_slot().lock().unwrap();
-        if *o == self.id {
-            *o = 0;
-        }
+        self.release();
     }
 }
 
@@ -289,7 +321,39 @@ where
             }
         }
 
-        let line = logfmt::render_line(Local::now(), badge, &source, &event_name, &kv);
+        let line = render(json_mode(), badge, &source, &event_name, &kv);
         writeln!(writer, "{line}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn log_clears_and_restores_only_the_current_frame() {
+        let mut out = Vec::new();
+        let mut screen = Terminal {
+            owner: 2,
+            frame: "progress".into(),
+        };
+        screen.release(1, &mut out);
+        screen.record(&mut out, b"short\n").unwrap();
+        screen.release(2, &mut out);
+        screen.record(&mut out, b"plain\n").unwrap();
+        assert_eq!(out, b"\r\x1b[2Kshort\nprogress\r\x1b[2Kplain\n");
+    }
+
+    #[test]
+    fn json_records_have_no_terminal_sequences() {
+        let line = render(
+            true,
+            Badge::Running,
+            "rpc",
+            "request.running",
+            &[("value".into(), "a\nb".into())],
+        );
+        assert!(!line.contains(['\n', '\r', '\x1b', '*']));
+        let record: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(record["fields"]["value"], "a\nb");
     }
 }

@@ -84,12 +84,120 @@ input, select, textarea { min-height: var(--control-h); accent-color: var(--prim
   .plane-live .dot { margin-inline: 4px; }
   .topbar-right { gap: 8px; }
   .ws-head, .main:not(.is-console), .main.is-console, .workspace.has-instance .subnav { padding-inline: 14px; }
-  .facts li { min-width: calc(50% - 14px); padding-right: 0; }
+  .facts li { min-width: 0; padding-right: 0; }
   .facts li::after { display: none; }
   .workspace.has-instance .subnav-groups, .workspace.has-instance .subnav-group { flex-wrap: nowrap; }
-  .workspace.has-instance .subnav { overflow-x: auto; }
+
   .workspace.has-instance .subnav-item, .subnav-more summary { white-space: nowrap; }
   .page-head, .page-flow-head { align-items: flex-start; }
   .actions { width: 100%; flex-wrap: wrap; }
   .actions .btn { flex: 1 1 auto; }
+}
+/* Give fields, their actions and supporting text distinct spacing. */
+.workspace .settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.workspace .settings.netops-form { grid-template-columns: repeat(auto-fit, minmax(min(180px,100%),1fr)); }
+.workspace .settings > * { min-width: 0; }
+.workspace .settings > .btn { justify-self: start; }
+.workspace .settings > .meta { margin-block: 0; }
+.workspace .settings > hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--line); }
+.workspace .settings label { overflow-wrap: anywhere; }
+.workspace .settings input:not([type=checkbox]):not([type=radio]),
+.workspace .settings select, .workspace .settings textarea { max-width: 100%; min-width: 0; }
+.workspace .settings label.btn-primary { color: white; display: inline-flex; align-items: center; }
+.workspace .card-panel > .meta:first-child { margin-top: 0; }
+.workspace .meta { line-height: 1.6; overflow-wrap: anywhere; }
+.workspace .meta.mb-1 { margin-bottom: 14px; }
+.workspace .backup-list > .empty { padding: 22px 12px; text-align: center; }
+.workspace .backup-row { flex-wrap: wrap; gap: 12px; }
+.workspace .backup-row > div { min-width: 0; overflow-wrap: anywhere; }
+.workspace .backup-row .meta { display: block; margin-top: 4px; }
+.workspace .page-stage > .empty-cup + .card-panel { margin-top: 16px; }
+.who > div, .who h1, .who-sub { min-width: 0; overflow-wrap: anywhere; }
+.subnav-more summary { display: flex; align-items: center; gap: 6px; }
+.subnav-more summary::after {
+  content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.subnav-more[open] summary::after { transform: translateY(1px) rotate(225deg); }
+.subnav-more-list {
+  border-radius: 9px; padding: 5px; box-shadow: 0 10px 30px #10264824;
+  max-height: min(var(--menu-height, 50dvh), 420px); overflow-y: auto; overscroll-behavior: contain;
+}
+.subnav-more-list button { min-height: 36px; border-radius: 5px; }
+
+/* The log owns its scroll area. RCON is a separate, optional section. */
+.main.is-console { overflow-y: auto; }
+.main.is-console .page-stage { gap: 16px; flex: 1 0 auto; }
+.main.is-console .page-stage > .console-well { flex: 1 0 260px; min-height: 220px; border-radius: 9px; }
+.console-well .console-box { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.console-well .cmd-row { flex: none; align-items: center; }
+.console-well .cmd-row input { min-width: 0; }
+.rcon-panel { flex: none; padding: 0; border-radius: 9px; }
+.rcon-panel > summary {
+  display: flex; align-items: center; gap: 10px; padding: 16px 18px;
+  list-style: none; cursor: pointer; font-size: 14px;
+}
+.rcon-panel > summary::-webkit-details-marker { display: none; }
+.rcon-panel > summary span { margin-left: auto; color: var(--muted); font-size: 12px; }
+.rcon-panel > summary::after { content: '+'; color: var(--primary); font-size: 18px; }
+.rcon-panel[open] > summary::after { content: '−'; }
+.rcon-panel[open] { padding: 0 18px 18px; }
+.rcon-panel[open] > summary { margin-inline: -18px; border-bottom: 1px solid var(--line); }
+.workspace .rcon-panel .settings { grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 10px; margin-top: 16px; }
+.rcon-panel .chip-row { display: flex; flex-wrap: wrap; gap: 8px 14px; padding-top: 8px; }
+.rcon-panel pre { overflow-wrap: anywhere; }
+@media (max-width: 860px), (max-height: 620px) {
+  .workspace.has-instance { overflow-y: auto; }
+  .workspace.has-instance .main { flex: 1 0 auto; overflow: visible; }
+  .workspace.has-instance .main.is-console .console-well { flex: none; height: clamp(218px, 36dvh, 460px); }
+  .ws-head { padding-top: 14px; }
+  .who { gap: 10px; }
+  .who h1 { font-size: 19px; }
+  .meters { padding: 0; }
+  .facts { margin-top: 12px; }
+  .workspace.has-instance .subnav { padding-inline: 0; }
+  .workspace.has-instance .subnav-groups { overflow: visible; }
+  .subnav-more-list { right: 0; left: auto; }
+}
+@media (max-width: 560px) {
+  .workspace.has-instance .subnav-groups { width: 100%; justify-content: space-between; gap: 4px; }
+  .workspace.has-instance .subnav-item, .subnav-more summary { font-size: 13px; padding-block: 8px; }
+  .workspace.has-instance .subnav { margin-top: 6px; }
+  .facts { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr; gap: 8px; }
+  .facts .v { font-size: 13px; overflow-wrap: anywhere; }
+  .meters { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .meters .meter { width: auto; }
+  .main:not(.is-console), .main.is-console { padding-top: 14px; }
+  .workspace .card-panel:not(.rcon-panel) { padding: 15px; }
+  .workspace .settings > .btn { width: 100%; justify-content: center; }
+  .subnav-more-list { min-width: 190px; }
+  .subnav-more-list button { min-height: 36px; flex: none; }
+}
+
+@media (max-width: 370px) {
+  .workspace.has-instance .subnav-item, .subnav-more summary { font-size: 12px; }
+  .subnav-more summary { gap: 3px; }
+  .topbar .topbar-right { gap: 6px; }
+  .topbar .topbar-brand { max-width: 92px; }
+  .topbar .topbar-brand .brand-wordmark { max-width: 92px; }
+}
+@media (min-width: 1320px) {
+  /* Reserve the drawer width so an open task never covers the console or its actions. */
+  .app-shell:has(> .tc-panel) .app-body { margin-right: 488px; }
+}
+
+.topbar-right > .user-name { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topbar-right button, .plane-menu summary { white-space: nowrap; }
+.tc-scroll > .empty { margin: 24px 18px; padding: 24px 14px; text-align: center; line-height: 1.7; background: var(--paper); border-radius: 8px; }
+@media (max-width: 860px) {
+  .topbar .topbar-right > .user-name { display: none; }
+}
+@media (max-width: 340px) {
+  .topbar { gap: 5px; padding-inline: 8px; }
+  .workspace.has-instance .subnav-groups { flex-wrap: wrap; }
 }

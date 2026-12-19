@@ -609,6 +609,7 @@ impl ServiceSupervisor {
                     ));
                     // init 的 stderr 是日志通道
                     tokio::spawn(pipe_to_log(stderr, writer));
+                    crate::runtime_host::handshake(&client).await?;
                     Ok((child, Some(client)))
                 }
                 Transport::Log => {

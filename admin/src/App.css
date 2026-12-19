@@ -1138,7 +1138,7 @@
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
 }
 
-.settings label,
+.settings label:not(.btn):not(.check),
 .field {
   display: grid;
   gap: 0.35rem;

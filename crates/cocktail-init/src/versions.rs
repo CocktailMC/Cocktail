@@ -1020,8 +1020,73 @@ fn arclight_file_url(key: &str) -> String {
     format!("{ARCLIGHT_ROOT}{key}")
 }
 
+// Loader resolution performs two sequential GETs within a 30s RPC budget.
+async fn arclight_json(url: &str) -> anyhow::Result<Value> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    arclight_listing(CLIENT.get_or_init(client), url).await
+}
+
+async fn arclight_listing(http: &reqwest::Client, url: &str) -> anyhow::Result<Value> {
+    use std::{sync::Mutex, time::Instant};
+    static CACHE: Mutex<BTreeMap<String, (Instant, Value)>> = Mutex::new(BTreeMap::new());
+    const TTL: Duration = Duration::from_secs(60);
+    {
+        let mut cache = CACHE.lock().unwrap();
+        cache.retain(|_, (at, _)| at.elapsed() < TTL);
+        if let Some((_, value)) = cache.get(url) {
+            return Ok(value.clone());
+        }
+    }
+    for attempt in 1..=2 {
+        let response = async {
+            http.get(url)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await
+        }
+        .await;
+        match response {
+            Ok(value) => {
+                anyhow::ensure!(
+                    value["files"].is_array(),
+                    "Arclight [schema] missing files array: {url}"
+                );
+                let mut cache = CACHE.lock().unwrap();
+                if cache.len() >= 32
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, (at, _))| *at)
+                        .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+                cache.insert(url.into(), (Instant::now(), value.clone()));
+                return Ok(value);
+            }
+            Err(err) => {
+                let kind = crate::http::error_kind(&err);
+                let status = err.status().map(|s| s.as_u16());
+                let retry = matches!(kind, "timeout" | "dns" | "connect" | "body")
+                    || matches!(status, Some(408 | 502 | 503 | 504));
+                if attempt == 2 || !retry {
+                    anyhow::bail!(
+                        "Arclight attempt={attempt}: {}",
+                        crate::http::explain(err, url)
+                    );
+                }
+                tracing::debug!(kind, ?status, attempt, "retrying Arclight listing");
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+        }
+    }
+    unreachable!()
+}
+
 async fn list_arclight_versions() -> anyhow::Result<Vec<CoreVersion>> {
-    let v = get_json(&format!("{ARCLIGHT_ROOT}/arclight/minecraft")).await?;
+    let v = arclight_json(&format!("{ARCLIGHT_ROOT}/arclight/minecraft")).await?;
     let ids = v
         .get("files")
         .and_then(|x| x.as_array())
@@ -1035,7 +1100,7 @@ async fn list_arclight_versions() -> anyhow::Result<Vec<CoreVersion>> {
 }
 
 async fn list_arclight_loaders(version: &str) -> anyhow::Result<Vec<CoreLoader>> {
-    let listing = get_json(&arclight_file_url(&format!(
+    let listing = arclight_json(&arclight_file_url(&format!(
         "/arclight/minecraft/{version}"
     )))
     .await?;
@@ -1060,7 +1125,7 @@ async fn list_arclight_loaders(version: &str) -> anyhow::Result<Vec<CoreLoader>>
         .get("key")
         .and_then(|x| x.as_str())
         .ok_or_else(|| anyhow::anyhow!("arclight latest key missing"))?;
-    let inner = get_json(&arclight_file_url(key)).await?;
+    let inner = arclight_json(&arclight_file_url(key)).await?;
     let mut out = Vec::new();
     if let Some(inner_files) = inner.get("files").and_then(|x| x.as_array()) {
         for f in inner_files {
@@ -1095,7 +1160,7 @@ async fn resolve_arclight_download_url(
     version: &str,
     loader: Option<&str>,
 ) -> anyhow::Result<String> {
-    let listing = get_json(&arclight_file_url(&format!(
+    let listing = arclight_json(&arclight_file_url(&format!(
         "/arclight/minecraft/{version}"
     )))
     .await?;
@@ -1120,7 +1185,7 @@ async fn resolve_arclight_download_url(
         .get("key")
         .and_then(|x| x.as_str())
         .ok_or_else(|| anyhow::anyhow!("arclight latest key missing"))?;
-    let inner = get_json(&arclight_file_url(key)).await?;
+    let inner = arclight_json(&arclight_file_url(key)).await?;
     let inner_files = inner
         .get("files")
         .and_then(|x| x.as_array())
@@ -1172,4 +1237,49 @@ fn hide_console(cmd: &mut tokio::process::Command) {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let _ = cmd;
+}
+
+#[cfg(test)]
+mod arclight_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn retry_transient_only_and_cache_success_by_url() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for status in [503, 200, 404, 502, 502] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 4096];
+                socket.read_exact(&mut buf[..1]).await.unwrap();
+                let mut n = 1;
+                while !buf[..n].ends_with(b"\r\n\r\n") {
+                    let got = socket.read(&mut buf[n..]).await.unwrap();
+                    assert!(got > 0);
+                    n += got;
+                }
+                let body = r#"{"files":[]}"#;
+                let reply = format!(
+                    "HTTP/1.1 {status} test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for _ in 0..2 {
+            assert!(arclight_listing(&http, &base).await.unwrap()["files"].is_array());
+        }
+        let error = arclight_listing(&http, &format!("{base}/missing"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("attempt=1"));
+        let error = arclight_listing(&http, &format!("{base}/down"))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("attempt=2"));
+        assert!(error.to_string().contains("502"));
+        server.await.unwrap();
+    }
 }

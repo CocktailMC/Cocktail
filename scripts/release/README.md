@@ -2,20 +2,20 @@
 
 规则在 [`rules.toml`](rules.toml)。版本字符串的定义在 [CocktailMC/docs 的 versioning.md](https://github.com/CocktailMC/docs/blob/main/versioning.md)。
 
-当前工作树版本：产品版本 **`26Q4.08.AT.02`**，对应 Cargo/npm semver **`26.4.8-AT-02`**。上一公开 tag 是 `v26Q4.08.AT.01`，本轮更新为 `26Q4.08.AT.02`（AT 验收测试）。
+当前工作树版本：产品版本 **`26Q4.08.AT.03`**，对应 Cargo/npm semver **`26.4.8-AT-03`**。上一公开 tag 是 `v26Q4.08.AT.02`，本轮更新为 `26Q4.08.AT.03`（AT 验收测试）。
 
 ## 版本字符串与 semver 映射
 
 | 位置 | 形态 | 当前值 |
 |:---|:---|:---|
-| 产品版本 / Git tag / 制品基名 | `YYQn.MAJOR.STAGE.MINOR` | `26Q4.08.AT.02` / `v26Q4.08.AT.02` |
-| Cargo / npm semver | `YY.Q.MAJOR-STAGE-MINOR` | `26.4.8-AT-02` |
-| 构建号（仅 CI 产物） | `+B<run_number>` | `26Q4.08.AT.02+B1842` |
+| 产品版本 / Git tag / 制品基名 | `YYQn.MAJOR.STAGE.MINOR` | `26Q4.08.AT.03` / `v26Q4.08.AT.03` |
+| Cargo / npm semver | `YY.Q.MAJOR-STAGE-MINOR` | `26.4.8-AT-03` |
+| 构建号（仅 CI 产物） | `+B<run_number>` | `26Q4.08.AT.03+B1842` |
 
-- `Cargo.toml` 的 workspace version、`Cargo.lock` 的工作区成员、`admin/package.json` 与 `admin/package-lock.json` 根版本统一使用 semver `26.4.8-AT-02`。
-- Cargo 不接受 `26Q4.08.AT.02`（不是 semver），也不接受数字字段带前导零的 `26.04.08`，所以用 `26.4.8-AT-02`：`major` 去零填，阶段和小版本放进 prerelease 标识符（`AT-01` 含字母，`01` 补零合法）。`cargo metadata` 已确认接受该版本。
+- `Cargo.toml` 的 workspace version、`Cargo.lock` 的工作区成员、`admin/package.json` 与 `admin/package-lock.json` 根版本统一使用 semver `26.4.8-AT-03`。
+- Cargo 不接受 `26Q4.08.AT.03`（不是 semver），也不接受数字字段带前导零的 `26.04.08`，所以用 `26.4.8-AT-03`：`major` 去零填，阶段和小版本放进 prerelease 标识符（`AT-01` 含字母，`01` 补零合法）。`cargo metadata` 已确认接受该版本。
 - `to_semver` 把产品版本规范成 `YY.Q.MAJOR-STAGE-MINOR`，带 build 时追加 `+Bxxxx`；阶段和小版本都不会丢。
-- `/api/v1/health` 与产品展示把 semver 规范回产品版本：`26.4.8-AT-02(+B1842)` → `version=26Q4.08.AT.02`、`release=26Q4`。旧格式 `26.4.11-DP` 仍可解析为 `26Q4.11.DP`。
+- `/api/v1/health` 与产品展示把 semver 规范回产品版本：`26.4.8-AT-03(+B1842)` → `version=26Q4.08.AT.03`、`release=26Q4`。旧格式 `26.4.11-DP` 仍可解析为 `26Q4.11.DP`。
 - 发布流水线在打包前调用 `set-version`，把 plan 算出的 semver（含本次构建号）写入 `Cargo.toml`、`Cargo.lock`、`admin/package.json`、`admin/package-lock.json`；提交进仓库的工作树版本不带构建号。Git tag 永远不带构建号。
 
 ## 自动 DT

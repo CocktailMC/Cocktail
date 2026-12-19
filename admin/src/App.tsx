@@ -894,7 +894,39 @@ export default function App() {
     netRx != null
       ? Math.max(6, Math.min(100, (netRx / (2 * 1024 * 1024)) * 100))
       : 0
-  const moreTabOpen = MORE_TABS.some((item) => item.id === tab)
+  const moreTab = MORE_TABS.find((item) => item.id === tab)
+  const moreMenu = useRef<HTMLDetailsElement>(null)
+  const workspaceRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const workspace = workspaceRef.current
+    if (!workspace) return
+    workspace.scrollTop = 0
+    workspace.querySelector('main')?.scrollTo(0, 0)
+  }, [view, selectedId, tab])
+  useEffect(() => {
+    const dismiss = (event: Event) => {
+      const menu = moreMenu.current
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) {
+        menu.open = false
+      }
+    }
+    const escape = (event: KeyboardEvent) => {
+      const menu = moreMenu.current
+      if (event.key === 'Escape' && menu?.open) {
+        menu.open = false
+        menu.querySelector('summary')?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', dismiss)
+    document.addEventListener('focusin', dismiss)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', dismiss)
+      document.removeEventListener('focusin', dismiss)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [])
+
 
   if (gate !== 'app') {
     return (
@@ -980,7 +1012,7 @@ export default function App() {
           />
         </div>
         <span className="channel-chip">
-          {envInfo?.release || envInfo?.version || 'v0.1'}
+          {envInfo?.release || envInfo?.version || '—'}
         </span>
         <span
           className={`plane-live${health === 'offline' ? ' offline' : liveDown ? ' replaying' : ''}`}
@@ -994,7 +1026,7 @@ export default function App() {
               : '控制面在线'}
         </span>
         <span className="plane-meta">
-          {envInfo?.version ? `v${envInfo.version.replace(/^v/, '')}` : 'v0.1'}
+          {envInfo?.version ? `v${envInfo.version.replace(/^v/, '')}` : '版本待读取'}
           {' · '}
           {authRequired ? '鉴权已启用' : '鉴权关闭'}
           {' · '}
@@ -1045,7 +1077,7 @@ export default function App() {
               ))}
             </div>
           </details>
-          <span>{adminName}</span>
+          <span className="user-name" title={adminName}>{adminName}</span>
           <button
             type="button"
             onClick={() => {
@@ -1090,6 +1122,7 @@ export default function App() {
         />
 
         <div
+          ref={workspaceRef}
           className={
             view === 'manager' && selected
               ? 'workspace has-instance'
@@ -1245,11 +1278,22 @@ export default function App() {
                     </button>
                   ))}
                   <details
+                    ref={moreMenu}
+                    onToggle={(event) => {
+                      const menu = event.currentTarget
+                      if (!menu.open) return
+                      const available = window.innerHeight - menu.getBoundingClientRect().bottom - 16
+                      if (available < 150) menu.scrollIntoView({ block: 'start' })
+                      const space = window.innerHeight - menu.getBoundingClientRect().bottom - 16
+                      menu.style.setProperty('--menu-height', Math.max(100, space) + 'px')
+                    }}
                     className={
-                      moreTabOpen ? 'subnav-more is-current' : 'subnav-more'
+                      moreTab ? 'subnav-more is-current' : 'subnav-more'
                     }
                   >
-                    <summary>更多</summary>
+                    <summary aria-label={moreTab ? '更多，当前为' + moreTab.label : '更多'}>
+                      {moreTab?.label ?? '更多'}
+                    </summary>
                     <div className="subnav-more-list">
                       {MORE_TABS.filter((item) => !item.perm || can(item.perm)).map((item) => (
                         <button
@@ -1683,53 +1727,56 @@ export default function App() {
               )}
 
               {tab === 'console' && (
-                <div
-                  className={
-                    selected.status === 'crashed'
-                      ? 'console-well is-spill'
-                      : selected.status === 'running' ||
-                          selected.status === 'starting'
-                        ? 'console-well is-live'
-                        : 'console-well is-empty'
-                  }
-                >
-                  <pre className="console-box tall">
-                    {logs.length === 0
-                      ? selected.status === 'crashed'
-                        ? '酒洒了。井是空的。'
+                <>
+                  <div
+                    className={
+                      selected.status === 'crashed'
+                        ? 'console-well is-spill'
                         : selected.status === 'running' ||
                             selected.status === 'starting'
-                          ? '等待日志…（启动后出现；支持历史缓冲）'
-                          : `封口 · ${STATUS_LABEL[selected.status]}\n没有 STDIN。空杯。`
-                      : logs.map((l) => l.line).join('\n')}
-                  </pre>
-                  <form className="cmd-row" onSubmit={sendCmd}>
-                    <input
-                      value={cmd}
-                      onChange={(e) => setCmd(e.target.value)}
-                      placeholder={
-                        selected.status === 'running'
-                          ? '输入命令，如 list / say hello'
-                          : selected.status === 'crashed'
-                            ? '已崩溃 · 无 STDIN'
-                            : '实例已停止'
-                      }
-                      disabled={busy || selected.status !== 'running'}
-                    />
-                    <button
-                      type="submit"
-                      className="btn btn-primary"
-                      disabled={busy || selected.status !== 'running'}
-                    >
-                      发送
-                    </button>
-                  </form>
-                
+                          ? 'console-well is-live'
+                          : 'console-well is-empty'
+                    }
+                  >
+                    <pre className="console-box tall">
+                      {logs.length === 0
+                        ? selected.status === 'crashed'
+                          ? '实例已崩溃，暂无日志。'
+                          : selected.status === 'running' ||
+                              selected.status === 'starting'
+                            ? '等待日志…（启动后出现；支持历史缓冲）'
+                            : `实例${STATUS_LABEL[selected.status]}，启动后可查看日志并发送命令。`
+                        : logs.map((l) => l.line).join('\n')}
+                    </pre>
+                    <form className="cmd-row" onSubmit={sendCmd}>
+                      <input
+                        value={cmd}
+                        onChange={(e) => setCmd(e.target.value)}
+                        placeholder={
+                          selected.status === 'running'
+                            ? '输入命令，如 list / say hello'
+                            : selected.status === 'crashed'
+                              ? '已崩溃 · 无 STDIN'
+                              : '实例已停止'
+                        }
+                        disabled={busy || selected.status !== 'running'}
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        disabled={busy || selected.status !== 'running'}
+                      >
+                        发送
+                      </button>
+                    </form>
+                  </div>
                   <RconPanel
+                    key={selected.id}
                     instanceId={selected.id}
                     running={selected.status === 'running'}
                     onError={setError}
-                  /></div>
+                  />
+                </>
               )}
 
               {tab === 'version' && (
@@ -2696,8 +2743,7 @@ export default function App() {
                   </div>
                   <div className="card-panel">
                     <p className="meta mb-1">
-                      整包工作目录备份（世界 + 配置 + 插件）。到点自动备份，并只保留最近 N
-                      份。对象存储上传尚未接入。
+                      备份包含世界、配置和插件，保存在本地。暂不支持上传到对象存储。
                     </p>
                     <div className="files-toolbar">
                       <button

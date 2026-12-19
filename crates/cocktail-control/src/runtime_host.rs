@@ -118,11 +118,14 @@ pub async fn start() -> anyhow::Result<()> {
             OWNS_MANAGER.store(false, Ordering::SeqCst);
             client
         }
-        Err(_) => {
+        Err(e) if absent(&e) => {
             spawn_manager(&socket)?;
             OWNS_MANAGER.store(true, Ordering::SeqCst);
-            wait_connect(&socket, Duration::from_secs(8)).await?
+            wait_connect(&socket, Duration::from_secs(8))
+                .await
+                .map_err(rejected)?
         }
+        Err(e) => return Err(rejected(e.into())),
     };
     adopt(client).await?;
     ACTIVE.store(true, Ordering::SeqCst);
@@ -163,48 +166,77 @@ pub async fn stop_manager() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn adopt(client: Arc<InitClient>) -> anyhow::Result<()> {
-    let info = client
-        .call("runtime.info", serde_json::Value::Null)
-        .await
-        .map_err(|e| anyhow::anyhow!("runtime.info failed: {e}"))?;
+fn absent(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+    )
+}
+
+#[derive(Debug)]
+pub(crate) struct HandshakeRejected(String);
+
+impl std::fmt::Display for HandshakeRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Runtime handshake rejected: {}. No runtime was stopped. Use the matching Control to drain instances and jobs, then restart Runtime and Control from the same package.",
+            self.0
+        )
+    }
+}
+impl std::error::Error for HandshakeRejected {}
+
+fn rejected(error: anyhow::Error) -> anyhow::Error {
+    HandshakeRejected(format!("{error:#}")).into()
+}
+
+// Both initial attach and reconnect must validate before exposing the client or reading secrets.
+pub(crate) async fn handshake(client: &InitClient) -> anyhow::Result<()> {
+    let result = async {
+        let info = client
+            .call("runtime.info", serde_json::Value::Null)
+            .await
+            .map_err(|e| anyhow::anyhow!("runtime.info failed: {e}"))?;
+        validate_info(&info)
+    }
+    .await;
+    if result.is_err() {
+        client.close_stdin().await;
+    }
+    result.map_err(rejected)
+}
+
+fn validate_info(info: &serde_json::Value) -> anyhow::Result<()> {
+    let version = info["version"].as_str().unwrap_or("unknown");
+    let pid = info["pid"].as_u64().unwrap_or_default();
+    let protocol = info["protocol_version"].as_u64();
+    let expected_protocol = cocktail_shared::runtime::PROTOCOL_VERSION;
+    anyhow::ensure!(
+        protocol == Some(expected_protocol) && version == env!("CARGO_PKG_VERSION") && pid > 0,
+        "control={} protocol={} runtime={version} runtime_protocol={protocol:?} runtime_pid={pid}",
+        env!("CARGO_PKG_VERSION"),
+        expected_protocol
+    );
     let expected = cocktail_shared::paths::absolute_data_dir();
-    if let Some(root) = info.get("data_root").and_then(serde_json::Value::as_str) {
-        anyhow::ensure!(
-            Path::new(root) == expected,
-            "runtime data directory {} differs from control data directory {}",
-            root,
-            expected.display()
-        );
-    } else {
-        let default = std::env::current_dir()?.join("data");
-        let default = std::fs::canonicalize(&default).unwrap_or(default);
-        anyhow::ensure!(
-            expected == default,
-            "runtime does not report its data directory; update and restart it to use {}",
-            expected.display()
-        );
-    }
-    let version = info
-        .get("version")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("unknown");
-    let pid = info
-        .get("pid")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0);
-    if version != env!("CARGO_PKG_VERSION") {
-        warn!(
-            control = env!("CARGO_PKG_VERSION"),
-            runtime = version,
-            "runtime manager version differs from control"
-        );
-    }
+    let root = info["data_root"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("missing runtime data_root"))?;
+    anyhow::ensure!(
+        Path::new(root) == expected,
+        "runtime data directory {root} differs from control data directory {}",
+        expected.display()
+    );
     info!(
         runtime_version = version,
         runtime_pid = pid,
         "runtime manager connected"
     );
+    Ok(())
+}
+
+async fn adopt(client: Arc<InitClient>) -> anyhow::Result<()> {
+    handshake(&client).await?;
     *slot().write().await = Some(Arc::clone(&client));
 
     match client.get_master_key().await {
@@ -357,6 +389,9 @@ fn start_reconnect() {
                         warn!(error = %e, "runtime reconnect handshake failed");
                     }
                 }
+                Err(e) if !absent(&e) => {
+                    warn!(error = %e, "cannot reach runtime socket; refusing to spawn a second manager")
+                }
                 Err(_) => {
                     if stop_marker(&socket).exists() {
                         tracing::debug!("runtime manager explicitly stopped; not respawning");
@@ -392,6 +427,59 @@ fn debug_spawn_failure(err: &anyhow::Error) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn incompatible_peer_gets_only_info_then_eof() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (a, b) = tokio::io::duplex(4096);
+        let (reader, writer) = tokio::io::split(a);
+        let client = InitClient::from_parts(reader, writer);
+        let peer = tokio::spawn(async move {
+            let mut socket = b;
+            let len = socket.read_u32().await.unwrap();
+            let mut body = vec![0; len as usize];
+            socket.read_exact(&mut body).await.unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(request["method"], "runtime.info");
+            let reply = serde_json::json!({"jsonrpc":"2.0","id":request["id"],"result":{
+                "version":"26.4.7-DT+B35","pid":574,"protocol_version":1,
+                "data_root":cocktail_shared::paths::absolute_data_dir()
+            }});
+            let body = serde_json::to_vec(&reply).unwrap();
+            socket.write_u32(body.len() as u32).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+            assert_eq!(socket.read(&mut [0u8; 1]).await.unwrap(), 0);
+        });
+        let err = handshake(&client).await.unwrap_err();
+        assert!(err.is::<HandshakeRejected>());
+        assert!(err.to_string().contains("574"));
+        tokio::time::timeout(Duration::from_secs(3), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[test]
+    fn require_matching_runtime_identity() {
+        let ok = serde_json::json!({
+            "version":env!("CARGO_PKG_VERSION"), "pid":574,
+            "protocol_version":cocktail_shared::runtime::PROTOCOL_VERSION,
+            "data_root":cocktail_shared::paths::absolute_data_dir()
+        });
+        validate_info(&ok).unwrap();
+        for (key, bad) in [
+            ("version", serde_json::json!("26.4.7-DT+B35")),
+            ("protocol_version", serde_json::json!(99)),
+            ("pid", serde_json::json!(0)),
+            ("data_root", serde_json::json!("another-root")),
+        ] {
+            let mut info = ok.clone();
+            info[key] = bad;
+            assert!(validate_info(&info).is_err());
+            info.as_object_mut().unwrap().remove(key);
+            assert!(validate_info(&info).is_err());
+        }
+    }
 
     #[test]
     fn socket_path_honours_override() {

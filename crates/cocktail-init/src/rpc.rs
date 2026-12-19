@@ -278,7 +278,7 @@ pub fn build_server() -> Server {
         Ok(serde_json::json!({
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
-            "protocol_version": 1,
+            "protocol_version": cocktail_shared::runtime::PROTOCOL_VERSION,
             "data_root": cocktail_shared::paths::absolute_data_dir().to_string_lossy(),
         }))
     });

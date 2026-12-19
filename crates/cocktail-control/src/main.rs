@@ -33,7 +33,12 @@ fn main() {
                 .build()
                 .expect("tokio runtime");
             if let Err(e) = rt.block_on(cocktail_control::run_plane()) {
-                eprintln!("{e:#}");
+                cocktail_shared::logging::emit(
+                    cocktail_shared::logfmt::Badge::Fail,
+                    "cocktail-control",
+                    "control.failed",
+                    vec![("error".into(), format!("{e:#}"))],
+                );
                 std::process::exit(1);
             }
         }

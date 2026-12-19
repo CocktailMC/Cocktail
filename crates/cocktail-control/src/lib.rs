@@ -294,6 +294,7 @@ fn spawn_init_event_consumer(state: SharedState) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             };
+            let mut milestones = TransferMilestones::default();
             // channel 关闭（init 停止/重启）或 lagged 时退出内层循环并重订阅。
             loop {
                 let ev = match rx.recv().await {
@@ -304,7 +305,7 @@ fn spawn_init_event_consumer(state: SharedState) {
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                handle_runtime_event(&state, &ev);
+                handle_runtime_event(&state, &ev, &mut milestones);
             }
         }
     });
@@ -318,11 +319,12 @@ fn spawn_detached_event_consumer(state: SharedState) {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 continue;
             };
+            let mut milestones = TransferMilestones::default();
             let mut rx = client.subscribe_events();
             loop {
                 tokio::select! {
                     received = rx.recv() => match received {
-                        Ok(ev) => handle_runtime_event(&state, &ev),
+                        Ok(ev) => handle_runtime_event(&state, &ev, &mut milestones),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
                             tracing::warn!(n, "runtime event consumer lagged");
                             continue;
@@ -336,18 +338,62 @@ fn spawn_detached_event_consumer(state: SharedState) {
     });
 }
 
-fn handle_runtime_event(state: &SharedState, ev: &cocktail_shared::proto::Event) {
+// Scoped to one subscription. Bound stale records if a terminal event is lost.
+#[derive(Default)]
+struct TransferMilestones(std::collections::HashMap<String, u8>);
+
+impl TransferMilestones {
+    fn advance(&mut self, id: &str, pct: Option<f32>) -> bool {
+        let Some(pct) = pct else { return false };
+        let bucket = (pct / 25.0) as u8;
+        if !(1..=3).contains(&bucket) || self.0.get(id).copied().unwrap_or_default() >= bucket {
+            return false;
+        }
+        if self.0.len() >= 1024 && !self.0.contains_key(id) {
+            return false;
+        }
+        self.0.insert(id.into(), bucket);
+        true
+    }
+}
+
+fn handle_runtime_event(
+    state: &SharedState,
+    ev: &cocktail_shared::proto::Event,
+    milestones: &mut TransferMilestones,
+) {
     if ev.method == cocktail_shared::runtime::INSTANCE_EVENT {
         return;
     }
-    cocktail_shared::logging::emit(
-        cocktail_shared::logfmt::Badge::Info,
-        "cocktail-event",
-        "event.received",
-        vec![("method".to_string(), ev.method.clone())],
-    );
     if let Some(ie) = map_init_event(ev) {
+        if let instance::InstanceEvent::DownloadProgress {
+            id,
+            received,
+            total,
+            pct,
+            ..
+        } = &ie
+        {
+            let method = ev.method.as_str();
+            if !method.ends_with(".progress") {
+                milestones.0.remove(id);
+            }
+            match method {
+                "download.progress" | "extract.progress" if milestones.advance(id, *pct) => {
+                    tracing::info!(method, %id, received, ?total, ?pct, "transfer.milestone");
+                }
+                "download.progress" | "extract.progress" => {
+                    tracing::debug!(method, %id, received, ?total, ?pct, "transfer.progress");
+                }
+                "download.failed" | "extract.failed" => {
+                    tracing::warn!(method, %id, received, ?total, "transfer.failed");
+                }
+                _ => tracing::info!(method, %id, received, ?total, "transfer.lifecycle"),
+            }
+        }
         state.publish(ie);
+    } else {
+        tracing::debug!(method = %ev.method, "event.received");
     }
 }
 
@@ -511,6 +557,7 @@ fn read_password_line(prompt: &str) -> anyhow::Result<String> {
 pub async fn run_plane() -> anyhow::Result<()> {
     crate::wincompat::enable_utf8_console();
     tracing_subscriber::fmt()
+        .with_writer(cocktail_shared::logging::LogWriter::default)
         .event_format(cocktail_shared::logging::CocktailFormat)
         .with_env_filter(
             EnvFilter::try_from_default_env()
@@ -534,6 +581,7 @@ pub async fn run_plane() -> anyhow::Result<()> {
                     "detached runtime manager active"
                 );
             }
+            Err(e) if e.is::<runtime_host::HandshakeRejected>() => return Err(e),
             Err(e) => {
                 tracing::warn!(
                     error = %e,
@@ -544,6 +592,9 @@ pub async fn run_plane() -> anyhow::Result<()> {
     }
     if !detached {
         if let Err(e) = try_spawn_init().await {
+            if e.is::<runtime_host::HandshakeRejected>() {
+                return Err(e);
+            }
             tracing::warn!(error = %e, "cocktail-init subprocess unavailable; secrets will fallback to local file");
         }
     }
@@ -617,8 +668,9 @@ pub async fn run_plane() -> anyhow::Result<()> {
              请在前端部署 TLS 反代（如 Caddy/Nginx），或显式设置 COCKTAIL_BIND=127.0.0.1:11011"
         );
     }
-    tracing::info!(%addr, "Cocktail Manager control plane v0.1 listening");
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let addr = listener.local_addr()?;
+    tracing::info!(%addr, version = env!("CARGO_PKG_VERSION"), "Cocktail Manager control plane listening");
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1122,6 +1174,19 @@ fn percent_decode(s: &str) -> String {
 
 #[cfg(test)]
 mod progress_event_tests {
+    #[test]
+    fn milestones_are_per_transfer_and_ignore_unknown_totals() {
+        let mut m = super::TransferMilestones::default();
+        assert!(!m.advance("a", None));
+        assert!(!m.advance("a", Some(24.9)));
+        assert!(m.advance("a", Some(25.0)));
+        assert!(!m.advance("a", Some(49.0)));
+        assert!(m.advance("b", Some(30.0)));
+        assert!(m.advance("a", Some(51.0)));
+        assert!(m.advance("a", Some(75.0)));
+        assert!(!m.advance("a", Some(100.0)));
+    }
+
     use super::map_init_event;
     use cocktail_shared::{model::InstanceEvent, proto::Event};
     use serde_json::json;

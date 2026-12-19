@@ -57,20 +57,49 @@ pub fn client() -> reqwest::Client {
     })
 }
 
-pub fn explain(err: reqwest::Error, url: &str) -> anyhow::Error {
-    let raw = format!("{err:#}");
-    let hint = if err.is_timeout() {
-        "连接超时。若浏览器能打开该地址，请打开 Clash / 系统代理，或设置环境变量 HTTPS_PROXY。"
-    } else if err.is_connect() {
-        "无法建立 TCP 连接。检查网络、防火墙，以及系统代理是否开启。"
-    } else if looks_like_tls(&raw) {
-        "TLS 握手失败。常见于杀毒软件 HTTPS 扫描或未走系统代理；Cocktail 已改用 Windows 系统证书库。"
+pub(crate) fn error_kind(err: &reqwest::Error) -> &'static str {
+    if err.is_timeout() {
+        return "timeout";
+    }
+    if err.is_status() {
+        return "http";
+    }
+    if err.is_decode() {
+        return "decode";
+    }
+    // Inspect the source chain without the URL (a hostname may contain "tls").
+    let mut cause = std::error::Error::source(err);
+    let mut raw = String::new();
+    while let Some(e) = cause {
+        raw.push_str(&e.to_string());
+        cause = e.source();
+    }
+    if looks_like_tls(&raw) {
+        "tls"
     } else if looks_like_dns(&raw) {
-        "DNS 解析失败。可尝试更换 DNS，或开启系统代理。"
+        "dns"
+    } else if err.is_connect() {
+        "connect"
+    } else if err.is_body() {
+        "body"
     } else {
-        "外网请求失败。Paper / Modrinth / Hangar / Adoptium 都需要能访问国际网络。"
+        "request"
+    }
+}
+
+pub fn explain(err: reqwest::Error, url: &str) -> anyhow::Error {
+    let kind = error_kind(&err);
+    let hint = match kind {
+        "timeout" => "连接或读取超时，请检查网络和代理设置。",
+        "tls" => "TLS 握手失败，请检查证书信任链、系统时间和代理设置。",
+        "dns" => "DNS 解析失败，请检查域名解析和代理设置。",
+        "connect" => "无法建立 TCP 连接，请检查网络、防火墙和代理设置。",
+        "http" => "上游返回 HTTP 错误。",
+        "decode" => "上游响应格式不符合预期。",
+        "body" => "上游响应读取中断。",
+        _ => "外网请求失败，请检查网络连接。",
     };
-    anyhow::anyhow!("请求 {url} 失败：{hint}（{err}）")
+    anyhow::anyhow!("请求 {url} 失败 [{kind}]：{hint}（{err}）")
 }
 
 fn looks_like_tls(s: &str) -> bool {

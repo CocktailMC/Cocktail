@@ -2,6 +2,7 @@
 use crate::model::InstanceEvent;
 use serde::{Deserialize, Serialize};
 
+pub const PROTOCOL_VERSION: u64 = 1;
 pub const INSTANCE_EVENT: &str = "instance.event";
 
 /// 通用 container Unit 的容器名：control 与 init 必须算出同一个值。

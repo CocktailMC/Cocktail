@@ -31,14 +31,14 @@ Node.js 版本按 CI 与 `README` 使用 22。
 - `server.port = 5173`。
 - 代理 `/api` → `http://127.0.0.1:11011`，`changeOrigin: true`，并开启 `ws: true` 以支持 WebSocket；`timeout` 与 `proxyTimeout` 均为 600000 ms。
 - 构建期注入两个全局常量（声明在 `src/globals.d.ts`）：
-  - `__APP_VERSION__`：来自 `package.json` 的 `version`（当前与 workspace 一致的 `26.4.8-AT-02`）。About 页用 `productVersion()` 把它显示成产品版本 `26Q4.08.AT.02`，不直接展示未格式化的 semver；控制面版本以 `/api/v1/health` 返回的 `26Q4.08.AT.02` 为准。
+  - `__APP_VERSION__`：来自 `package.json` 的 `version`（当前与 workspace 一致的 `26.4.8-AT-03`）。About 页用 `productVersion()` 把它显示成产品版本 `26Q4.08.AT.03`，不直接展示未格式化的 semver；控制面版本以 `/api/v1/health` 返回的 `26Q4.08.AT.03` 为准。
   - `__BUILD_TAG__`：`git describe --tags --always` 的结果；在非 git 环境（源码包、浅克隆）下为空字符串。
 
 因此开发时只需要启动控制面（`cargo run -p cocktail-control`）和 `npm run dev`；同源限制由代理规避。
 
 ## 版本展示与 AT 发布
 
-- 当前工作树 semver 为 `26.4.8-AT-02`（`Cargo.toml` / `Cargo.lock` / `admin/package.json` / `admin/package-lock.json` 同步），对应产品版本 `26Q4.08.AT.02`、release `26Q4`。`/api/v1/health` 由控制面把 semver 规范为产品版本；About 页控制面直接展示 health 的 `version`，管理端把 `__APP_VERSION__` 经 `productVersion()` 规范后再展示。
+- 当前工作树 semver 为 `26.4.8-AT-03`（`Cargo.toml` / `Cargo.lock` / `admin/package.json` / `admin/package-lock.json` 同步），对应产品版本 `26Q4.08.AT.03`、release `26Q4`。`/api/v1/health` 由控制面把 semver 规范为产品版本；About 页控制面直接展示 health 的 `version`，管理端把 `__APP_VERSION__` 经 `productVersion()` 规范后再展示。
 - 人工阶段（非 DT，含 AT-D）的 Release 正文必须来自 `docs/releases/<产品版本>.md`（首行 H1，含 `## Changes`、`## Known issues`、`## Upgrade notes`）。`scripts/release/cocktail_release.py plan` 会校验，缺失或章节不全直接失败；DT 自动发布没有该文件时继续使用自动生成说明。契约、夹具与命令见 [scripts/release/README.md](../scripts/release/README.md)。
 
 ## 目录结构

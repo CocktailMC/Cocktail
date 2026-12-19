@@ -25,6 +25,6 @@
 
 ## 版本与验收
 
-[功能冻结范围](feature-freeze.md)说明 AT-D 的变更规则。[验收计划](acceptance.md)列出检查项，[验收报告](acceptance-report.md)记录对应版本的实际结果。核对某次升级时，请同时阅读[版本说明](releases/26Q4.08.AT.02.md)和当前运维手册。
+[功能冻结范围](feature-freeze.md)说明 AT-D 的变更规则。[验收计划](acceptance.md)列出检查项，[验收报告](acceptance-report.md)记录对应版本的实际结果。核对某次升级时，请同时阅读[版本说明](releases/26Q4.08.AT.03.md)和当前运维手册。
 
 尚在试验的模块见[实验目录](../experimental/README.md)。

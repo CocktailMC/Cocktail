@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 fn main() -> std::io::Result<()> {
     let _ = tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(cocktail_shared::logging::LogWriter::default)
         .event_format(cocktail_shared::logging::CocktailFormat)
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .try_init();

@@ -68,6 +68,14 @@ cocktail-control stop-runtime
 - 环境变量文件 `/etc/cocktail/cocktail.env` 由 systemd `EnvironmentFile=` 加载；修改后需 `systemctl restart` 才生效。
 - 如使用 systemd 覆盖配置，可执行 `systemctl show cocktail-control cocktail-runtime -p WorkingDirectory -p User` 核对实际工作目录和账号。
 
+#### 升级独立 Runtime
+
+Control 在接入和重连时通过 `runtime.info` 核对 RPC 协议号、完整构建版本（含构建号）、进程 ID 和数据目录。内嵌的 cocktail-init 也执行相同检查。握手失败时，Control 断开该连接，不从该进程读取主密钥，不自动关闭旧 Runtime 或另起内嵌进程。首次连接失败会阻止启动，重连失败时相关 RPC 暂不可用。
+
+1. 升级前在原控制面暂停调度，确认备份、恢复和安装任务完成，正常保存并停止实例。若新 Control 已因版本不匹配退出，请使用与旧 Runtime 配套的原控制面完成维护。跨数据库版本回退前先核对备份和迁移状态。
+2. 停止 Control。由 systemd 托管的 Runtime 使用对应服务单元停止。由 Control 拉起的独立 Runtime 在相同运行账号、工作目录和数据目录下使用 `cocktail-control stop-runtime`。确认目标进程已退出，切勿删除活动 socket 或强杀进程。
+3. 备份数据和配置，从同一构建包替换控制面、Runtime、init 及 web。独立服务按 Runtime、Control 顺序启动，自动拉起模式只启动 Control。检查日志中的 runtime_version、runtime_pid 和控制面 version，核对实例、备份及任务后恢复调度。
+
 ### 2.3 首次启动
 
 1. 首次启动前限制管理端口的访问范围。在 `/etc/cocktail/cocktail.env` 设置 `COCKTAIL_BIND=127.0.0.1:11011`，重启控制面。
@@ -198,6 +206,7 @@ Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方�
 | `DOCKER_HOST` | 系统默认 | 容器引擎地址 |
 | `PATH` | 系统 | 查找 `cocktail-init`/`cocktail-runtime`/`java` |
 | `HOSTNAME` | 空 | Agent 节点名回退值 |
+| `COCKTAIL_LOG_FORMAT` | 文本 | 设为 `json` 输出逐行 JSON，关闭动态行。重定向 stderr 或 TERM=dumb 也会关闭动画。 |
 | `RUST_LOG` | 无 | tracing 过滤（如 `info`、`cocktail_control=debug`） |
 
 注意：
@@ -259,7 +268,7 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 
 ## 10. 升级与回滚
 
-1. 阅读目标版本的升级说明，记录旧版本并保存对应制品。按第 9 节备份后保持服务停机。
+1. 独立部署先按[升级独立 Runtime](#升级独立-runtime)核对运行中的进程和维护顺序。阅读目标版本的升级说明，记录旧版本并保存对应制品。按第 9 节备份后保持服务停机。
 2. 便携版用原安装根目录重新运行安装器，系统版用对应包管理器升级。控制面、运行时和 `web/` 应来自同一版本。
 3. 启动服务并核对健康接口、登录、实例状态与计划任务。旧版 SQLite 首次迁移会读取 `state.json` 中的计划任务，后续以数据库为准。
 4. 如果升级失败，停止新版服务，恢复同一备份时间点的数据库、数据目录、配置和旧版程序，再启动验证。跨版本表结构的反向兼容性尚未验证。
@@ -277,12 +286,17 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 | 实例控制台 | `data/logs/<id>.console.log` | 也可在管理端控制台 tab 看 |
 | 审计 | SQLite `audit_log`（主）+ `data/audit.jsonl` | 管理端审计页按操作者/动作/实例/关键字过滤 |
 
-`RUST_LOG` 控制详细程度，例如 `RUST_LOG=cocktail_control=debug,cocktail_init=debug`。
+### 传输和上游请求排查
+
+下载和解压按传输 ID 推送进度，普通更新间隔约 200 ms，总长度变化、解压阶段切换及结束事件可立即推送。INFO 记录开始、跨过 25%、50%、75% 时的进度采样和完成，失败使用 WARN。未知总长度时不推算百分比。临时启用 `RUST_LOG=cocktail_control=debug,cocktail_init=debug` 可查看详细进度。调试日志可能写入服务日志，排查后恢复原级别。
+
+Arclight 目录请求按完整 URL 缓存成功结果 60 秒。连接、超时、DNS、响应中断及 HTTP 408、502、503、504 最多补试一次，每次 6 秒。TLS、其他 HTTP 错误和格式错误应按分类排查。此策略只用于目录读取，安装和写入操作不会自动重放。
 
 ### 11.1 常见故障
 
 | 现象 | 可能原因 | 处理 |
 |---|---|---|
+| `Runtime handshake rejected` | 独立进程仍是旧构建、目录或协议不匹配 | 核对版本、PID、数据目录和 socket，按[升级独立 Runtime](#升级独立-runtime)维护，不直接强杀 |
 | 启动即报 `Address already in use` | 11011 被占用或重复启动 | `netstat -ano \| findstr 11011`（Win）/ `ss -ltnp \| grep 11011`（Linux），停止占用进程或改 `COCKTAIL_BIND` |
 | 页面能开但接口 401 | 会话过期（12 天 TTL）或 Cookie 未带上 | 重新登录；确认反代透传 Cookie；HTTPS 下确认 `COCKTAIL_COOKIE_SECURE` 与访问协议一致 |
 | 写操作 403 `CSRF` | 缺少 `X-Cocktail-CSRF` 或页面陈旧 | 刷新页面重新登录；脚本调用改用 `COCKTAIL_API_TOKEN` |
@@ -309,7 +323,7 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 - API 调用：[api.md](./api.md)
 - 阶段与冻结：[feature-freeze.md](./feature-freeze.md)
 - 验收计划 / 结果：[acceptance.md](./acceptance.md)、[acceptance-report.md](./acceptance-report.md)
-- 本版本升级注意：[releases/26Q4.08.AT.02.md](./releases/26Q4.08.AT.02.md)
+- 本版本升级注意：[releases/26Q4.08.AT.03.md](./releases/26Q4.08.AT.03.md)
 - 项目总览：[../README.md](../README.md)
 
 ### 早期 SQLite 升级检查
