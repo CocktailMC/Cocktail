@@ -13,6 +13,23 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ## 快速开始
 
+### Linux 一键安装
+
+在 Linux ARM64 或 x86_64 上用普通用户执行同一条命令。需要 `curl` 和 `sha256sum`。命令从 [预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64) 通过 GH-Proxy 下载并校验脚本，自动选择对应的签名安装器与应用包，安装后在前台启动。无需访问 GitHub API 或 Raw。
+
+```sh
+(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://v4.gh-proxy.org/https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.10.DT.01-arm64/install.sh -o "$f"; echo "17dcdd5cc8f08724b7b9669c92482b4d025a26ac09ddd8fa58b84f748448a311  $f" | sha256sum -c -; sh "$f")
+```
+
+本命令固定安装以下版本，已有安装不会被覆盖。默认监听 `127.0.0.1:11011`。参见[安装选项](Cocktail-install/README.md#linux-一键安装)。
+
+| Linux 架构 | 应用版本 | 默认安装目录 |
+|---|---|---|
+| ARM64 / AArch64 | 26Q4.10.DT.01 ARM64 测试版，独立测试签名 | `~/Cocktail-arm64-preview` |
+| x86_64 / AMD64 | 26Q4.09.BT-D.02+B66，使用配套的 r4 安装器 | `~/.local/opt/cocktail` |
+
+### 多平台签名发行包
+
 本分支要求[完整的签名发行包](docs/signing.md)。从下一版起，[发布页](https://github.com/CocktailMC/Cocktail/releases)将提供下表中的安装器和应用包。选择同一发布下匹配系统和处理器的两个文件，按可信的 `SHA256SUMS` 分别核对摘要。旧版 r3、r4 安装器和未签名包不适用于本分支。
 
 | 主机 | 安装器 | 应用包后缀 |

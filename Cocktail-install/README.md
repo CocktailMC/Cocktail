@@ -2,6 +2,15 @@
 
 Windows 和 Linux 终端安装器支持 x86_64 与 AArch64。预编译包和离线包安装无需 Python、Go、Rust 或 Node.js。
 
+## Linux 一键安装
+
+[复制一键命令](../README.md#linux-一键安装)。该入口固定使用 ARM64 预发布页上的两套 Linux 归档。ARM64 使用测试安装器，x86_64 使用原版 r4 配合原版 BT-D.02 归档。脚本及两个下载文件均核对 SHA-256。安装器随后在本地验签安装，默认在前台启动。
+
+脚本从 `v4.gh-proxy.org` 下载。文件传输失败时，脚本依次尝试 `gh-proxy.com` 和 GitHub 直连。校验失败立即停止。代理可以看到请求地址和客户端 IP。已取得可信源码时，运行 `sh Cocktail-install/install.sh` 可跳过脚本下载。设置 `COCKTAIL_GH_PROXY=0` 可让该本地脚本仅用 GitHub 直连。
+
+- 自定义安装目录可先运行 `export COCKTAIL_INSTALL_DIR="$HOME/Cocktail-test"`，请使用绝对路径。已有 `app` 时安装停止。
+- 只安装时将命令最后的 `sh "$f"` 改成 `sh "$f" --no-start`。之后运行安装目录下的 `sh app/start-cocktail.sh` 启动。
+
 ## 手动下载
 
 按[平台对照表](../README.md#快速开始)选择同一发布的安装器、应用包和 `SHA256SUMS`。使用 `Get-FileHash -Algorithm SHA256` 或 `sha256sum` 对照可信摘要，再将安装器重命名为 `Cocktail-install.exe` 或 `Cocktail-install`。安装器签名和应用清单签名必须使用相同密钥。详见[签名与部署](../docs/signing.md)。
