@@ -15,6 +15,7 @@ npm run dev       # Vite dev server，默认 http://127.0.0.1:5173
 npm run build     # tsc -b && vite build → dist/
 npm run preview   # vite preview，预览构建产物
 npm run lint      # oxlint（无 eslint 配置）
+npm test          # Node.js 22.12+，运行管理端回归测试
 ```
 
 | 脚本 | 实际命令 | 说明 |
@@ -73,10 +74,10 @@ admin/
 | 页签 | 组件/来源 | 权限词 |
 |:---|:---|:---|
 | 仪表盘 | `DashPane.tsx` | 无需额外权限 |
-| 控制台 | `App.tsx` 内联 | 无需额外权限 |
+| 控制台 | `InstanceConsole.tsx`（启停、实时日志、命令输入） | 查看日志用 `view`，启停用 `start` / `stop`，发送命令用 `console` |
 | 玩家 | `App.tsx` 内联 + `PlayerDetailPanel.tsx` | 玩家列表 view；操作按 `players.*` |
 | 网络 | `NetworkPage.tsx` | view |
-| 控制 | `App.tsx` 内联（启停、克隆、预检、版本比对） | start / stop / settings |
+| 维护 | `InstanceControl.tsx`、`RconPanel.tsx`（启动检查、版本比对、远程命令、克隆和删除） | `start` / `stop` / `settings` / `rcon` / `rcon.setup` |
 | 自动化 | `AutomationsPage.tsx` | `automations` |
 | 服务端配置 | `PropertiesPanel.tsx` | `settings` |
 | 插件/模组 | `PluginStore.tsx` | `plugins` |
@@ -84,8 +85,8 @@ admin/
 | 世界 | `App.tsx` 内联（含世界重置、导入导出） | `backups` |
 | 备份 | `App.tsx` 内联 | `backups` |
 | 计划任务 | `App.tsx` 内联 | `automations` |
-| 版本 / 导入 | `App.tsx` 内联 + `SpecYamlPanel.tsx` | `plugins` |
-| 系统设置 | `App.tsx` 内联（JVM、RCON、Java 运行时等） | `settings` |
+| 版本 / 导入 | `App.tsx` 内联 | `plugins` |
+| 系统设置 | `App.tsx`、`SpecYamlPanel.tsx`（启动方式、备份计划、YAML 配置等） | `settings` |
 
 ### 平台级页面（`#/<home-tab>`）
 
@@ -121,7 +122,7 @@ admin/
 - 恢复备份、上传、核心和插件安装等未提供 Job ID 的请求由当前页面跟踪。操作完成前请保持页面打开。批量操作的汇总保留在本页，部分失败会列出失败对象。下载进度按传输 ID 分开显示，不根据当前选中的实例猜测归属。
 - 初次连接、登录、保存等短时操作仍显示遮罩。删除、恢复及请求取消仍需确认。
 
-在 `admin/` 使用 Node.js 22.12+ 运行 `node --experimental-strip-types --test tests/taskModel.test.mjs` 验证任务合并、排序和状态分类。
+在 `admin/` 使用 Node.js 22.12+ 运行 `npm test` 验证任务合并、启动参数、会话切换和离线缓存等行为。
 
 ## 构建产物与 `COCKTAIL_WEB_ROOT`
 
@@ -131,9 +132,10 @@ admin/
 
 ## 注意事项
 
-- **权限快照在登录时加载**：登录响应里的 `permissions` 存入 localStorage（`cocktail_permissions`）；管理员改了某用户的角色后，该用户需要**重新登录**才会刷新权限快照。
-- **凭据分布**：会话 token 由后端 HttpOnly Cookie `cocktail_token` 承担，前端只在内存保留一份兼容 token；CSRF token、权限快照、过期时间与登录标记仍在 localStorage。CSRF token 不出现在 HttpOnly Cookie 中，这是现有实现。
-- **CSRF 与 WebSocket**：写请求自动附加 `X-Cocktail-CSRF`；WS 使用内存 token 作为握手参数。
+- 登录和初始化后保存权限快照。重新加载页面时，管理端通过 `/auth/me` 更新快照，角色变更后刷新页面即可更新菜单。
+- 浏览器依赖同源 HttpOnly Cookie `cocktail_token`。前端不保存登录响应中的会话令牌。CSRF 令牌、权限快照、过期时间与登录标记仍保存在 localStorage。
+- 写请求自动附加 `X-Cocktail-CSRF`。文件下载、世界下载和 WebSocket 握手使用同源 Cookie，URL 不附带令牌。反向代理需透传 Cookie 和 Set-Cookie。
+- 如果退出失败，界面会提示重试。在服务端确认撤销会话前，请勿将浏览器交给他人。
 - **外部依赖**：Font Awesome 从 jsdelivr CDN 加载，离线部署时图标会退化（未复核降级表现）。
 - **代码集中**：`App.tsx` 是 3000+ 行巨型组件，新增页面优先拆独立文件；`main.tsx` 已有 ErrorBoundary，但页面级错误仍靠 `onError` 回调。
 - 不要手工编辑 `dist/`；该目录由构建生成，且构建脚本会整体覆盖。
@@ -148,7 +150,7 @@ admin/
 | 健康检查通过且需要初始化 | 选择数据库、检测连接、设置面板名称并创建管理员 | [SetupPage.tsx](src/SetupPage.tsx) |
 | 健康接口返回 `degraded` | 显示离线页，保留会话 | [App.tsx](src/App.tsx) |
 | 接口返回 401 | 清理会话并回到登录页 | [api.ts](src/api.ts) |
-| 日志或事件连接中断 | 按退避间隔重连，恢复后刷新数据 | [useLiveSocket.ts](src/useLiveSocket.ts) |
+| 日志或事件连接中断 | 按退避间隔重连，日志由服务端重放，事件连接恢复后刷新数据 | [useLiveSocket.ts](src/useLiveSocket.ts) |
 | 切换扩展 | 清空旧表单、草稿和提示，忽略过期的读取结果 | [ExtensionsPage.tsx](src/ExtensionsPage.tsx) |
 
 开发新页面时，`scheduleLoad` 的返回值可以用作 effect 清理函数。它能取消尚未启动的首次加载和后续定时器。已经发出的请求仍需在写回前检查当前实例或请求序号。

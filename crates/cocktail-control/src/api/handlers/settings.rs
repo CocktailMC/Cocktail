@@ -134,7 +134,7 @@ pub async fn update_settings(
     if let Some(new_name) = body.username.as_deref() {
         match crate::auth::validate_username(new_name) {
             Ok(name) => {
-                if let Err(e) = crate::db::update_admin(&conn, admin.id, Some(&name), None) {
+                if let Err(e) = crate::db::rename_admin(&conn, admin.id, &name) {
                     return bad_request(e.to_string()).into_response();
                 }
             }

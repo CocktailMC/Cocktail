@@ -44,6 +44,7 @@ pub struct PluginRegistry {
 struct PluginSlot {
     manifest: PluginManifest,
     directory: PathBuf,
+    wasm: Bytes,
     data_dir: PathBuf,
     enabled: bool,
     running: bool,
@@ -477,9 +478,9 @@ async fn call_export(
 
 async fn reload_inner(state: &Arc<AppState>) -> anyhow::Result<()> {
     let saved = load_enabled_map();
-    let discovered = discover_plugins();
+    let discovered = discover_plugins()?;
     let mut next = PluginRegistry::default();
-    for (dir, manifest) in discovered {
+    for (dir, manifest, wasm) in discovered {
         let enabled = saved.get(&manifest.id).copied().unwrap_or(true);
         let data_dir = cocktail_shared::paths::data_dir()
             .join("extensions")
@@ -489,6 +490,7 @@ async fn reload_inner(state: &Arc<AppState>) -> anyhow::Result<()> {
         let mut slot = PluginSlot {
             manifest,
             directory: dir,
+            wasm,
             data_dir,
             enabled,
             running: false,
@@ -516,8 +518,6 @@ async fn reload_inner(state: &Arc<AppState>) -> anyhow::Result<()> {
 
 fn start_slot(state: &Arc<AppState>, slot: &mut PluginSlot) -> anyhow::Result<()> {
     stop_slot(slot);
-    let wasm_path = find_wasm(&slot.directory)
-        .ok_or_else(|| anyhow::anyhow!("no plugin.wasm in {}", slot.directory.display()))?;
     let ctx = HostCtx {
         state: Arc::downgrade(state),
         plugin_id: slot.manifest.id.clone(),
@@ -526,7 +526,7 @@ fn start_slot(state: &Arc<AppState>, slot: &mut PluginSlot) -> anyhow::Result<()
         rt: tokio::runtime::Handle::current(),
     };
     let user = UserData::new(ctx);
-    let manifest = Manifest::new([Wasm::file(&wasm_path)]);
+    let manifest = Manifest::new([Wasm::data(slot.wasm.to_vec())]);
     let mut plugin = PluginBuilder::new(manifest)
         .with_wasi(true)
         .with_function("cocktail_log", [PTR, PTR], [], user.clone(), cocktail_log)
@@ -567,7 +567,7 @@ fn start_slot(state: &Arc<AppState>, slot: &mut PluginSlot) -> anyhow::Result<()
     *lock_instance(&slot.instance) = Some(plugin);
     slot.running = true;
     slot.error = None;
-    tracing::info!(id = %slot.manifest.id, wasm = %wasm_path.display(), "wasm plugin started");
+    tracing::info!(id = %slot.manifest.id, "signed wasm plugin started");
     Ok(())
 }
 
@@ -582,82 +582,31 @@ fn stop_slot(slot: &mut PluginSlot) {
     slot.running = false;
 }
 
-fn find_wasm(dir: &Path) -> Option<PathBuf> {
-    for name in ["plugin.wasm", "plugin.core.wasm"] {
-        let p = dir.join(name);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| {
-        let p = e.path();
-        if p.extension().and_then(|s| s.to_str()) == Some("wasm") {
-            Some(p)
-        } else {
-            None
-        }
-    })
+pub(crate) fn validate_signed_plugins() -> anyhow::Result<()> {
+    discover_plugins().map(|_| ())
 }
 
-fn discover_plugins() -> Vec<(PathBuf, PluginManifest)> {
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    for root in plugin_search_dirs() {
-        if !root.is_dir() {
-            continue;
-        }
-        if let Some(item) = load_dir(&root) {
-            if seen.insert(item.1.id.clone()) {
-                out.push(item);
-            }
-            continue;
-        }
-        if let Ok(rd) = std::fs::read_dir(&root) {
-            for ent in rd.flatten() {
-                let dir = ent.path();
-                if !dir.is_dir() {
-                    continue;
-                }
-                if let Some(item) = load_dir(&dir) {
-                    if seen.insert(item.1.id.clone()) {
-                        out.push(item);
-                    }
-                }
-            }
-        }
+fn discover_plugins() -> anyhow::Result<Vec<(PathBuf, PluginManifest, Bytes)>> {
+    let bundle = cocktail_shared::signing::bundle()?;
+    bundle.check_paths()?;
+    let mut plugins = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for (dir, json, wasm) in bundle.plugins() {
+        let manifest: PluginManifest = serde_json::from_slice(&json)?;
+        let id = &manifest.id;
+        anyhow::ensure!(
+            !id.is_empty()
+                && !id.starts_with('.')
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+                && ids.insert(id.to_ascii_lowercase()),
+            "无效或重复的签名插件 ID: {id}"
+        );
+        anyhow::ensure!(wasm.starts_with(b"\0asm"), "WASM 文件格式错误: {id}");
+        plugins.push((dir, manifest, wasm));
     }
-    out
-}
-
-fn load_dir(dir: &Path) -> Option<(PathBuf, PluginManifest)> {
-    let path = dir.join("plugin.json");
-    if !path.is_file() {
-        return None;
-    }
-    let text = std::fs::read_to_string(&path).ok()?;
-    let manifest: PluginManifest = serde_json::from_str(&text).ok()?;
-    if manifest.id.is_empty() {
-        return None;
-    }
-    Some((dir.to_path_buf(), manifest))
-}
-
-fn plugin_search_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Ok(env) = std::env::var("COCKTAIL_PLUGIN_DIR") {
-        if !env.is_empty() {
-            dirs.push(PathBuf::from(env));
-        }
-    }
-    dirs.push(cocktail_shared::paths::data_dir().join("extensions"));
-    dirs.push(PathBuf::from("dist/plugins"));
-    dirs.push(PathBuf::from("crates/plugins"));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            dirs.push(parent.join("plugins"));
-        }
-    }
-    dirs
+    Ok(plugins)
 }
 
 fn enabled_path() -> PathBuf {

@@ -34,6 +34,8 @@ jobs:
       - name: Build packages
         env:
           PACKAGE_VERSION: ${{ inputs.version }}
+          COCKTAIL_SIGNING_PUBLIC_KEY: ${{ vars.COCKTAIL_SIGNING_PUBLIC_KEY }}
+          COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         run: |
           set -eu
           args=(python3 scripts/package_linux.py)

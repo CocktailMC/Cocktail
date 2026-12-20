@@ -69,10 +69,15 @@ async fn collect(
     .expect("progress or RPC response missing")
 }
 
+mod common;
+
 #[tokio::test]
 async fn downloads_and_archives_report_distinct_jobs_and_terminal_events() {
     let dir = tempfile::tempdir().unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cocktail-init"));
+    let Some(init) = common::signed_init() else {
+        return;
+    };
+    let mut command = Command::new(init);
     command
         .current_dir(dir.path())
         .stdin(Stdio::piped())

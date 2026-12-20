@@ -1,4 +1,5 @@
 fn main() {
+    cocktail_shared::signing::enforce(env!("CARGO_BIN_NAME"));
     let mut args = std::env::args();
     let _exe = args.next();
     let first = args.next();

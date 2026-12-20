@@ -1,6 +1,7 @@
 pub(crate) mod handlers;
 
 use axum::Router;
+use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, delete, get, post, put};
 
 use crate::state::SharedState;
@@ -77,9 +78,18 @@ pub fn router() -> Router<SharedState> {
             "/api/v1/tutorials/{id}/progress",
             post(handlers::report_progress),
         )
-        .route("/api/v1/setup", post(handlers::setup))
-        .route("/api/v1/setup/database/test", post(handlers::test_database))
-        .route("/api/v1/auth/login", post(handlers::login))
+        .route(
+            "/api/v1/setup",
+            post(handlers::setup).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/setup/database/test",
+            post(handlers::test_database).layer(DefaultBodyLimit::max(64 * 1024)),
+        )
+        .route(
+            "/api/v1/auth/login",
+            post(handlers::login).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/v1/auth/logout", post(handlers::logout))
         .route("/api/v1/auth/me", get(handlers::me))
         .route(

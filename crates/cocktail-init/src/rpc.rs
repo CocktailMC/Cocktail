@@ -276,6 +276,7 @@ pub fn build_server() -> Server {
     // runtime.info：detached manager 的版本/身份握手。
     server.register("runtime.info", |_params| async move {
         Ok(serde_json::json!({
+            "manifest_id": cocktail_shared::signing::bundle().ok().map(|b| b.manifest_id()),
             "version": env!("CARGO_PKG_VERSION"),
             "pid": std::process::id(),
             "protocol_version": cocktail_shared::runtime::PROTOCOL_VERSION,

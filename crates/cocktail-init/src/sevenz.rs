@@ -2,8 +2,7 @@
 //!
 //! control 端通过 IPC `sevenz.ensure_bin` / `sevenz.extract` 调用本模块。
 //! 7z 二进制以 `include_bytes!` 内嵌进 init 可执行文件，运行时落到
-//! `data/runtime/7z/` 并按需校验大小后覆写，避免重复 IO。未内置的平台
-//! 退化到 PATH 查找。
+//! `data/runtime/7z/`。只执行与已签名程序内嵌内容完全一致的文件。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -14,25 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub use cocktail_shared::sevenz::is_supported_name;
 
-/// 当前平台是否内置 7z 二进制。`pub` 供 RPC handler 上报给 control。
-#[cfg(all(windows, target_arch = "aarch64"))]
-pub const EMBEDDED: Option<(&[u8], &str)> = Some((
-    include_bytes!("../vendor/7z/windows-arm64/7za.exe"),
-    "7za.exe",
-));
-
-#[cfg(all(windows, not(target_arch = "aarch64")))]
-pub const EMBEDDED: Option<(&[u8], &str)> = Some((
-    include_bytes!("../vendor/7z/windows-x64/7za.exe"),
-    "7za.exe",
-));
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-pub const EMBEDDED: Option<(&[u8], &str)> =
-    Some((include_bytes!("../vendor/7z/linux-x64/7zzs"), "7zzs"));
-
-#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
-pub const EMBEDDED: Option<(&[u8], &str)> = None;
+pub use cocktail_shared::sevenz::EMBEDDED;
 
 /// `sevenz.ensure_bin` RPC 返回结构。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,8 +22,7 @@ pub struct EnsureBinResult {
     pub embedded: bool,
 }
 
-/// 落地 7z 二进制（若已内置）或退回 PATH 查找。
-///
+/// 安装或验证内嵌的 7z。
 /// 多个测试/进程可能同时调用（control 与 init 测试并发、或多实例部署），
 /// 直接覆写会与正在执行的 7z 抢占同一文件。这里用同目录 lock 文件串行化，
 /// 并以临时文件 + rename 原子替换，等待方看到目标已就绪即复用。
@@ -53,12 +33,9 @@ pub fn ensure_bin() -> anyhow::Result<PathBuf> {
             .join("7z");
         fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
         let dest = dir.join(name);
-        let valid = |p: &Path| {
-            fs::metadata(p)
-                .map(|m| m.len() == bytes.len() as u64)
-                .unwrap_or(false)
-        };
-        if valid(&dest) {
+        let valid = |p: &Path| cocktail_shared::sevenz::matches_embedded(p, bytes);
+        if fs::symlink_metadata(&dest).is_ok() {
+            anyhow::ensure!(valid(&dest), "7z 组件与签名程序不匹配");
             return Ok(dest);
         }
 
@@ -85,8 +62,15 @@ pub fn ensure_bin() -> anyhow::Result<PathBuf> {
         };
 
         if !valid(&dest) {
-            let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-            fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
+            let tmp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+            {
+                use std::io::Write;
+                let mut output = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&tmp)?;
+                output.write_all(bytes)?;
+            }
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -112,27 +96,10 @@ pub fn ensure_bin() -> anyhow::Result<PathBuf> {
             drop(f);
             let _ = fs::remove_file(&lock_path);
         }
+        anyhow::ensure!(valid(&dest), "7z 组件校验失败");
         return Ok(dest);
     }
-    which_system().ok_or_else(|| anyhow::anyhow!("当前平台未内置 7z，且 PATH 中找不到 7za/7zz/7z"))
-}
-
-fn which_system() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["7za.exe", "7z.exe", "7zz.exe"]
-    } else {
-        &["7zzs", "7zz", "7za", "7z"]
-    };
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    anyhow::bail!("当前平台缺少已签名的内嵌 7z")
 }
 
 /// 用内置/系统 7z 解压 archive 到 dest（自动创建 dest 目录）。
@@ -180,6 +147,8 @@ mod tests {
 
     #[test]
     fn bundled_7za_extracts_roundtrip() {
+        // ensure_bin resolves data/runtime/7z relative to the test process cwd.
+        let _guard = crate::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let bin = match ensure_bin() {
             Ok(p) => p,
             Err(_) => {

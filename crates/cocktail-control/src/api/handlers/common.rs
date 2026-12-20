@@ -13,11 +13,11 @@ pub struct ErrorBody {
     pub error: String,
 }
 
-pub fn db_unavailable(detail: &str) -> ApiError {
+fn db_unavailable() -> ApiError {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         Json(ErrorBody {
-            error: format!("数据库暂时不可用: {detail}"),
+            error: "数据库暂时不可用，请稍后重试".into(),
         }),
     )
 }
@@ -25,7 +25,7 @@ pub fn db_unavailable(detail: &str) -> ApiError {
 pub fn db_conn(state: &SharedState) -> Result<DbConn, ApiError> {
     state.db.try_conn().map_err(|e| {
         tracing::warn!(error = %e, "database pool unavailable");
-        db_unavailable(&e.detail)
+        db_unavailable()
     })
 }
 
@@ -41,6 +41,15 @@ pub async fn current_admin(
     state: &SharedState,
     headers: &HeaderMap,
 ) -> Result<crate::db::AdminRow, (StatusCode, Json<ErrorBody>)> {
+    let conn = db_conn(state)?;
+    current_admin_on(state, headers, &conn)
+}
+
+pub(super) fn current_admin_on(
+    state: &SharedState,
+    headers: &HeaderMap,
+    conn: &crate::db_backend::Connection,
+) -> Result<crate::db::AdminRow, ApiError> {
     let token = bearer_from_headers(headers).ok_or_else(|| {
         (
             StatusCode::UNAUTHORIZED,
@@ -49,23 +58,23 @@ pub async fn current_admin(
             }),
         )
     })?;
-    let conn = db_conn(&state)?;
     if state
         .env_api_token
         .as_ref()
         .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()))
     {
-        return crate::db::superadmin(&conn).ok().flatten().ok_or_else(|| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(ErrorBody {
-                    error: "未登录".into(),
-                }),
-            )
-        });
+        return crate::db::superadmin(conn)
+            .map_err(auth_db_error)?
+            .ok_or_else(|| {
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(ErrorBody {
+                        error: "未登录".into(),
+                    }),
+                )
+            });
     }
-    let session = crate::db::session_lookup(&conn, &token).ok().flatten();
-    drop(conn);
+    let session = crate::db::session_lookup(conn, &token).map_err(auth_db_error)?;
     let Some(session) = session else {
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -75,6 +84,11 @@ pub async fn current_admin(
         ));
     };
     Ok(session.admin)
+}
+
+pub(super) fn auth_db_error(error: impl std::fmt::Display) -> ApiError {
+    tracing::warn!(%error, "authentication database unavailable");
+    db_unavailable()
 }
 
 pub fn map_result<T: Serialize>(

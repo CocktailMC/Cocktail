@@ -1,5 +1,6 @@
 import { scheduleLoad } from './scheduleLoad'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatArgs, parseArgs, startupCommand } from './startupArgs'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import {
   api,
@@ -10,13 +11,17 @@ import {
   can,
   sessionExpired,
   setUnauthorizedHandler,
+  setPermissions,
   formatBps,
+  formatBytes,
   formatDuration,
+  type AuthSession,
   type BackupInfo,
   type FileEntry,
   type HealthInfo,
   type Instance,
   type InstanceStatus,
+  type UpdateInstanceBody,
   type LogLine,
   type PlayerInfo,
   type PropertyEntry,
@@ -42,7 +47,7 @@ import NetworkPage from './NetworkPage'
 import GlobalNetworkPage from './GlobalNetworkPage'
 import NodesPage from './NodesPage'
 import PlayerDetailPanel from './PlayerDetailPanel'
-import RconPanel from './RconPanel'
+import InstanceConsole from './InstanceConsole'
 import ExtensionsPage from './ExtensionsPage'
 import { parseHash, writeHash, type HomeTab } from './hashRoute'
 import AutomationsPage from './AutomationsPage'
@@ -74,6 +79,8 @@ import './pages.css'
 import './polish.css'
 import InstanceRail from './InstanceRail'
 import DashPane from './DashPane'
+import InstanceControl from './InstanceControl'
+import './workspace.css'
 
 const STATUS_LABEL: Record<InstanceStatus, string> = {
   created: '已创建',
@@ -100,15 +107,17 @@ type Tab =
   | 'plugins'
   | 'schedules'
 
-const PRIMARY_TABS: { id: Tab; label: string }[] = [
+type InstanceTab = { id: Tab; label: string; perm?: string }
+
+const PRIMARY_TABS: InstanceTab[] = [
   { id: 'dashboard', label: '仪表盘' },
   { id: 'console', label: '控制台' },
   { id: 'players', label: '玩家' },
   { id: 'network', label: '网络' },
-  { id: 'control', label: '控制' },
+  { id: 'control', label: '维护' },
 ]
 
-const MORE_TABS: { id: Tab; label: string; perm?: string }[] = [
+const MORE_TABS: InstanceTab[] = [
   { id: 'automations', label: '自动化', perm: 'automations' },
   { id: 'properties', label: '服务端配置', perm: 'settings' },
   { id: 'plugins', label: '插件/模组', perm: 'plugins' },
@@ -146,10 +155,10 @@ export default function App() {
   const selectedIdRef = useRef<string | null>(null)
   const selectionEpoch = useRef(0)
   const refreshEpoch = useRef(0)
+  const statusRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileReadEpoch = useRef(0)
   const propsReadEpoch = useRef(0)
   const [logs, setLogs] = useState<LogLine[]>([])
-  const [selectedIds, setSelectedIds] = useState<string[]>([])
   const [view, setView] = useState<'manager' | 'create' | 'eula'>('manager')
   const [homeTab, setHomeTab] = useState<HomeTab>('overview')
   const [pluginFocus, setPluginFocus] = useState<string | null>(null)
@@ -170,6 +179,7 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [busyLabel, setBusyLabel] = useState('处理中…')
   const [error, setError] = useState<string | null>(null)
+  const [logoutState, setLogoutState] = useState<'idle' | 'pending' | 'failed'>('idle')
   const [notice, setNotice] = useState<string | null>(null)
   const [health, setHealth] = useState<string>('…')
   const [envInfo, setEnvInfo] = useState<HealthInfo | null>(null)
@@ -212,8 +222,9 @@ export default function App() {
   const [installVer, setInstallVer] = useState('')
   const [installLoaders, setInstallLoaders] = useState<CoreLoader[]>([])
   const [installLoader, setInstallLoader] = useState('')
-  const [players, setPlayers] = useState<PlayerInfo[]>([])
+  const [players, setPlayers] = useState<PlayerInfo[] | null>(null)
   const [playerHistory, setPlayerHistory] = useState<PlayerInfo[]>([])
+  const [playerQuery, setPlayerQuery] = useState('')
   const [detailPlayer, setDetailPlayer] = useState<string | null>(null)
   const [panelEvents, setPanelEvents] = useState<PanelEvent[]>([])
   const [metricHistory, setMetricHistory] = useState<MetricSample[]>([])
@@ -225,8 +236,13 @@ export default function App() {
   const [schedKind, setSchedKind] = useState<'backup' | 'restart' | 'command'>(
     'backup',
   )
-  const [schedSecs, setSchedSecs] = useState(3600)
-  const [schedCmd, setSchedCmd] = useState('say scheduled')
+  const [schedSecs, setSchedSecs] = useState<number | ''>(3600)
+  const [schedCmd, setSchedCmd] = useState('')
+  const currentSchedules = schedules.filter(s => s.instance_id === selectedId)
+  const scheduleLabel = { backup: '定时备份', restart: '定时重启', command: '定时命令' }
+  const scheduleError = !schedSecs || !Number.isInteger(schedSecs) || schedSecs < 30 || schedSecs > 366 * 86400
+    ? '间隔应为 30 至 31622400 秒的整数（最长 366 天）'
+    : schedKind === 'command' && !schedCmd.trim() ? '请输入要定时执行的命令' : ''
   const [importWorldName, setImportWorldName] = useState('world')
 
   const setFilePath = (path: string) => {
@@ -247,6 +263,15 @@ export default function App() {
       fileReadEpoch.current += 1
       propsReadEpoch.current += 1
       setLogs([])
+      setCmd('')
+      setMkdirName('')
+      setSchedKind('backup')
+      setSchedSecs(3600)
+      setSchedCmd('')
+      setSchedules([])
+      setImportWorldName('world')
+      setNotice(null)
+      setError(null)
       setFilePath('')
       setFiles([])
       setEditPath(null)
@@ -254,9 +279,10 @@ export default function App() {
       setEditOwner(null)
       setPropsEntries([])
       setPropsOwner(null)
-      setPlayers([])
+      setPlayers(null)
       setPlayerHistory([])
       setDetailPlayer(null)
+      setPlayerQuery('')
       setMetricHistory([])
       setWorlds([])
       setPlugins([])
@@ -298,12 +324,24 @@ export default function App() {
   )
 
   const displayPlayers = useMemo((): PlayerInfo[] => {
-    if (players.length) return players
+    if (players !== null) return players
     return (selected?.last_players ?? []).map((n) => ({
       name: n,
       online: true,
     }))
   }, [players, selected?.last_players])
+
+  const matchPlayer = (p: PlayerInfo) =>
+    (p.name + ' ' + (p.uuid ?? '')).toLowerCase().includes(playerQuery.trim().toLowerCase())
+
+  const goHome = (tab: HomeTab = 'overview') => {
+    setSelectedId(null)
+    setHomeTab(tab)
+    setView('manager')
+    setPluginFocus(null)
+    setError(null)
+    writeHash({ kind: 'home', tab })
+  }
 
   const refresh = async () => {
     const request = ++refreshEpoch.current
@@ -317,9 +355,8 @@ export default function App() {
     setInstances(list)
     setFleet(summary)
     setPanelEvents(events)
-    setSelectedIds((prev) => prev.filter((id) => list.some((i) => i.id === id)))
     if (selectedIdRef.current && selectedIdRef.current === selectedAtRequest && !list.some((i) => i.id === selectedIdRef.current)) {
-      setSelectedId(null)
+      goHome()
     }
   }
 
@@ -349,10 +386,11 @@ export default function App() {
       }
       try {
         const me = await api.me()
+        if (me.permissions) setPermissions(me.permissions)
         setAdminName(me.username)
         setPanelName(me.panel_name)
         await refresh()
-        setGate('app')
+        if (hasSession()) setGate('app')
       } catch {
         setGate(hasSession() ? 'offline' : 'login')
       }
@@ -367,12 +405,36 @@ export default function App() {
     boot().catch(() => setGate('offline'))
   }), [])
 
+  const enterSession = async (session: AuthSession) => {
+    setAdminName(session.username)
+    setPanelName(session.panel_name)
+    setAuthRequired(true)
+    try {
+      await refresh()
+      if (hasSession()) setGate('app')
+    } catch {
+      // Setup/login succeeded. Retry the data load without submitting credentials again.
+      setGate(hasSession() ? 'offline' : 'login')
+    }
+  }
+
+  const leaveSession = () => {
+    setLogoutState('idle')
+    if (statusRefreshTimer.current) clearTimeout(statusRefreshTimer.current)
+    refreshEpoch.current += 1
+    clearSession()
+    setSelectedId(null)
+    setSchedules([])
+    setInstances([])
+    setWasmPlugins([])
+    setView('manager')
+    setHomeTab('overview')
+    setError(null)
+    setGate('login')
+  }
+
   useEffect(() => {
-    setUnauthorizedHandler(() => {
-      clearSession()
-      setGate('login')
-      setError('登录已过期，请重新登录')
-    })
+    setUnauthorizedHandler(leaveSession)
     return () => setUnauthorizedHandler(null)
   }, [])
 
@@ -380,9 +442,7 @@ export default function App() {
     if (gate !== 'app') return
     const timer = setInterval(() => {
       if (sessionExpired()) {
-        clearSession()
-        setGate('login')
-        setError('登录已过期，请重新登录')
+        leaveSession()
       }
     }, 60000)
     return () => clearInterval(timer)
@@ -396,7 +456,6 @@ export default function App() {
   }
 
   // 事件 WS 的刷新合并定时器（跨渲染保存；卸载时清掉）。
-  const statusRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
     () => () => {
       if (statusRefreshTimer.current) clearTimeout(statusRefreshTimer.current)
@@ -516,41 +575,62 @@ export default function App() {
       // 断线期间错过状态/指标，重连后整体刷新一次。
       refresh().catch(() => undefined)
       const current = selectedIdRef.current
-      if (current) {
-        api
-          .listPlayers(current)
-          .then(setPlayers)
-          .catch(() => undefined)
+      if (current && (tab === 'players' || tab === 'dashboard')) {
+        updateInstanceList(current, () => api.listPlayers(current), setPlayers).catch(() => undefined)
       }
     },
   })
 
+  const applyRoute = useEffectEvent(() => {
+    const loc = parseHash()
+    const unavailable = (message: string) => {
+      window.history.replaceState(null, '', '#/')
+      setSelectedId(null)
+      setHomeTab('overview')
+      setPluginFocus(null)
+      setView('manager')
+      setError(message)
+    }
+    if ((loc.kind === 'instance' || loc.kind === 'eula') && !instanceNames.has(loc.id)) {
+      unavailable('实例不存在或已被删除')
+      return
+    }
+    setPluginFocus(null)
+    if (loc.kind === 'home') {
+      const perm = PLANE_LINKS.find(link => link.tab === loc.tab)?.perm
+      if (perm && !can(perm)) return unavailable('没有访问该页面的权限')
+      setSelectedId(null)
+      setHomeTab(loc.tab)
+      setView('manager')
+    } else if (loc.kind === 'plugin') {
+      setSelectedId(null)
+      setPluginFocus(loc.id)
+      setHomeTab('extensions')
+      setView('manager')
+    } else if (loc.kind === 'instance') {
+      const target = MORE_TABS.find(item => item.id === loc.tab) ?? PRIMARY_TABS.find(item => item.id === loc.tab)
+      const allowed = target && (!target.perm || can(target.perm))
+      setSelectedId(loc.id)
+      setTab(allowed ? target.id : 'console')
+      if (!allowed) {
+        window.history.replaceState(null, '', `#/instances/${loc.id}/console`)
+        setError(target ? '没有访问该页面的权限' : '未找到该页面，已返回控制台')
+      }
+      setView('manager')
+    } else if (loc.kind === 'create') {
+      if (!can('instances.manage')) return unavailable('没有创建实例的权限')
+      setSelectedId(null)
+      setView('create')
+    } else {
+      if (!can('settings')) return unavailable('没有修改 EULA 的权限')
+      setSelectedId(loc.id)
+      setView('eula')
+    }
+  })
+
   useEffect(() => {
     if (gate !== 'app') return
-    const apply = () => {
-      const loc = parseHash()
-      if (loc.kind === 'home') {
-        setSelectedId(null)
-        setPluginFocus(null)
-        setHomeTab(loc.tab)
-        setView('manager')
-      } else if (loc.kind === 'plugin') {
-        setSelectedId(null)
-        setPluginFocus(loc.id)
-        setHomeTab('extensions')
-        setView('manager')
-      } else if (loc.kind === 'instance') {
-        setPluginFocus(null)
-        setSelectedId(loc.id)
-        setTab(loc.tab as Tab)
-        setView('manager')
-      } else if (loc.kind === 'create') {
-        setView('create')
-      } else if (loc.kind === 'eula') {
-        setSelectedId(loc.id)
-        setView('eula')
-      }
-    }
+    const apply = () => applyRoute()
     apply()
     window.addEventListener('hashchange', apply)
     return () => window.removeEventListener('hashchange', apply)
@@ -558,9 +638,11 @@ export default function App() {
 
   useEffect(() => {
     if (gate !== 'app') return
+    let cancelled = false
     api
       .listExtensions()
       .then((list) => {
+        if (cancelled) return
         setWasmPlugins(
           (list.items ?? [])
             .filter((p) => p.ui?.nav !== false && p.enabled)
@@ -571,65 +653,61 @@ export default function App() {
             })),
         )
       })
-      .catch(() => setWasmPlugins([]))
+      .catch(() => { if (!cancelled) setWasmPlugins([]) })
+    return () => { cancelled = true }
   }, [gate, homeTab])
 
-  // 切换实例时清空旧实例日志，避免串台。
-
-
+  const showLogs = gate === 'app' && view === 'manager' && (tab === 'console' || tab === 'dashboard')
+  // A new subscription replays the server buffer. Drop old lines before resubscribing.
+  if (!showLogs && logs.length) setLogs([])
   const logsLiveDown = useLiveSocket({
-    url: gate === 'app' && selectedId ? logsWsUrl(selectedId) : null,
-    enabled: gate === 'app' && selectedId != null,
+    url: showLogs && selectedId ? logsWsUrl(selectedId) : null,
     onMessage: (raw) => {
       try {
         const line = JSON.parse(raw) as LogLine
-        setLogs((prev) => [...prev.slice(-400), line])
+        setLogs((prev) => [...prev.slice(-399), line])
       } catch {
         // 单条日志解析失败不影响后续日志。
       }
     },
-    onReconnect: () => {
-      const id = selectedId
-      if (!id) return
-      // 断线期间漏掉的日志用 REST 历史回填（后端 /instances/{id}/logs）。
-      api
-        .recentLogs(id)
-        .then((lines) => {
-          if (selectedIdRef.current === id) setLogs(lines.slice(-400))
-        })
-        .catch(() => undefined)
-    },
+    // Each new logs socket replays the server buffer before streaming live lines.
+    onReconnect: () => setLogs([]),
   })
   const liveDown = eventsLiveDown || logsLiveDown
 
   const [settingsOwner, setSettingsOwner] = useState<string>()
+  const [settingsSource, setSettingsSource] = useState<Instance['spec']>()
+  const [settingsDirty, setSettingsDirty] = useState(false)
+  const editingSpec = view === 'manager' && tab === 'settings' ? selected?.spec : undefined
+  if (!editingSpec && settingsSource && !settingsDirty) setSettingsSource(undefined)
   if (settingsOwner !== selected?.id) {
     setSettingsOwner(selected?.id)
+    setSettingsDirty(false)
+    setSettingsSource(undefined)
     if (selected) {
       const core = selected.spec.core
-      if (core && isInstallableCore(core)) setInstallCore(core)
-      setSetNameVal(selected.spec.name)
-      setSetMem(selected.spec.memory_mib)
-      setSetPort(selected.spec.port)
-      setSetAuto(selected.spec.auto_restart)
-      setSetEula(selected.spec.eula_accepted)
-      setSetRuntime(selected.spec.runtime ?? 'process')
-      setSetImage(selected.spec.docker_image || 'eclipse-temurin:21-jre')
-      setSetCpu(selected.spec.cpu_limit ?? 1)
-      setSetGroup(selected.spec.group || 'default')
-      setSetTags((selected.spec.tags ?? []).join(','))
-      setSetBackupKeep(selected.spec.backup_keep ?? 7)
-      setSetBackupHour(
-        selected.spec.backup_hour == null ? '' : selected.spec.backup_hour,
-      )
-      setSetJavaMajor(selected.spec.java_major ?? 0)
-      setSetCommand(selected.spec.command || 'java')
-      setSetArgs(
-        (selected.spec.args ?? []).length
-          ? selected.spec.args.join(' ')
-          : '-jar server.jar nogui',
-      )
+      setInstallCore(core && isInstallableCore(core) ? core : 'paper')
     }
+  }
+  if (selected && editingSpec && (!settingsSource || settingsOwner !== selected.id)) {
+    setSettingsSource(editingSpec)
+    setSetNameVal(selected.spec.name)
+    setSetMem(selected.spec.memory_mib)
+    setSetPort(selected.spec.port)
+    setSetAuto(selected.spec.auto_restart)
+    setSetEula(selected.spec.eula_accepted)
+    setSetRuntime(selected.spec.runtime ?? 'process')
+    setSetImage(selected.spec.docker_image || 'eclipse-temurin:21-jre')
+    setSetCpu(selected.spec.cpu_limit ?? 1)
+    setSetGroup(selected.spec.group || 'default')
+    setSetTags((selected.spec.tags ?? []).join(','))
+    setSetBackupKeep(selected.spec.backup_keep ?? 7)
+    setSetBackupHour(
+      selected.spec.backup_hour == null ? '' : selected.spec.backup_hour,
+    )
+    setSetJavaMajor(selected.spec.java_major ?? 0)
+    setSetCommand(selected.spec.command ?? '')
+    setSetArgs(formatArgs(selected.spec.args ?? []))
   }
 
   useEffect(() => {
@@ -641,8 +719,15 @@ export default function App() {
     return () => { propsReadEpoch.current += 1 }
   }, [selectedId, tab])
 
+  const versionSource = tab === 'version' && selectedId ? selectedId + ':' + installCore : ''
+  const [versionOwner, setVersionOwner] = useState('')
+  if (versionOwner !== versionSource) {
+    setVersionOwner(versionSource)
+    setCoreVersions([])
+    setInstallVer('')
+  }
   useEffect(() => {
-    if (tab !== 'version') return
+    if (!versionSource) return
     let cancelled = false
     api
       .listCoreVersions(installCore)
@@ -653,7 +738,7 @@ export default function App() {
       })
       .catch((e: Error) => { if (!cancelled) setError(e.message) })
     return () => { cancelled = true }
-  }, [tab, installCore])
+  }, [versionSource, installCore])
 
   const [loaderSource, setLoaderSource] = useState({ installCore, installVer, tab })
   if (loaderSource.installCore !== installCore || loaderSource.installVer !== installVer || loaderSource.tab !== tab) {
@@ -714,12 +799,11 @@ export default function App() {
   }, [selectedId, tab])
 
   useEffect(() => {
-    if (tab !== 'schedules') return
-    api
-      .listSchedules()
-      .then(setSchedules)
-      .catch((e: Error) => setError(e.message))
-  }, [tab])
+    if (!selectedId || tab !== 'schedules') return
+    const epoch = selectionEpoch.current
+    updateInstanceList(selectedId, api.listSchedules, setSchedules)
+      .catch((e: Error) => { if (isCurrentInstance(selectedId, epoch)) setError(e.message) })
+  }, [selectedId, tab])
 
   useEffect(() => {
     if (!selectedId || tab !== 'files') return
@@ -768,10 +852,12 @@ export default function App() {
 
   const sendCmd = async (e: FormEvent) => {
     e.preventDefault()
-    if (!selectedId || !cmd.trim()) return
-    const value = cmd
-    setCmd('')
-    await run(() => api.sendCommand(selectedId, value), '发送命令…')
+    if (!selectedId || !cmd.trim() || !can('console') || selected?.status !== 'running' || busy) return
+    const epoch = selectionEpoch.current
+    await run(async () => {
+      await api.sendCommand(selectedId, cmd)
+      if (isCurrentInstance(selectedId, epoch)) setCmd('')
+    }, '发送命令…', false)
   }
 
   const openFile = async (path: string, isDir: boolean) => {
@@ -810,14 +896,6 @@ export default function App() {
     }
   }
 
-  const effectiveCmd = (inst: Instance) => {
-    const cmd = inst.spec.command || 'java'
-    const args = inst.spec.args?.length
-      ? inst.spec.args.join(' ')
-      : '(未配置)'
-    return `${cmd} ${args}`
-  }
-
   const saveFile = async () => {
     if (!selectedId || !editPath || editOwner !== selectedId || selectedIdRef.current !== selectedId) return
     await run(() => api.writeFile(selectedId, editPath, editContent))
@@ -845,15 +923,6 @@ export default function App() {
     }
   }
 
-  const goHome = (tab: HomeTab = 'overview') => {
-    setSelectedId(null)
-    setHomeTab(tab)
-    setView('manager')
-    setPluginFocus(null)
-    setError(null)
-    writeHash({ kind: 'home', tab })
-  }
-
   const openPlugin = (id: string) => {
     setSelectedId(null)
     setHomeTab('extensions')
@@ -862,13 +931,37 @@ export default function App() {
     writeHash({ kind: 'plugin', id })
   }
 
-  const ensureEulaOrStart = (inst: Instance) => {
-    if (!inst.spec.eula_accepted && inst.spec.core !== 'demo') {
-      setSelectedId(inst.id)
-      setView('eula')
+  const openEula = (id: string) => {
+    if (!can('settings')) {
+      setError('请联系管理员为该实例确认 EULA 后再启动')
       return
     }
-    tasks.submit(inst.id, '启动', key => api.startInstance(inst.id, key))
+    setSelectedId(id)
+    setView('eula')
+    writeHash({ kind: 'eula', id })
+  }
+
+  const openCreate = () => {
+    setSelectedId(null)
+    setError(null)
+    setView('create')
+    writeHash({ kind: 'create' })
+  }
+
+  const startInstance = (inst: Instance) => {
+    if (!inst.spec.eula_accepted && inst.spec.core !== 'demo') return openEula(inst.id)
+    void run(async () => {
+      const report = await api.preflight(inst.id)
+      if (report.warnings.length && !window.confirm(
+        `启动「${inst.spec.name}」前发现：\n\n- ${report.warnings.join('\n- ')}\n\n仍要继续启动吗？`,
+      )) return
+      tasks.submit(inst.id, '启动', key => api.startInstance(inst.id, key))
+    }, '启动前检查…', false)
+  }
+
+  const restartInstance = (inst: Instance) => {
+    if (!inst.spec.eula_accepted && inst.spec.core !== 'demo') return openEula(inst.id)
+    tasks.submit(inst.id, '重启', key => api.restartInstance(inst.id, key))
   }
 
   const memUsed = selected?.last_metrics?.memory_mib
@@ -879,39 +972,45 @@ export default function App() {
   const playersMax = selected?.last_metrics?.players_max
   const netRx = selected?.last_metrics?.net_rx_bps
   const statusOk = selected?.status === 'running'
-  const meterKind =
-    selected?.status === 'crashed'
-      ? 'is-spill'
-      : statusOk
-        ? 'is-live'
-        : 'is-empty'
-  const memPct =
-    memUsed != null && memTotal
-      ? Math.max(0, Math.min(100, (memUsed / memTotal) * 100))
-      : 0
-  const cpuBar = Math.max(0, Math.min(100, cpuVal ?? 0))
-  const netBar =
-    netRx != null
-      ? Math.max(6, Math.min(100, (netRx / (2 * 1024 * 1024)) * 100))
-      : 0
-  const moreTab = MORE_TABS.find((item) => item.id === tab)
+  const transition = selected?.status === 'starting' || selected?.status === 'stopping'
+  const needsEula = selected && !selected.spec.eula_accepted && selected.spec.core !== 'demo'
+  const [wideNav, setWideNav] = useState(false)
+  const promoted = (item: InstanceTab) => wideNav && ['files', 'backups', 'settings'].includes(item.id)
+  const permitted = MORE_TABS.filter(item => !item.perm || can(item.perm))
+  const secondary = permitted.filter(item => !promoted(item))
+  const moreTab = secondary.find(item => item.id === tab)
+  const focusBackupHour = useRef(false)
+  const planeMenu = useRef<HTMLDetailsElement>(null)
   const moreMenu = useRef<HTMLDetailsElement>(null)
   const workspaceRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current
+    if (!workspace) return
+    const observe = new ResizeObserver(([entry]) => setWideNav(entry.contentRect.width >= 720))
+    observe.observe(workspace)
+    return () => observe.disconnect()
+  }, [gate])
   useEffect(() => {
     const workspace = workspaceRef.current
     if (!workspace) return
     workspace.scrollTop = 0
     workspace.querySelector('main')?.scrollTo(0, 0)
-  }, [view, selectedId, tab])
+    if (focusBackupHour.current) {
+      focusBackupHour.current = false
+      const input = workspace.querySelector<HTMLInputElement>('#backup-hour')
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView({ block: 'center' })
+    }
+  }, [view, selectedId, tab, homeTab, pluginFocus])
   useEffect(() => {
     const dismiss = (event: Event) => {
-      const menu = moreMenu.current
+      const menu = planeMenu.current?.open ? planeMenu.current : moreMenu.current
       if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) {
         menu.open = false
       }
     }
     const escape = (event: KeyboardEvent) => {
-      const menu = moreMenu.current
+      const menu = planeMenu.current?.open ? planeMenu.current : moreMenu.current
       if (event.key === 'Escape' && menu?.open) {
         menu.open = false
         menu.querySelector('summary')?.focus()
@@ -940,13 +1039,7 @@ export default function App() {
             busy={busy}
             configuredKind={envInfo?.database_kind === 'sqlite' ? undefined : envInfo?.database_kind}
             onBusy={setBusyState}
-            onDone={async (session) => {
-              setAdminName(session.username)
-              setPanelName(session.panel_name)
-              setAuthRequired(true)
-              await refresh()
-              setGate('app')
-            }}
+            onDone={enterSession}
           />
         )}
         {(gate === 'login' || gate === 'offline') && (
@@ -960,13 +1053,7 @@ export default function App() {
               setGate('loading')
               boot().catch(() => setGate('offline'))
             }}
-            onDone={async (session) => {
-              setAdminName(session.username)
-              setPanelName(session.panel_name)
-              setAuthRequired(true)
-              await refresh()
-              setGate('app')
-            }}
+            onDone={enterSession}
           />
         )}
         {gate === 'loading' && (
@@ -982,6 +1069,27 @@ export default function App() {
       </>
     )
   }
+
+  const terminal = tab === 'console'
+  const canStop = statusOk || selected?.status === 'starting'
+  const instancePower = selected && (
+    <div className="instance-power">
+      {!terminal && tasks.pending.has(selected.id) &&
+        <button className="link-btn" onClick={() => tasks.setOpen(true)}>查看进行中的任务</button>}
+      {can('start') && (terminal || (!transition && !statusOk)) &&
+        <button className="btn btn-primary" disabled={instanceBusy || transition || statusOk}
+          onClick={() => startInstance(selected)}>
+          {needsEula && can('settings') && !statusOk ? '确认 EULA' : '启动'}
+        </button>}
+      {!terminal && statusOk && can('stop') &&
+        <button className="btn btn-ghost" disabled={instanceBusy} onClick={() => restartInstance(selected)}>重启</button>}
+      {can('stop') && (terminal || canStop) &&
+        <button className="btn btn-ghost stop-instance" disabled={instanceBusy || !canStop}
+          onClick={() => tasks.submit(selected.id, '停止', key => api.stopInstance(selected.id, key))}>
+          停止
+        </button>}
+    </div>
+  )
 
   return (
     <div className="app-shell">
@@ -1038,7 +1146,7 @@ export default function App() {
             aria-controls="task-center" onClick={() => tasks.setOpen(!tasks.open)}>
             任务中心{tasks.running.length > 0 && <b>{tasks.running.length}</b>}
           </button>
-          <details className="plane-menu">
+          <details ref={planeMenu} className="plane-menu">
             <summary>设置</summary>
             <div className="plane-menu-list">
               {PLANE_LINKS.filter((link) => !link.perm || can(link.perm)).map((link) => (
@@ -1080,18 +1188,24 @@ export default function App() {
           <span className="user-name" title={adminName}>{adminName}</span>
           <button
             type="button"
+            disabled={logoutState === 'pending'}
             onClick={() => {
-              api.logout().finally(() => {
-                clearSession()
-                setGate('login')
+              setLogoutState('pending')
+              void api.logout().then(leaveSession, () => {
+                if (hasSession()) setLogoutState('failed')
               })
             }}
           >
-            退出
+            {logoutState === 'pending' ? '退出中…' : '退出'}
           </button>
         </div>
       </header>
 
+      {logoutState === 'failed' && (
+        <div className="live-down-banner" role="alert">
+          未能确认退出，当前会话可能仍然有效。请重试退出。
+        </div>
+      )}
       {liveDown && (
         <div className="live-down-banner" role="status" aria-live="polite">
           <span>
@@ -1110,15 +1224,10 @@ export default function App() {
           tasks={<TaskPreview center={tasks} names={instanceNames} />}
           instances={instances}
           selectedId={selectedId}
-          fleet={fleet}
           events={panelEvents}
           names={instanceNames}
           onSelect={selectInstance}
-          onCreate={() => {
-            setError(null)
-            setView('create')
-            writeHash({ kind: 'create' })
-          }}
+          onCreate={openCreate}
         />
 
         <div
@@ -1132,140 +1241,35 @@ export default function App() {
           {view === 'manager' && selected && (
             <div className="ws-head">
               <div className="who">
-                <div>
-                  <h1>
-                    {selected.spec.name}
-                    {selected.reattached && selected.status === 'running' ? (
-                      <span className="takeover">已接管</span>
-                    ) : null}
-                  </h1>
+                <div className="instance-id">
+                  <div className="instance-title">
+                    <h1>{selected.spec.name}</h1>
+                    <span className="fleet-state" data-state={transition ? 'changing' : selected.status}>
+                      {STATUS_LABEL[selected.status]}
+                    </span>
+                    {selected.reattached && statusOk && <span className="takeover">已接管</span>}
+                  </div>
                   <p className="who-sub">
-                    {selected.spec.core}
-                    {selected.spec.mc_version
-                      ? ` ${selected.spec.mc_version}`
-                      : ''}
-                    {' · '}
-                    <span className="mono">:{selected.spec.port}</span>
-                    {' · '}
-                    {selected.spec.runtime === 'docker' ? 'docker' : 'process'}
-                    {selected.pid ? ` · pid ${selected.pid}` : ''}
-                    {` · 节点 ${selected.node_id ?? selected.spec.node_id ?? 'local'}`}
-                    {` · ${STATUS_LABEL[selected.status]}`}
+                    {selected.spec.core} {selected.spec.mc_version}
+                    {' · '}<span className="mono">:{selected.spec.port}</span>
+                    {' · '}{selected.spec.runtime === 'docker' ? 'Docker' : '进程'}
+                    {selected.pid ? ` · PID ${selected.pid}` : ''}
+                    {` · 节点 ${selected.node_id || selected.spec.node_id || 'local'}`}
                   </p>
                 </div>
-                <div className="meters">
-                  <div className={`meter ${meterKind}`}>
-                    <div className="meter-lab">
-                      CPU{' '}
-                      <b>
-                        {statusOk && cpuVal != null
-                          ? `${cpuVal.toFixed(1)}%`
-                          : '—'}
-                      </b>
-                    </div>
-                    <div className="meter-bar">
-                      <span
-                        style={
-                          meterKind === 'is-spill'
-                            ? undefined
-                            : { width: `${statusOk ? cpuBar : 0}%` }
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className={`meter ${meterKind}`}>
-                    <div className="meter-lab">
-                      内存{' '}
-                      <b>
-                        {statusOk && memUsed != null
-                          ? `${Math.round(memPct)}%`
-                          : '—'}
-                      </b>
-                    </div>
-                    <div className="meter-bar">
-                      <span
-                        style={
-                          meterKind === 'is-spill'
-                            ? undefined
-                            : { width: `${statusOk ? memPct : 0}%` }
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className={`meter ${meterKind}`}>
-                    <div className="meter-lab">
-                      网络 <b>{statusOk ? formatBps(netRx) : '—'}</b>
-                    </div>
-                    <div className="meter-bar">
-                      <span
-                        style={
-                          meterKind === 'is-spill'
-                            ? undefined
-                            : { width: `${statusOk ? netBar : 0}%` }
-                        }
-                      />
-                    </div>
-                  </div>
-                </div>
+                {(tab === 'dashboard' || tab === 'control') && instancePower}
               </div>
-              <ul className="facts">
-                <li>
-                  <span className="k">TPS</span>
-                  <span
-                    className={
-                      statusOk && tpsVal != null ? 'v live' : 'v dead'
-                    }
-                  >
-                    {statusOk && tpsVal != null ? tpsVal.toFixed(2) : '—'}
-                  </span>
-                </li>
-                <li>
-                  <span className="k">玩家</span>
-                  <span className={statusOk ? 'v' : 'v dead'}>
-                    {statusOk
-                      ? `${playersCount ?? 0}${playersMax != null ? `/${playersMax}` : ''}`
-                      : '—'}
-                  </span>
-                </li>
-                <li>
-                  <span className="k">内存</span>
-                  <span
-                    className={
-                      statusOk && memUsed != null ? 'v' : 'v dead'
-                    }
-                  >
-                    {statusOk && memUsed != null
-                      ? `${Math.round(memUsed)}/${memTotal ?? '—'}`
-                      : `—/${memTotal ?? '—'}`}
-                  </span>
-                </li>
-                {selected.reattached && selected.status === 'running' ? (
-                  <li>
-                    <span className="k">热接管</span>
-                    <span className="v live">已接管</span>
-                  </li>
-                ) : (
-                  <li>
-                    <span className="k">健康</span>
-                    <span
-                      className={
-                        selected.status === 'crashed'
-                          ? 'v bad'
-                          : selected.health_score != null && statusOk
-                            ? 'v live'
-                            : 'v dead'
-                      }
-                    >
-                      {selected.health_score != null
-                        ? `${selected.health_score}%`
-                        : '—'}
-                    </span>
-                  </li>
-                )}
-              </ul>
+              {tab !== 'console' && statusOk && <ul className="instance-facts">
+                <li>TPS <b>{tpsVal?.toFixed(2) ?? '—'}</b></li>
+                <li>玩家 <b>{playersCount ?? '—'}{playersMax != null && '/' + playersMax}</b></li>
+                <li>CPU <b>{cpuVal != null ? cpuVal.toFixed(1) + '%' : '—'}</b></li>
+                <li>内存 <b>{memUsed != null ? Math.round(memUsed) : '—'}/{memTotal} MiB</b></li>
+                {netRx != null && <li>下行 <b>{formatBps(netRx)}</b></li>}
+                {selected.health_score != null && <li>健康 <b>{selected.health_score}%</b></li>}
+              </ul>}
               <nav className="subnav" aria-label="实例操作">
                 <div className="subnav-groups">
-                  {PRIMARY_TABS.map((item) => (
+                  {[...PRIMARY_TABS, ...permitted.filter(promoted)].map((item) => (
                     <button
                       key={item.id}
                       type="button"
@@ -1277,7 +1281,7 @@ export default function App() {
                       {item.label}
                     </button>
                   ))}
-                  <details
+                  {secondary.length > 0 && <details
                     ref={moreMenu}
                     onToggle={(event) => {
                       const menu = event.currentTarget
@@ -1295,7 +1299,7 @@ export default function App() {
                       {moreTab?.label ?? '更多'}
                     </summary>
                     <div className="subnav-more-list">
-                      {MORE_TABS.filter((item) => !item.perm || can(item.perm)).map((item) => (
+                      {secondary.map((item) => (
                         <button
                           key={item.id}
                           type="button"
@@ -1309,7 +1313,7 @@ export default function App() {
                         </button>
                       ))}
                     </div>
-                  </details>
+                  </details>}
                 </div>
               </nav>
             </div>
@@ -1335,7 +1339,7 @@ export default function App() {
           {view === 'create' && (
             <CreateInstancePage
               submitTask={tasks.submit}
-              usedPorts={instances.map((i) => i.spec.port)}
+              instances={instances}
               dockerAvailable={fleet?.docker.available ?? false}
               dockerMessage={fleet?.docker.message ?? ''}
               busy={busy}
@@ -1355,6 +1359,7 @@ export default function App() {
 
           {view === 'eula' && selected && (
             <EulaPage
+              key={selected.id}
               instance={selected}
               busy={busy}
               onBusy={setBusyState}
@@ -1364,9 +1369,12 @@ export default function App() {
                 setInstances((prev) =>
                   prev.map((i) => (i.id === inst.id ? inst : i)),
                 )
+                if (selectedIdRef.current !== inst.id) return
+                setSetEula(inst.spec.eula_accepted)
+                setSettingsSource(prev => prev && { ...prev, eula_accepted: inst.spec.eula_accepted })
                 setView('manager')
-                setTab('control')
-                writeHash({ kind: 'instance', id: inst.id, tab: 'control' })
+                setTab('console')
+                writeHash({ kind: 'instance', id: inst.id, tab: 'console' })
                 refresh().catch(() => undefined)
               }}
             />
@@ -1392,47 +1400,24 @@ export default function App() {
                 <HomePage
                   pending={tasks.pending}
                   instances={instances}
-                  fleet={fleet}
-                  health={health}
-                  env={envInfo}
-                  authRequired={authRequired}
                   busy={busy}
-                  selectedIds={selectedIds}
                   events={panelEvents}
-                  onToggleSelect={(id, checked) =>
-                    setSelectedIds((prev) =>
-                      checked ? [...prev, id] : prev.filter((x) => x !== id),
-                    )
-                  }
-                  onSelectAll={(checked) =>
-                    setSelectedIds(checked ? instances.map((i) => i.id) : [])
-                  }
+                  onRefresh={() => void run(refresh, '刷新机群…', false)}
+                  onEvents={() => goHome('events')}
                   onOpenInstance={selectInstance}
-                  onCreate={() => {
-                    setError(null)
-                    setView('create')
-                  }}
+                  onCreate={openCreate}
                   onStart={(id) => {
                     const inst = instances.find((i) => i.id === id)
-                    if (inst) ensureEulaOrStart(inst)
+                    if (inst) startInstance(inst)
                   }}
                   onStop={(id) => {
                     tasks.submit(id, '停止', key => api.stopInstance(id, key))
                   }}
                   onRestart={(id) => {
-                    const inst = instances.find((i) => i.id === id)
-                    if (
-                      inst &&
-                      !inst.spec.eula_accepted &&
-                      inst.spec.core !== 'demo'
-                    ) {
-                      setSelectedId(inst.id)
-                      setView('eula')
-                      return
-                    }
-                    tasks.submit(id, '重启', key => api.restartInstance(id, key))
+                    const inst = instances.find(i => i.id === id)
+                    if (inst) restartInstance(inst)
                   }}
-                  onBulk={(action) => {
+                  onBulk={(action, selectedIds) => {
                     const names = instances
                       .filter((i) => selectedIds.includes(i.id))
                       .map((i) => i.spec.name)
@@ -1456,7 +1441,6 @@ export default function App() {
                       return `已完成 ${ok.length} 个实例`
                     })
                   }}
-                  onOpenSettings={() => goHome('settings')}
                 />
               ) : homeTab === 'events' ? (
                 <div className="page-flow">
@@ -1569,214 +1553,40 @@ export default function App() {
               {tab === 'dashboard' && (
                 <DashPane
                   selected={selected}
-                  events={panelEvents.filter(
-                    (e) => !e.instance_id || e.instance_id === selected.id,
-                  )}
-                  onOpenNetwork={() => goTab('network')}
+                  events={panelEvents.filter(e => e.instance_id === selected.id)}
+                  history={metricHistory}
+                  logs={logs}
+                  onOpen={goTab}
                 />
               )}
 
               {tab === 'control' && (
-                <>
-                  <div className="power-row">
-                    <button
-                      type="button"
-                      className="power"
-                      disabled={instanceBusy}
-                      onClick={() =>
-                        run(async () => {
-                          const report = await api.preflight(selected.id)
-                          if (report.warnings.length) {
-                            const go = window.confirm(
-                              `启动前检查发现：\n\n- ${report.warnings.join('\n- ')}\n\n仍要继续启动吗？`,
-                            )
-                            if (!go) return
-                          }
-                          tasks.submit(selected.id, '启动', key => api.startInstance(selected.id, key))
-                        }, '启动前检查…', false)
-                      }
-                    >
-                      启动
-                    </button>
-                    <button
-                      type="button"
-                      className="power"
-                      disabled={instanceBusy}
-                      onClick={() =>
-                        run(async () => {
-                          const v = await api.versionCompare(selected.id)
-                          setNotice(v.note)
-                          await api.rescanVersion(selected.id)
-                        }, '检查版本…')
-                      }
-                    >
-                      版本检查
-                    </button>
-                    <button
-                      type="button"
-                      className="power"
-                      disabled={instanceBusy}
-                      onClick={() =>
-                        tasks.submit(selected.id, '克隆实例', async () => {
-                          const next = await api.cloneInstance(selected.id)
-                          return `已克隆为「${next.spec.name}」，端口 ${next.spec.port}`
-                        })
-                      }
-                    >
-                      克隆
-                    </button>
-                    <button
-                      type="button"
-                      className="power"
-                      disabled={
-                        instanceBusy ||
-                        selected.status === 'stopped' ||
-                        selected.status === 'created' ||
-                        selected.status === 'crashed'
-                      }
-                      onClick={() =>
-                        tasks.submit(selected.id, '停止', key => api.stopInstance(selected.id, key))
-                      }
-                    >
-                      停止
-                    </button>
-                    <button
-                      type="button"
-                      className="power"
-                      disabled={instanceBusy}
-                      onClick={() =>
-                        tasks.submit(selected.id, '重启', key => api.restartInstance(selected.id, key))
-                      }
-                    >
-                      重启
-                    </button>
-                    {!selected.spec.eula_accepted &&
-                      selected.spec.core !== 'demo' && (
-                        <button
-                          type="button"
-                          className="power"
-                          disabled={instanceBusy}
-                          onClick={() => setView('eula')}
-                        >
-                          同意 EULA
-                        </button>
-                      )}
-                    <button
-                      type="button"
-                      className="link-btn"
-                      disabled={instanceBusy}
-                      onClick={() => {
-                        const name = selected.spec.name
-                        if (
-                          !confirmDanger({
-                            title: `删除实例「${name}」？`,
-                            detail:
-                              '将停止进程并移除实例记录；工作目录、备份与计划任务会保留，但无法通过面板恢复。',
-                            requireText: name,
-                          })
-                        ) {
-                          return
-                        }
-                        run(async () => {
-                          await api.deleteInstance(selected.id)
-                          setSelectedId(null)
-                        })
-                      }}
-                    >
-                      删除实例
-                    </button>
-                  </div>
-                  {!selected.spec.command && selected.spec.core !== 'demo' && (
-                    <p className="error" style={{ marginBottom: '0.75rem' }}>
-                      尚未配置启动命令。请到「更多 → 版本 / 导入」上传压缩包、jar 或下载核心。
-                    </p>
-                  )}
-                  <dl className="ctl-dl">
-                    <dt>状态</dt>
-                    <dd>
-                      {STATUS_LABEL[selected.status]}
-                      {selected.reattached && selected.status === 'running'
-                        ? ' · 已接管'
-                        : ''}
-                    </dd>
-                    <dt>pid</dt>
-                    <dd className="mono">{selected.pid ?? '—'}</dd>
-                    <dt>运行时</dt>
-                    <dd>
-                      {selected.spec.runtime === 'docker' ? 'docker' : 'process'}
-                      {' · '}
-                      {selected.spec.core}
-                      {selected.spec.mc_version
-                        ? ` ${selected.spec.mc_version}`
-                        : ''}
-                    </dd>
-                    <dt>内存</dt>
-                    <dd>{selected.spec.memory_mib} MiB</dd>
-                    <dt>启动</dt>
-                    <dd>
-                      <code>{effectiveCmd(selected)}</code>
-                    </dd>
-                    <dt>热接管</dt>
-                    <dd>
-                      {selected.reattached && selected.status === 'running'
-                        ? '控制面重启后仍是这杯酒，只换了调酒师'
-                        : '—'}
-                    </dd>
-                  </dl>
-                </>
+                <InstanceControl key={selected.id} instance={selected} busy={instanceBusy} refresh={refresh}
+                  onSettings={() => goTab('settings')}
+                  onVersion={() => goTab('version')}
+                  onEula={() => openEula(selected.id)}
+                  onClone={() => tasks.submit(selected.id, '克隆实例', async () => {
+                    const next = await api.cloneInstance(selected.id)
+                    return `已克隆为「${next.spec.name}」，端口 ${next.spec.port}`
+                  })}
+                  onDelete={() => {
+                    const name = selected.spec.name
+                    if (!confirmDanger({
+                      title: `删除实例「${name}」？`,
+                      detail: '将停止进程并移除实例记录。工作目录、备份与计划任务会保留，但无法通过面板恢复。',
+                      requireText: name,
+                    })) return
+                    void run(async () => {
+                      await api.deleteInstance(selected.id)
+                      if (selectedIdRef.current === selected.id) goHome()
+                    })
+                  }}
+                />
               )}
 
               {tab === 'console' && (
-                <>
-                  <div
-                    className={
-                      selected.status === 'crashed'
-                        ? 'console-well is-spill'
-                        : selected.status === 'running' ||
-                            selected.status === 'starting'
-                          ? 'console-well is-live'
-                          : 'console-well is-empty'
-                    }
-                  >
-                    <pre className="console-box tall">
-                      {logs.length === 0
-                        ? selected.status === 'crashed'
-                          ? '实例已崩溃，暂无日志。'
-                          : selected.status === 'running' ||
-                              selected.status === 'starting'
-                            ? '等待日志…（启动后出现；支持历史缓冲）'
-                            : `实例${STATUS_LABEL[selected.status]}，启动后可查看日志并发送命令。`
-                        : logs.map((l) => l.line).join('\n')}
-                    </pre>
-                    <form className="cmd-row" onSubmit={sendCmd}>
-                      <input
-                        value={cmd}
-                        onChange={(e) => setCmd(e.target.value)}
-                        placeholder={
-                          selected.status === 'running'
-                            ? '输入命令，如 list / say hello'
-                            : selected.status === 'crashed'
-                              ? '已崩溃 · 无 STDIN'
-                              : '实例已停止'
-                        }
-                        disabled={busy || selected.status !== 'running'}
-                      />
-                      <button
-                        type="submit"
-                        className="btn btn-primary"
-                        disabled={busy || selected.status !== 'running'}
-                      >
-                        发送
-                      </button>
-                    </form>
-                  </div>
-                  <RconPanel
-                    key={selected.id}
-                    instanceId={selected.id}
-                    running={selected.status === 'running'}
-                    onError={setError}
-                  />
-                </>
+                <InstanceConsole key={selected.id} instance={selected} power={instancePower}
+                  logs={logs} busy={busy} command={cmd} onCommand={setCmd} onSubmit={sendCmd} />
               )}
 
               {tab === 'version' && (
@@ -1790,7 +1600,7 @@ export default function App() {
                   <div className="card-panel">
                     <p className="meta" style={{ marginBottom: '1rem' }}>
                       当前核心：{selected.spec.core} · 启动命令：{' '}
-                      <code>{effectiveCmd(selected)}</code>
+                      <code>{startupCommand(selected)}</code>
                       {selected.spec.runtime === 'docker'
                         ? ` · 容器镜像 ${selected.spec.docker_image || 'eclipse-temurin:21-jre'}`
                         : ' · 本机进程'}
@@ -1967,53 +1777,33 @@ export default function App() {
               )}
 
               {tab === 'players' && (
-                <>
-                  {selected.status === 'crashed' && displayPlayers.length === 0 ? (
-                    <div className="spilled">
-                      <h2>没有会话</h2>
-                      <p>进程已经退出。踢 / op 没有对象。</p>
-                    </div>
-                  ) : selected.status !== 'running' &&
-                    selected.status !== 'starting' &&
-                    displayPlayers.length === 0 ? (
-                    <div className="empty-cup">
-                      <h2>没有人</h2>
-                      <p>
-                        {STATUS_LABEL[selected.status]}。名单是空的，不是藏起来了。
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <p className="net-lead">
-                        在线{' '}
-                        <strong>
-                          {playersCount ?? displayPlayers.length}
-                          {playersMax != null ? ` / ${playersMax}` : ''}
-                        </strong>
-                        {' · '}
+                <div className="instance-page player-page">
+                  <section className="card-panel">
+                    <div className="section-heading">
+                      <h3>在线玩家 <small>{statusOk ? displayPlayers.length : 0}</small></h3>
+                      <div className="player-tools">
+                        <input type="search" aria-label="搜索在线玩家和历史记录" placeholder="玩家名或 UUID"
+                          value={playerQuery} onChange={e => setPlayerQuery(e.target.value)} />
                         <button
                           type="button"
-                          className="link-btn"
-                          disabled={busy || selected.status !== 'running'}
+                          className="btn btn-ghost"
+                          disabled={busy}
                           onClick={() =>
                             run(async () => {
-                              setPlayers(
-                                await api.listPlayers(selected.id, {
-                                  probe: true,
-                                }),
-                              )
-                              setPlayerHistory(
-                                await api.listPlayerHistory(selected.id),
-                              )
+                              await Promise.all([
+                                updateInstanceList(selected.id, () => api.listPlayers(selected.id, { probe: statusOk }), setPlayers),
+                                updateInstanceList(selected.id, () => api.listPlayerHistory(selected.id), setPlayerHistory),
+                              ])
                             })
                           }
                         >
-                          刷新 list
+                          刷新
                         </button>
-                      </p>
-                      {displayPlayers.length === 0 ? (
-                        <p className="empty">暂无在线玩家（启动后点刷新）</p>
-                      ) : (
+                      </div>
+                    </div>
+                    {!statusOk ? <p className="meta">实例{STATUS_LABEL[selected.status]}，暂无在线玩家。</p>
+                      : !displayPlayers.some(matchPlayer) ? <p className="meta">{playerQuery.trim() ? '没有匹配的在线玩家' : '暂无在线玩家'}</p>
+                      : <div className="player-scroll">
                         <table className="player-table">
                           <thead>
                             <tr>
@@ -2024,7 +1814,7 @@ export default function App() {
                             </tr>
                           </thead>
                           <tbody>
-                            {displayPlayers.map((p) => (
+                            {displayPlayers.filter(matchPlayer).map((p) => (
                               <tr key={p.name}>
                                 <td>
                                   {p.name}
@@ -2037,14 +1827,14 @@ export default function App() {
                                     : ''}
                                 </td>
                                 <td>{formatDuration(p.session_secs)}</td>
-                                <td>
-                                  <button
+                                <td><div className="player-actions">
+                                  {can('players.detail') && <button
                                     type="button"
                                     className="link-btn"
                                     onClick={() => setDetailPlayer(p.name)}
                                   >
                                     详情
-                                  </button>
+                                  </button>}
                                   {(
                                     [
                                       ['kick', '踢出', '会把该玩家踢出当前会话，可重新加入。'],
@@ -2052,13 +1842,13 @@ export default function App() {
                                       ['deop', '撤 op', '将撤销该玩家的管理员权限。'],
                                       ['ban', '封禁', '会按服务端配置封禁该玩家，需手动解封。'],
                                     ] as const
-                                  ).map(([a, label, hint]) => (
+                                  ).filter(([a]) => can('players.' + a)).map(([a, label, hint]) => (
                                     <button
                                       key={a}
                                       type="button"
                                       className="link-btn"
                                       disabled={
-                                        busy || selected.status !== 'running'
+                                        busy || !statusOk
                                       }
                                       onClick={() => {
                                         const playerName = p.name
@@ -2076,9 +1866,8 @@ export default function App() {
                                             playerName,
                                             a,
                                           )
-                                          setPlayers(
-                                            await api.listPlayers(selected.id),
-                                          )
+                                          await updateInstanceList(selected.id, () => api.listPlayers(selected.id), setPlayers)
+                                          if (selectedIdRef.current !== selected.id) return
                                           setNotice(
                                             `已对 ${playerName} 执行：${label}`,
                                           )
@@ -2088,14 +1877,16 @@ export default function App() {
                                       {label}
                                     </button>
                                   ))}
-                                </td>
+                                </div></td>
                               </tr>
                             ))}
                           </tbody>
                         </table>
-                      )}
-                      {detailPlayer && (
+                      </div>}
+                  </section>
+                  {detailPlayer && (
                         <PlayerDetailPanel
+                          key={detailPlayer}
                           instanceId={selected.id}
                           player={detailPlayer}
                           running={selected.status === 'running'}
@@ -2103,9 +1894,10 @@ export default function App() {
                           onError={setError}
                         />
                       )}
-                      {playerHistory.length > 0 && (
-                        <div style={{ marginTop: '1.25rem' }}>
-                          <h3 className="card-title">历史</h3>
+                  <section className="card-panel">
+                    <div className="section-heading"><h3>历史玩家 <small>{playerHistory.filter(matchPlayer).length}</small></h3></div>
+                    {!playerHistory.some(matchPlayer) ? <p className="meta">{playerQuery.trim() ? '没有匹配的历史玩家' : '暂无历史记录'}</p> :
+                      <div className="player-scroll">
                           <table className="player-table">
                             <thead>
                               <tr>
@@ -2117,9 +1909,11 @@ export default function App() {
                               </tr>
                             </thead>
                             <tbody>
-                              {playerHistory.map((p) => (
+                              {playerHistory.filter(matchPlayer).map((p) => (
                                 <tr key={p.name}>
-                                  <td>{p.name}</td>
+                                  <td>{can('players.detail')
+                                    ? <button type="button" className="link-btn" onClick={() => setDetailPlayer(p.name)}>{p.name}</button>
+                                    : p.name}</td>
                                   <td className="mono">{p.uuid ?? '—'}</td>
                                   <td className="meta">
                                     {p.first_seen
@@ -2144,11 +1938,9 @@ export default function App() {
                               ))}
                             </tbody>
                           </table>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </>
+                      </div>}
+                  </section>
+                </div>
               )}
 
               {tab === 'automations' && (
@@ -2432,15 +2224,10 @@ export default function App() {
               )}
 
               {tab === 'schedules' && (
-                <>
-                  <div className="page-head">
-                    <div>
-                      <p className="page-eyebrow">{selected.spec.name}</p>
-                      <h2 className="page-title">计划任务</h2>
-                    </div>
-                  </div>
-                  <div className="card-panel">
-                    <div className="settings">
+                <div className="instance-page">
+                  <section className="card-panel">
+                    <div className="section-heading"><h3>添加计划任务</h3></div>
+                    <div className="settings schedule-fields">
                       <label>
                         类型
                         <select
@@ -2464,14 +2251,21 @@ export default function App() {
                         <input
                           type="number"
                           min={30}
+                          max={366 * 86400}
                           value={schedSecs}
                           onChange={(e) =>
-                            setSchedSecs(Number(e.target.value))
+                            setSchedSecs(e.target.value === '' ? '' : Number(e.target.value))
                           }
                         />
                       </label>
+                      <div className="interval-options span-full">
+                        <span>常用间隔</span>
+                        {[[300, '5 分钟'], [1800, '30 分钟'], [3600, '1 小时'], [21600, '6 小时'], [86400, '1 天']].map(([secs, label]) =>
+                          <button key={secs} type="button" aria-pressed={schedSecs === secs} onClick={() => setSchedSecs(Number(secs))}>{label}</button>
+                        )}
+                      </div>
                       {schedKind === 'command' && (
-                        <label>
+                        <label className="span-full">
                           命令
                           <input
                             value={schedCmd}
@@ -2479,12 +2273,14 @@ export default function App() {
                           />
                         </label>
                       )}
+                      {scheduleError && <p className="error span-full" role="alert">{scheduleError}</p>}
                       <button
                         type="button"
                         className="btn btn-primary"
-                        disabled={busy}
+                        disabled={busy || !!scheduleError}
                         onClick={() =>
                           run(async () => {
+                            if (scheduleError || !schedSecs) return
                             await api.createSchedule({
                               instance_id: selected.id,
                               kind: schedKind,
@@ -2492,25 +2288,28 @@ export default function App() {
                               command:
                                 schedKind === 'command' ? schedCmd : undefined,
                             })
-                            setSchedules(await api.listSchedules())
+                            await updateInstanceList(selected.id, api.listSchedules, setSchedules)
                           })
                         }
                       >
                         <i className="fa fa-plus" /> 添加定时任务
                       </button>
                     </div>
-                    <ul className="backup-list mt-4">
-                      {schedules
-                        .filter((s) => s.instance_id === selected.id)
-                        .map((s) => (
+                  </section>
+                  <section className="card-panel">
+                    <div className="section-heading"><h3>计划任务 <small>{currentSchedules.length}</small></h3></div>
+                    {!currentSchedules.length && <p className="meta">此实例还没有间隔任务。每日定点备份可在系统设置中配置。</p>}
+                    <ul className="backup-list">
+                      {currentSchedules.map((s) => (
                           <li key={s.id} className="backup-row">
                             <div>
                               <strong>
-                                {s.kind} / {s.every_secs}s
+                                {scheduleLabel[s.kind]} · 每 {s.every_secs} 秒
                               </strong>
                               <span className="meta">
                                 {' '}
-                                next {new Date(s.next_run_at).toLocaleString()}
+                                {s.enabled ? '下次执行 ' + new Date(s.next_run_at).toLocaleString() : '已停用'}
+                                {s.kind === 'command' && <code> · {s.command}</code>}
                               </span>
                             </div>
                             <button
@@ -2520,7 +2319,7 @@ export default function App() {
                               onClick={() => {
                                 if (
                                   !confirmDanger({
-                                    title: `删除计划任务 ${s.kind} / ${s.every_secs}s？`,
+                                    title: `删除计划任务 ${scheduleLabel[s.kind]} / ${s.every_secs}s？`,
                                     detail: '删除后不会再按该周期执行，可重新创建。',
                                   })
                                 ) {
@@ -2528,7 +2327,7 @@ export default function App() {
                                 }
                                 run(async () => {
                                   await api.deleteSchedule(s.id)
-                                  setSchedules(await api.listSchedules())
+                                  await updateInstanceList(selected.id, api.listSchedules, setSchedules)
                                 })
                               }}
                             >
@@ -2537,8 +2336,8 @@ export default function App() {
                           </li>
                         ))}
                     </ul>
-                  </div>
-                </>
+                  </section>
+                </div>
               )}
 
               {tab === 'files' && (
@@ -2734,18 +2533,10 @@ export default function App() {
               )}
 
               {tab === 'backups' && (
-                <>
-                  <div className="page-head">
-                    <div>
-                      <p className="page-eyebrow">{selected.spec.name}</p>
-                      <h2 className="page-title">备份策略</h2>
-                    </div>
-                  </div>
-                  <div className="card-panel">
-                    <p className="meta mb-1">
-                      备份包含世界、配置和插件，保存在本地。暂不支持上传到对象存储。
-                    </p>
-                    <div className="files-toolbar">
+                <div className="instance-page">
+                  <section className="card-panel">
+                    <div className="section-heading">
+                      <h3>本地备份 <small>{backups.length}</small></h3>
                       <button
                         type="button"
                         className="btn btn-primary"
@@ -2760,14 +2551,20 @@ export default function App() {
                         <i className="fa fa-database" /> 立即备份
                       </button>
                     </div>
+                    <div className="backup-summary">
+                      <span>占用 {formatBytes(backups.reduce((sum, b) => sum + b.size_bytes, 0))}</span>
+                      <span>每日备份 {selected.spec.backup_hour == null ? '未开启' : String(selected.spec.backup_hour).padStart(2,'0') + ':00（主机时间）'}</span>
+                      <span>保留 {selected.spec.backup_keep ?? 7} 份</span>
+                      {can('settings') && <button className="link-btn" onClick={() => { focusBackupHour.current = true; goTab('settings') }}>修改备份计划</button>}
+                    </div>
                     <ul className="backup-list">
                       {backups.map((b) => (
                         <li key={b.id} className="backup-row">
                           <div>
-                            <strong>{b.id}</strong>
+                            <strong>{new Date(b.created_at).toLocaleString('zh-CN')} · {formatBytes(b.size_bytes)}</strong>
                             <span className="meta">
                               {' '}
-                              {(b.size_bytes / 1024).toFixed(1)} KiB · {b.path}
+                              {b.id} · {b.path}
                             </span>
                           </div>
                           <div className="actions">
@@ -2840,11 +2637,11 @@ export default function App() {
                         </li>
                       ))}
                       {backups.length === 0 && (
-                        <li className="empty">暂无备份</li>
+                        <li className="empty">暂无备份。点击「立即备份」保存世界、配置和插件。</li>
                       )}
                     </ul>
-                  </div>
-                </>
+                  </section>
+                </div>
               )}
 
               {tab === 'properties' && (
@@ -2897,237 +2694,277 @@ export default function App() {
                   </div>
                   <div className="card-panel">
                     <form
-                      className="settings"
+                      className="settings instance-settings"
+                      onChange={() => setSettingsDirty(true)}
                       onSubmit={(e) => {
                         e.preventDefault()
-                        run(() =>
-                          api.updateInstance(selected.id, {
-                            name: setNameVal,
-                            memory_mib: setMem,
-                            port: setPort,
-                            auto_restart: setAuto,
-                            eula_accepted: setEula,
-                            runtime: setRuntime,
-                            docker_image: setImage,
-                            cpu_limit: setCpu,
-                            command: setCommand.trim() || 'java',
-                            args: setArgs
-                              .trim()
-                              .split(/\s+/)
-                              .filter(Boolean),
-                            group: setGroup,
-                            tags: setTags
-                              .split(',')
-                              .map((t) => t.trim())
-                              .filter(Boolean),
-                            backup_keep: setBackupKeep,
-                            backup_hour:
-                              setBackupHour === '' ? null : Number(setBackupHour),
-                            java_major: setJavaMajor,
-                          }),
-                        )
+                        if (!settingsSource) return
+                        const base = settingsSource
+                        const epoch = selectionEpoch.current
+                        run(async () => {
+                          // Send only edits. A background install can change the startup command
+                          // while this form is open, and writing port/EULA also rewrites files.
+                          const patch: UpdateInstanceBody = {}
+                          if (setNameVal !== base.name) patch.name = setNameVal.trim()
+                          if (setMem !== base.memory_mib) patch.memory_mib = setMem
+                          if (setPort !== base.port) patch.port = setPort
+                          if (setAuto !== base.auto_restart) patch.auto_restart = setAuto
+                          if (setEula !== base.eula_accepted) patch.eula_accepted = setEula
+                          if (setRuntime !== (base.runtime ?? 'process')) patch.runtime = setRuntime
+                          if (setRuntime === 'docker') {
+                            if (setImage !== base.docker_image) patch.docker_image = setImage.trim()
+                            if (setCpu !== (base.cpu_limit ?? 1) || base.runtime !== 'docker') patch.cpu_limit = setCpu
+                          }
+                          if (setCommand !== (base.command ?? '')) patch.command = setCommand.trim()
+                          if (setArgs !== formatArgs(base.args ?? [])) patch.args = parseArgs(setArgs)
+                          if (setGroup !== (base.group || 'default')) patch.group = setGroup
+                          if (setTags !== (base.tags ?? []).join(',')) {
+                            patch.tags = setTags.split(',').map(t => t.trim()).filter(Boolean)
+                          }
+                          if (setBackupKeep !== (base.backup_keep ?? 7)) patch.backup_keep = setBackupKeep
+                          if (setBackupHour !== (base.backup_hour ?? '')) {
+                            patch.backup_hour = setBackupHour === '' ? null : setBackupHour
+                          }
+                          if (setJavaMajor !== (base.java_major ?? 0)) patch.java_major = setJavaMajor
+                          if (!Object.keys(patch).length) {
+                            setSettingsDirty(false)
+                            setSettingsSource(undefined)
+                            setNotice('设置没有变化')
+                            return
+                          }
+                          const updated = await api.updateInstance(selected.id, patch)
+                          if (!isCurrentInstance(selected.id, epoch)) return
+                          setInstances(prev => prev.map(i => i.id === updated.id ? updated : i))
+                          setSettingsDirty(false)
+                          setSettingsSource(undefined)
+                          setNotice('设置已保存')
+                          await refresh()
+                        }, '保存设置…', false)
                       }}
                     >
-                      <label>
-                        名称
-                        <input
-                          value={setNameVal}
-                          onChange={(e) => setSetNameVal(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        运行时
-                        <select
-                          value={setRuntime}
-                          onChange={(e) =>
-                            setSetRuntime(
-                              e.target.value as 'process' | 'docker',
-                            )
-                          }
-                        >
-                          <option value="process">本机进程</option>
-                          <option value="docker">Docker 容器</option>
-                        </select>
-                      </label>
-                      {setRuntime === 'docker' && (
-                        <>
-                          <label>
-                            镜像
-                            <input
-                              value={setImage}
-                              onChange={(e) => setSetImage(e.target.value)}
-                              placeholder="eclipse-temurin:21-jre"
-                            />
-                          </label>
-                          <label>
-                            CPU 限制
-                            <input
-                              type="number"
-                              min={0.1}
-                              step={0.1}
-                              value={setCpu}
-                              onChange={(e) =>
-                                setSetCpu(Number(e.target.value))
-                              }
-                            />
-                          </label>
-                        </>
-                      )}
-                      <label>
-                        启动命令
-                        <input
-                          value={setCommand}
-                          onChange={(e) => setSetCommand(e.target.value)}
-                          placeholder="java"
-                        />
-                      </label>
-                      <label>
-                        Java 版本
-                        <select
-                          value={setJavaMajor}
-                          onChange={(e) => {
-                            const v = Number(e.target.value)
-                            setSetJavaMajor(v)
-                            const major =
-                              v ||
-                              recommendedJavaMajor(
-                                selected.spec.mc_version || undefined,
+                      <fieldset className="field-group">
+                        <legend>基本信息</legend>
+                        <label>
+                          名称
+                          <input
+                            required
+                            value={setNameVal}
+                            onChange={(e) => setSetNameVal(e.target.value)}
+                          />
+                        </label>
+                        <label>
+                          分组
+                          <input
+                            value={setGroup}
+                            onChange={(e) => setSetGroup(e.target.value)}
+                          />
+                        </label>
+                        <label>
+                          标签（逗号分隔）
+                          <input
+                            value={setTags}
+                            onChange={(e) => setSetTags(e.target.value)}
+                          />
+                        </label>
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={setAuto}
+                            onChange={(e) => setSetAuto(e.target.checked)}
+                          />
+                          崩溃自动重启
+                        </label>
+                      </fieldset>
+                      <fieldset className="field-group">
+                        <legend>运行环境</legend>
+                        <label>
+                          运行时
+                          <select
+                            value={setRuntime}
+                            onChange={(e) =>
+                              setSetRuntime(
+                                e.target.value as 'process' | 'docker',
                               )
-                            if (
-                              setRuntime === 'docker' &&
-                              (!setImage.trim() ||
-                                setImage.startsWith('eclipse-temurin:'))
-                            ) {
-                              setSetImage(`eclipse-temurin:${major}-jre`)
                             }
-                          }}
-                        >
-                          <option value={0}>
-                            自动（推荐{' '}
-                            {recommendedJavaMajor(
-                              selected.spec.mc_version || undefined,
-                            )}
-                            {selected.spec.mc_version
-                              ? ` · ${selected.spec.mc_version}`
-                              : ''}
-                            ）
-                          </option>
-                          {JAVA_MAJORS.map((m) => (
-                            <option key={m} value={m}>
-                              Java {m}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <p className="meta">
-                        命令填写 java 时，启动会把 Temurin 复制到本杯子的{' '}
-                        <code>runtime/jre</code>
-                        ，不用系统 Java。
-                      </p>
-                      <label>
-                        启动参数（空格分隔；内存会自动注入 -Xmx/-Xms）
-                        <input
-                          value={setArgs}
-                          onChange={(e) => setSetArgs(e.target.value)}
-                          placeholder="-jar server.jar nogui"
-                        />
-                      </label>
-                      <p className="meta">
-                        预览：{setCommand} {setArgs}
-                      </p>
-                      <label>
-                        分组
-                        <input
-                          value={setGroup}
-                          onChange={(e) => setSetGroup(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        标签（逗号分隔）
-                        <input
-                          value={setTags}
-                          onChange={(e) => setSetTags(e.target.value)}
-                        />
-                      </label>
-                      <label>
-                        每日备份时刻（0–23，空则关闭）
-                        <input
-                          type="number"
-                          min={0}
-                          max={23}
-                          value={setBackupHour}
-                          onChange={(e) =>
-                            setSetBackupHour(
-                              e.target.value === ''
-                                ? ''
-                                : Number(e.target.value),
-                            )
-                          }
-                          placeholder="例如 3"
-                        />
-                      </label>
-                      <label>
-                        保留份数
-                        <input
-                          type="number"
-                          min={1}
-                          max={90}
-                          value={setBackupKeep}
-                          onChange={(e) =>
-                            setSetBackupKeep(Number(e.target.value))
-                          }
-                        />
-                      </label>
-                      <label>
-                        内存 (MiB) — 进程注入 -Xmx；容器同时 --memory
-                        <input
-                          type="number"
-                          min={256}
-                          value={setMem}
-                          onChange={(e) => setSetMem(Number(e.target.value))}
-                        />
-                      </label>
-                      <label>
-                        端口 — 写入 server.properties；容器映射 host:25565
-                        <input
-                          type="number"
-                          min={1}
-                          max={65535}
-                          value={setPort}
-                          onChange={(e) => setSetPort(Number(e.target.value))}
-                        />
-                      </label>
-                      <label className="check">
-                        <input
-                          type="checkbox"
-                          checked={setAuto}
-                          onChange={(e) => setSetAuto(e.target.checked)}
-                        />
-                        崩溃自动重启
-                      </label>
-                      <label className="check">
-                        <input
-                          type="checkbox"
-                          checked={setEula}
-                          onChange={(e) => {
-                            if (e.target.checked && !selected.spec.eula_accepted) {
-                              setView('eula')
-                              return
-                            }
-                            setSetEula(e.target.checked)
-                          }}
-                        />
-                        已同意 Mojang EULA
-                        {!selected.spec.eula_accepted && (
-                          <button
-                            type="button"
-                            className="link-btn"
-                            onClick={() => setView('eula')}
                           >
-                            打开协议页
-                          </button>
+                            <option value="process">本机进程</option>
+                            <option value="docker">Docker 容器</option>
+                          </select>
+                        </label>
+                        <label>
+                          Java 版本
+                          <select
+                            value={setJavaMajor}
+                            onChange={(e) => {
+                              const v = Number(e.target.value)
+                              setSetJavaMajor(v)
+                              const major =
+                                v ||
+                                recommendedJavaMajor(
+                                  selected.spec.mc_version || undefined,
+                                )
+                              if (
+                                setRuntime === 'docker' &&
+                                (!setImage.trim() ||
+                                  setImage.startsWith('eclipse-temurin:'))
+                              ) {
+                                setSetImage(`eclipse-temurin:${major}-jre`)
+                              }
+                            }}
+                          >
+                            <option value={0}>
+                              自动（推荐{' '}
+                              {recommendedJavaMajor(
+                                selected.spec.mc_version || undefined,
+                              )}
+                              {selected.spec.mc_version
+                                ? ` · ${selected.spec.mc_version}`
+                                : ''}
+                              ）
+                            </option>
+                            {JAVA_MAJORS.map((m) => (
+                              <option key={m} value={m}>
+                                Java {m}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        {setRuntime === 'docker' && (
+                          <>
+                            <label>
+                              镜像
+                              <input
+                                required value={setImage}
+                                onChange={(e) => setSetImage(e.target.value)}
+                                placeholder="eclipse-temurin:21-jre"
+                              />
+                            </label>
+                            <label>
+                              CPU 限制
+                              <input
+                                type="number"
+                                min={0.1}
+                                step={0.1}
+                                required value={setCpu}
+                                onChange={(e) =>
+                                  setSetCpu(Number(e.target.value))
+                                }
+                              />
+                            </label>
+                          </>
                         )}
-                      </label>
+                        <label>
+                          内存上限 (MiB)
+                          <input
+                            type="number"
+                            min={256}
+                            required
+                            value={setMem}
+                            onChange={(e) => setSetMem(Number(e.target.value))}
+                          />
+                        </label>
+                        <label>
+                          服务端口{setRuntime === 'docker' ? '（映射到容器 25565）' : ''}
+                          <input
+                            type="number"
+                            min={1}
+                            max={65535}
+                            required
+                            value={setPort}
+                            onChange={(e) => setSetPort(Number(e.target.value))}
+                          />
+                        </label>
+                        {setRuntime === 'process' && <p className="meta">使用 java 命令时，实例从托管缓存复制独立的 JRE 到 runtime/jre。</p>}
+                      </fieldset>
+                      <fieldset className="field-group">
+                        <legend>启动方式</legend>
+                        <label>
+                          启动命令
+                          <input
+                            value={setCommand}
+                            onChange={(e) => setSetCommand(e.target.value)}
+                            placeholder="java"
+                          />
+                        </label>
+                        <label className="check">
+                          <input
+                            type="checkbox"
+                            checked={setEula}
+                            onChange={(e) => {
+                              if (e.target.checked && !selected.spec.eula_accepted) {
+                                openEula(selected.id)
+                                return
+                              }
+                              setSetEula(e.target.checked)
+                            }}
+                          />
+                          已同意 Mojang EULA
+                          {!selected.spec.eula_accepted && (
+                            <button
+                              type="button"
+                              className="link-btn"
+                              onClick={() => openEula(selected.id)}
+                            >
+                              打开协议页
+                            </button>
+                          )}
+                        </label>
+                        <label className="span-full">
+                          启动参数（含空格的参数用双引号包裹）
+                          <input
+                            value={setArgs}
+                            onChange={(e) => setSetArgs(e.target.value)}
+                            placeholder="-jar server.jar nogui"
+                          />
+                        </label>
+                        <p className="meta">
+                          预览：{setCommand || '尚未配置启动命令'} {setArgs}
+                        </p>
+                      </fieldset>
+                      <fieldset className="field-group">
+                        <legend>备份计划</legend>
+                        <label>
+                          每日备份时刻（主机时间 0–23，留空关闭）
+                          <input
+                            type="number"
+                            min={0}
+                            max={23}
+                            id="backup-hour"
+                            value={setBackupHour}
+                            onChange={(e) =>
+                              setSetBackupHour(
+                                e.target.value === ''
+                                  ? ''
+                                  : Number(e.target.value),
+                              )
+                            }
+                            placeholder="例如 3"
+                          />
+                        </label>
+                        <label>
+                          保留份数
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            required
+                            value={setBackupKeep}
+                            onChange={(e) =>
+                              setSetBackupKeep(Number(e.target.value))
+                            }
+                          />
+                        </label>
+                      </fieldset>
+                      {settingsDirty && <div className="save-bar">
+                        <span role="status">有未保存的更改</span>
+                        <button type="button" className="btn btn-ghost" disabled={busy || !settingsDirty}
+                          onClick={() => { setSettingsDirty(false); setSettingsSource(undefined) }}>撤销更改</button>
+                        <button type="submit" className="btn btn-primary" disabled={busy || !settingsDirty}>保存设置</button>
+                      </div>}
+                    </form>
+                  </div>
+                  <details className="advanced-settings">
+                    <summary>高级设置 · 节点与 YAML 配置</summary>
                       <p className="meta">
                         工作目录：{selected.spec.workdir}
                         {' · '}独占文件根
@@ -3144,26 +2981,18 @@ export default function App() {
                           ? ` · gen ${selected.generation}`
                           : ''}
                       </p>
-                      <button
-                        type="submit"
-                        className="btn btn-primary"
-                        disabled={busy}
-                      >
-                        保存设置
-                      </button>
-                    </form>
-                  </div>
                   <SpecYamlPanel
                     instanceId={selected.id}
                     busy={instanceBusy}
                     onBusy={setBusyState}
                     onError={setError}
                   />
+                  </details>
                 </>
               )}
             </>
           )}
-          {error && !(view === 'manager' && selected) && (
+          {error && view !== 'manager' && (
             <div className="error-banner" role="alert">
               <span>
                 <i className="fa fa-exclamation-circle" /> {error}

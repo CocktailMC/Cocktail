@@ -10,6 +10,7 @@ copy is downloaded into dist/tools/.
 from __future__ import annotations
 
 import argparse
+import os
 import platform
 import shutil
 import subprocess
@@ -131,7 +132,7 @@ def clean_stage_and_packages() -> None:
 
 
 
-BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime")
+BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime", "cocktail-agent")
 
 
 def stage_files(skip_web: bool) -> None:
@@ -166,6 +167,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    signing = {k: os.environ.pop(k) for k in ("COCKTAIL_SIGNING_KEY_FILE", "COCKTAIL_SIGNING_KEY_PEM") if k in os.environ}
+    if not signing or not os.environ.get("COCKTAIL_SIGNING_PUBLIC_KEY"):
+        raise RuntimeError("Missing signing configuration. See docs/signing.md")
     version = args.version or workspace_version()
     deb_arch, rpm_arch, nfpm_arch = package_architecture(args.arch)
     print(f"==> version={version} deb_arch={deb_arch} rpm_arch={rpm_arch}")
@@ -180,12 +184,7 @@ def main() -> int:
                 "cocktail-control",
                 "-p",
                 "cocktail-init",
-                "--bin",
-                "cocktail-control",
-                "--bin",
-                "cocktail-init",
-                "--bin",
-                "cocktail-runtime",
+                "--bins",
             ]
         )
     if not args.skip_web:
@@ -194,6 +193,8 @@ def main() -> int:
 
     clean_stage_and_packages()
     stage_files(args.skip_web)
+    subprocess.run(["node", "scripts/sign-components.mjs", "bundle", str(STAGE / "usr/bin"),
+                    str(STAGE / "usr/share/cocktail")], cwd=ROOT, check=True, env={**os.environ, **signing})
     nfpm = ensure_nfpm(args.nfpm, nfpm_arch)
     DIST.mkdir(exist_ok=True)
 

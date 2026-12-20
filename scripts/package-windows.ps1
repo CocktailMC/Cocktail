@@ -15,6 +15,12 @@ if (-not $Version) {
 }
 Write-Host "==> version=$Version"
 
+if ($env:COCKTAIL_SIGNING_PUBLIC_KEY -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing signing public key' }
+$signingPem = $env:COCKTAIL_SIGNING_KEY_PEM
+$signingFile = $env:COCKTAIL_SIGNING_KEY_FILE
+$env:COCKTAIL_SIGNING_KEY_PEM = $null
+$env:COCKTAIL_SIGNING_KEY_FILE = $null
+try {
 Write-Host "==> cargo build --release"
 cargo build -p cocktail-control -p cocktail-init --release --bins
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -71,6 +77,13 @@ Java/JRE is downloaded from Adoptium when missing (stored in data\java\).
 "@
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [System.IO.File]::WriteAllText((Join-Path $Stage "README.txt"), $readme, $utf8)
+
+} finally {
+  $env:COCKTAIL_SIGNING_KEY_PEM = $signingPem
+  $env:COCKTAIL_SIGNING_KEY_FILE = $signingFile
+}
+node scripts/sign-components.mjs bundle $Stage
+if ($LASTEXITCODE) { throw 'Bundle signing failed' }
 
 # Portable zip always
 $Zip = Join-Path $Out "cocktail-$Version-windows-x64.zip"

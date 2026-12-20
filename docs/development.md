@@ -1,6 +1,6 @@
 # 开发指南
 
-从仓库根目录运行命令。开发时可分别启动控制面和管理端，验证完整安装流程时使用 `--source-dir .` 构建当前工作树。
+从仓库根目录运行命令。首次构建请先按[签名与部署](signing.md)配置测试密钥。全套测试执行 `node scripts/test-signed.mjs`，脚本会生成独立的测试密钥。
 
 ## 提交前检查
 
@@ -40,8 +40,9 @@ cargo test --locked -p cocktail-control --lib db_config::tests::mysql_integratio
 ```powershell
 # 终端一
 $env:COCKTAIL_BIND = '127.0.0.1:11011'
-cargo build --locked -p cocktail-init --bins
-cargo run -p cocktail-control
+./scripts/package-windows.ps1
+$env:COCKTAIL_WEB_ROOT = (Resolve-Path dist/stage-win/web).Path
+./dist/stage-win/cocktail-control.exe
 
 # 管理端开发服务器（另开终端）
 cd admin
@@ -132,7 +133,7 @@ python3 scripts/package_linux.py
 ```
 
 - `package-windows.ps1` 总会生成 `dist/cocktail-<version>-windows-x64.zip`（便携包，数据在 exe 旁 `data\`）；找到 `candle`/`light`/`heat` 时额外生成 MSI，否则跳过并返回 0。
-- zip 内容：`cocktail-control.exe`、`cocktail-init.exe`、可选的 `cocktail-runtime.exe`/`cocktail-agent.exe`、`web/`、`cocktail.env.example`、`Start-Cocktail.cmd`、`README.txt`。
+- zip 内容包括四个必需的程序、`cocktail.manifest.json`、`cocktail.manifest.sig`、`web/`、`cocktail.env.example`、`Start-Cocktail.cmd` 和 `README.txt`。
 - `package-windows-msi.ps1` 使用 WiX v7 的 `wix.exe`，未被 CI 调用，产物与安装路径未验证。
 
 ### 发布流水线制品

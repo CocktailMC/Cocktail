@@ -23,3 +23,4 @@ pub mod wincompat;
 pub mod winnet;
 
 pub mod progress;
+pub mod signing;

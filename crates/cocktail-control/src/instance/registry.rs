@@ -237,7 +237,7 @@ async fn update_instance_locked(
         next.backup_keep = k.clamp(1, 90);
     }
     if let Some(h) = req.backup_hour {
-        next.backup_hour = if h <= 23 { Some(h) } else { None };
+        next.backup_hour = h.filter(|hour| *hour <= 23);
     }
     if let Some(m) = req.java_major {
         next.java_major = if m >= 8 { Some(m) } else { None };
@@ -2196,6 +2196,14 @@ pub async fn create_schedule(
     }
     if req.every_secs > MAX_SCHEDULE_SECS {
         anyhow::bail!("every_secs must be <= {MAX_SCHEDULE_SECS}");
+    }
+    if matches!(req.kind, ScheduleKind::Command)
+        && req
+            .command
+            .as_deref()
+            .is_none_or(|cmd| cmd.trim().is_empty())
+    {
+        anyhow::bail!("command is required for a command schedule");
     }
     let schedule = Schedule {
         id: Uuid::new_v4().to_string(),

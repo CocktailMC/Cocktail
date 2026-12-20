@@ -1,3 +1,4 @@
+import { can } from './api'
 import type { Task } from './taskModel'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Instance, InstanceStatus, PanelEvent } from './api'
@@ -16,12 +17,6 @@ type Props = {
   tasks: ReactNode
   instances: Instance[]
   selectedId: string | null
-  fleet: {
-    running: number
-    stopped: number
-    crashed: number
-    starting: number
-  } | null
   events: PanelEvent[]
   names: Map<string, string>
   onSelect: (id: string) => void
@@ -40,7 +35,6 @@ function fillWidth(inst: Instance): number {
 export default function InstanceRail({
   instances,
   selectedId,
-  fleet,
   events,
   tasks,
   runningTasks,
@@ -48,10 +42,11 @@ export default function InstanceRail({
   onSelect,
   onCreate,
 }: Props) {
-  const crashed = fleet?.crashed ?? instances.filter((i) => i.status === 'crashed').length
-  const running = fleet?.running ?? instances.filter((i) => i.status === 'running').length
-  const stopped = fleet?.stopped ?? instances.filter((i) => i.status === 'stopped' || i.status === 'created').length
+  const crashed = instances.filter((i) => i.status === 'crashed').length
+  const running = instances.filter((i) => i.status === 'running').length
+  const stopped = instances.filter((i) => i.status === 'stopped' || i.status === 'created').length
 
+  const [expanded, setExpanded] = useState(false)
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState('all')
   const work = new Map<string, string[]>()
@@ -87,16 +82,20 @@ export default function InstanceRail({
     reveal()
     window.addEventListener('resize', reveal)
     return () => window.removeEventListener('resize', reveal)
-  }, [selectedId, selectedVisible, search, status])
+  }, [selectedId, selectedVisible, search, status, expanded])
 
   return (
-    <aside className="rail" aria-label="机群">
+    <aside className="rail" aria-label="机群" data-expanded={expanded}>
       <div className="fleet-head">
         <div className="fleet-head-row">
           <h2 className="fleet-title">机群</h2>
-          <button type="button" className="create-btn" onClick={onCreate}>
-            创建实例
+          <button type="button" className="rail-toggle" aria-expanded={expanded}
+            aria-controls="rail-list" onClick={() => setExpanded(!expanded)}>
+            {expanded ? '收起机群' : selectedId ? '切换实例' : '查找实例'} · {instances.length}
           </button>
+          {can('instances.manage') && <button type="button" className="create-btn" onClick={() => { setExpanded(false); onCreate() }}>
+            创建实例
+          </button>}
         </div>
         <p className="fleet-counts">
           运行 <strong>{running}</strong>
@@ -120,9 +119,9 @@ export default function InstanceRail({
         </div>}
       </div>
 
-      <div className="rail-list">
+      <div id="rail-list" className="rail-list">
         {instances.length === 0 ? (
-          <p className="rail-empty">还没有实例，点击上方按钮创建。</p>
+          <p className="rail-empty">暂无实例</p>
         ) : !visible.length ? (
           <p className="rail-empty">没有匹配的实例</p>
         ) : (
@@ -142,7 +141,7 @@ export default function InstanceRail({
                 className={inst.id === selectedId ? 'inst is-current' : 'inst'}
                 data-status={inst.status}
                 aria-current={inst.id === selectedId ? 'true' : undefined}
-                onClick={() => onSelect(inst.id)}
+                onClick={() => { setExpanded(false); onSelect(inst.id) }}
               >
                 {crash ? (
                   <span className="crash-mark" aria-hidden />

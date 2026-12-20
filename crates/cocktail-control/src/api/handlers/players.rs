@@ -57,38 +57,17 @@ pub async fn player_detail(
         .await
         .ok_or_else(|| not_found("instance not found"))?;
     let workdir = view.spec.workdir.clone();
-    let player_name = name.clone();
+    let online = view.status == InstanceStatus::Running
+        && view
+            .last_players
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(&name));
     let detail = tokio::task::spawn_blocking(move || -> anyhow::Result<PlayerDetailResponse> {
         let conn = db_conn(&state).map_err(|_| anyhow::anyhow!("database pool unavailable"))?;
         let rows = crate::db::list_players(&conn, &id)?;
         drop(conn);
-        let info = rows
-            .into_iter()
-            .find(|p| p.name.eq_ignore_ascii_case(&player_name))
-            .map(|r| PlayerInfo {
-                name: r.name,
-                uuid: r.uuid,
-                online: false,
-                ping_ms: r.last_ping_ms,
-                world: r.last_world,
-                session_secs: 0,
-                total_secs: r.total_secs,
-                first_seen: Some(r.first_seen),
-                last_seen: Some(r.last_seen),
-                ip: r.last_ip,
-            })
-            .unwrap_or(PlayerInfo {
-                name: player_name.clone(),
-                uuid: None,
-                online: false,
-                ping_ms: None,
-                world: None,
-                session_secs: 0,
-                total_secs: 0,
-                first_seen: None,
-                last_seen: None,
-                ip: None,
-            });
+        let row = rows.iter().find(|p| p.name.eq_ignore_ascii_case(&name));
+        let info = instance::players::player_info(&id, &name, row, online);
         let whitelist = crate::instance::players::read_whitelist(&workdir);
         let ops = read_ops_list(&workdir);
         let banned_players = read_banned_players(&workdir);
@@ -97,8 +76,19 @@ pub async fn player_detail(
         if crate::rcon::extract_rcon_config(&workdir).is_some() {
             caps.extend_from_slice(
                 &[
-                    "kick", "ban", "pardon", "op", "deop", "gamemode", "give", "teleport",
-                    "effect", "kill", "clear",
+                    "kick",
+                    "ban",
+                    "pardon",
+                    "op",
+                    "deop",
+                    "gamemode",
+                    "give",
+                    "teleport",
+                    "effect",
+                    "kill",
+                    "clear",
+                    "whitelist",
+                    "unwhitelist",
                 ]
                 .iter()
                 .map(|s| s.to_string())
@@ -184,6 +174,52 @@ pub struct PlayerRconActionBody {
     pub command: String,
 }
 
+// Accept complete commands from the panel and the legacy prefix-only form.
+fn player_command(command: &str, name: &str) -> Result<String, &'static str> {
+    if command.chars().any(|c| c.is_control()) {
+        return Err("command contains control characters");
+    }
+    let command = command.trim();
+    let mut words = command.split_whitespace();
+    let verb = words.next().unwrap_or("").to_ascii_lowercase();
+    match verb.as_str() {
+        "gamemode" | "whitelist" | "effect" => {
+            words.next().ok_or("missing player command argument")?;
+        }
+        "kick" | "ban" | "ban-ip" | "pardon" | "op" | "deop" | "tp" | "teleport" | "give"
+        | "kill" | "clear" | "tell" | "msg" => {}
+        "say" => return Ok(format!("{command} {name}")),
+        _ => return Err("unsupported player command"),
+    }
+    match words.next() {
+        Some(target) if target.eq_ignore_ascii_case(name) => Ok(command.to_owned()),
+        Some(_) => Err("player command target does not match player name"),
+        None => Ok(format!("{command} {name}")),
+    }
+}
+
+#[test]
+fn player_commands_bind_the_target_once() {
+    for command in [
+        "give Alex minecraft:stone 1",
+        "op Alex",
+        "gamemode survival Alex",
+        "tp Alex ~ ~ ~",
+        "effect give Alex minecraft:speed 30 1",
+        "kick Alex idle",
+    ] {
+        assert_eq!(player_command(command, "Alex").unwrap(), command);
+    }
+    assert_eq!(player_command("op", "Alex").unwrap(), "op Alex");
+    assert_eq!(
+        player_command("whitelist add", "Alex").unwrap(),
+        "whitelist add Alex"
+    );
+    assert!(player_command("op Steve", "Alex").is_err());
+    assert!(player_command("op Alex\nclear Alex", "Alex").is_err());
+    assert!(player_command("stop", "Alex").is_err());
+}
+
 pub async fn player_rcon_action(
     State(state): State<SharedState>,
     Path((id, name)): Path<(String, String)>,
@@ -197,40 +233,8 @@ pub async fn player_rcon_action(
     }
     // 玩家名来自 URL path：先做白名单校验，避免 `%0A` 等注入把一行命令拆成多行。
     instance::validate_player_name(&name).map_err(|e| bad_request(e.to_string()))?;
-    let verb = body
-        .command
-        .trim()
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    const ALLOWED: &[&str] = &[
-        "kick",
-        "ban",
-        "ban-ip",
-        "pardon",
-        "op",
-        "deop",
-        "whitelist",
-        "gamemode",
-        "tp",
-        "teleport",
-        "give",
-        "effect",
-        "kill",
-        "clear",
-        "say",
-        "tell",
-        "msg",
-    ];
-    if !ALLOWED.contains(&verb.as_str()) {
-        return Err(bad_request("unsupported player command"));
-    }
-    if body.command.chars().any(|c| c.is_control()) {
-        return Err(bad_request("command contains control characters"));
-    }
+    let cmd = player_command(&body.command, &name).map_err(bad_request)?;
     let workdir = view.spec.workdir.clone();
-    let cmd = format!("{} {}", body.command.trim(), name);
     let result = tokio::task::spawn_blocking(move || crate::rcon::try_rcon(&workdir, &cmd))
         .await
         .map_err(|e| bad_request(e.to_string()))?;

@@ -33,11 +33,19 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: admin/package-lock.json
+      - name: Create isolated smoke test key
+        shell: bash
+        run: |
+          set -eu
+          key="$RUNNER_TEMP/test-issuer.pem"
+          pub=$(node scripts/sign-components.mjs keygen "$key")
+          echo "COCKTAIL_SIGNING_PUBLIC_KEY=$pub" >> "$GITHUB_ENV"
+          echo "COCKTAIL_SIGNING_KEY_FILE=$key" >> "$GITHUB_ENV"
       - name: Build binaries
         shell: pwsh
         run: |
           cargo build --release -p cocktail-control -p cocktail-init `
-            --bin cocktail-control --bin cocktail-init
+            --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem target/release/*.exe | Select-Object Name, Length | Format-Table
       - name: Assert init exists
@@ -77,6 +85,10 @@ jobs:
           $need = @(
             "cocktail-control.exe",
             "cocktail-init.exe",
+            "cocktail-runtime.exe",
+            "cocktail-agent.exe",
+            "cocktail.manifest.json",
+            "cocktail.manifest.sig",
             "Start-Cocktail.cmd",
             "web/index.html"
           )

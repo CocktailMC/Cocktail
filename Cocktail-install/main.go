@@ -252,9 +252,7 @@ func install(ctx context.Context, o options, s source) error {
 	defer os.RemoveAll(work)
 	stage := filepath.Join(work, "app")
 	if o.mode == "source" {
-		if err = o.build(ctx, &s, work, stage); err != nil {
-			return err
-		}
+		return errors.New("signed releases required: build and sign a package first, then use --archive")
 	} else {
 		file := filepath.Join(work, "bundle")
 		o.log("[1/3] " + tr("读取安装包并核对 SHA-256"))
@@ -508,6 +506,14 @@ func startApp(o options) error {
 }
 
 func main() {
+	exe, err := os.Executable()
+	if err == nil {
+		err = verifyInstaller(exe)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Cocktail: refusing unsigned installer/host:", err)
+		os.Exit(78)
+	}
 	if ok, e := specialHost(); ok {
 		if e != nil {
 			fmt.Fprintln(os.Stderr, e)

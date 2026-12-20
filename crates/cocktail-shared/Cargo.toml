@@ -7,6 +7,8 @@ authors.workspace = true
 description = "Cocktail shared types across control plane and init subprocess"
 
 [dependencies]
+ring = "0.17.14"
+bytes.workspace = true
 regex.workspace = true
 tokio.workspace = true
 libc.workspace = true
@@ -21,3 +23,6 @@ uuid.workspace = true
 [lib]
 name = "cocktail_shared"
 path = "src/lib.rs"
+
+[dev-dependencies]
+tempfile = "3"

@@ -49,7 +49,8 @@ expect() {
 }
 
 echo '===== 启动服务 ====='
-CP="$ROOT/target/release/cocktail-control"
+BUNDLE="${COCKTAIL_TEST_BUNDLE:-$ROOT/dist/stage/usr/bin}"
+CP="$BUNDLE/cocktail-control"
 if [ ! -x "$CP" ]; then
   echo "missing $CP"
   exit 1
@@ -57,7 +58,11 @@ fi
 
 cd "$WORK"
 export COCKTAIL_BIND=127.0.0.1:11012
-export COCKTAIL_WEB_ROOT="$ROOT/admin/dist"
+if [ -d "$BUNDLE/web" ]; then
+  export COCKTAIL_WEB_ROOT="$BUNDLE/web"
+else
+  export COCKTAIL_WEB_ROOT="$BUNDLE/../share/cocktail/web"
+fi
 export RUST_LOG=warn
 
 "$CP" > "$LOG/server.log" 2>&1 &

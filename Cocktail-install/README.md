@@ -1,5 +1,7 @@
 # Cocktail-install
 
+> 当前源码已启用[强制组件签名](../docs/signing.md)。下文 r3 下载链接仅适用于旧发布。请用同一密钥构建安装器及应用包，安装时选择已签名的预编译包或离线包。
+
 Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
 
 [一键启动命令](../README.md#一键启动安装向导)适用于 Windows x64 和 Linux x86_64。可将命令中的 `--tui` 换为下方子命令及参数。
@@ -60,9 +62,6 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 | 仅最新正式版 | `./Cocktail-install install --stable` |
 | 指定预编译包 | `./Cocktail-install install --mode download --version v26Q4.08.AT.01 --yes` |
 | 检查编译工具路径 | `./Cocktail-install doctor` |
-| 编译官方版本 | `./Cocktail-install install --mode source --version v26Q4.08.AT.01` |
-| 编译开发分支 | `./Cocktail-install install --mode source --version main` |
-| 编译本地工作区 | `./Cocktail-install install --source-dir /path/to/Cocktail` |
 | 查看当前版本及备份 | `./Cocktail-install status` |
 | 前台运行 | `./Cocktail-install start` |
 | 升级到指定版本 | `./Cocktail-install upgrade --version v26Q4.08.AT.01` |
@@ -83,9 +82,7 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 
 ### 源码编译安装
 
-需预装当前稳定版 Rust / Cargo、Node.js 22.12+、npm、本机编译工具链及项目依赖。Windows 需 MSVC Build Tools 与 Windows SDK。在线源码另需 Git。仅编译可信代码，Cargo 和 npm 会运行构建脚本。请让安装目录与源码目录分开。
-
-默认编译最新公开标签。后台执行 cargo build --locked --release，构建控制面、运行时、init 和 agent。前端复制到隔离临时目录执行 npm ci 与 npm run build，保留原有 node_modules。编译需要网络或已有依赖缓存、足够磁盘和时间。可通过 CARGO_TARGET_DIR 指定绝对缓存路径。doctor 仅检查命令路径，不自动修改系统工具链。
+当前安装器不直接部署源码。请先在可信发布机[编译并签名](../docs/signing.md)，再用 `--archive` 和 `--sha256` 安装。
 
 ## 网络与服务
 
@@ -143,6 +140,8 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 ```sh
 go test ./...
 go vet ./...
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o dist/Cocktail-install .
-CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w" -o dist/Cocktail-install.exe .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.signingPublicKey=$COCKTAIL_SIGNING_PUBLIC_KEY" -o dist/Cocktail-install .
+node ../scripts/sign-components.mjs installer dist/Cocktail-install
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -trimpath -ldflags="-s -w -X main.signingPublicKey=$COCKTAIL_SIGNING_PUBLIC_KEY" -o dist/Cocktail-install.exe .
+node ../scripts/sign-components.mjs installer dist/Cocktail-install.exe
 ```

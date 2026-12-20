@@ -1,5 +1,6 @@
-import type { HealthInfo, Instance, InstanceStatus, PanelEvent } from './api'
-import { formatBps } from './api'
+import { useState } from 'react'
+import type { Instance, InstanceStatus, PanelEvent } from './api'
+import { can, formatBps } from './api'
 import EventFeed from './EventFeed'
 
 const STATUS_LABEL: Record<InstanceStatus, string> = {
@@ -11,208 +12,135 @@ const STATUS_LABEL: Record<InstanceStatus, string> = {
   crashed: '崩溃',
 }
 
-type Fleet = {
-  total: number
-  running: number
-  stopped: number
-  starting: number
-  crashed: number
-  docker: { available: boolean; message: string }
+const FILTERS = [
+  ['all', '全部实例'],
+  ['running', '运行中'],
+  ['stopped', '未启动'],
+  ['crashed', '崩溃'],
+  ['changing', '启停中'],
+] as const
+
+type Filter = typeof FILTERS[number][0]
+
+function group(status: InstanceStatus): Filter {
+  if (status === 'starting' || status === 'stopping') return 'changing'
+  return status === 'created' ? 'stopped' : status
 }
 
 type Props = {
   instances: Instance[]
-  fleet: Fleet | null
-  health: string
-  env: HealthInfo | null
-  authRequired: boolean
   busy: boolean
   pending: Set<string>
-  selectedIds: string[]
   events: PanelEvent[]
-  onToggleSelect: (id: string, checked: boolean) => void
-  onSelectAll: (checked: boolean) => void
+  onRefresh: () => void
+  onEvents: () => void
   onOpenInstance: (id: string) => void
   onCreate: () => void
   onStart: (id: string) => void
   onStop: (id: string) => void
   onRestart: (id: string) => void
-  onBulk: (action: 'start' | 'stop' | 'restart' | 'delete') => void
-  onOpenSettings: () => void
+  onBulk: (action: 'start' | 'stop' | 'restart' | 'delete', ids: string[]) => void
 }
 
-export default function HomePage(props: Props) {
-  const {
-    instances,
-    fleet,
-    health,
-    env,
-    authRequired,
-    busy,
-    pending,
-    selectedIds,
-    events,
-    onToggleSelect,
-    onSelectAll,
-    onOpenInstance,
-    onCreate,
-    onStart,
-    onStop,
-    onRestart,
-    onBulk,
-  } = props
-  const allSelected =
-    instances.length > 0 && selectedIds.length === instances.length
-  const crashed = fleet?.crashed ?? 0
-
+export default function HomePage({
+  instances, busy, pending, events, onOpenInstance, onCreate, onStart, onStop, onRestart,
+  onBulk, onEvents, onRefresh,
+}: Props) {
+  const [filter, setFilter] = useState<Filter>('all')
+  const [checked, setChecked] = useState<string[]>([])
+  const visible = instances.filter(i => filter === 'all' || group(i.status) === filter)
+  const selected = visible.filter(i => checked.includes(i.id)).map(i => i.id)
+  // A status change can remove a row from the filtered list. Do not silently
+  // select it again when it comes back.
+  if (selected.length !== checked.length) setChecked(selected)
+  const bulk = can('stop') && instances.length > 0
+  const locked = busy || selected.some(id => pending.has(id))
+  const counts = instances.reduce((result, i) => {
+    result[group(i.status)]++
+    return result
+  }, { all: instances.length, running: 0, stopped: 0, changing: 0, crashed: 0 })
+  const recent = events.slice(0, 3)
   return (
-    <div className="home-page">
-      <div className="page-head">
-        <div>
-          <p className="page-eyebrow">控制面</p>
-          <h2 className="page-title">机群总览</h2>
-        </div>
+    <div className="home-page fleet-overview">
+      <div className="section-heading">
+        <h2 className="page-title">机群总览</h2>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={onRefresh}>刷新</button>
       </div>
-
-      <p className="plane-facts">
-        {health === 'offline' ? '离线' : '在线'}
-        {env?.version ? ` · v${env.version}` : ''}
-        {env?.release ? ` · ${env.release}` : ''}
-        {' · '}
-        {authRequired ? '鉴权已启用' : '鉴权关闭'}
-        {' · '}
-        Docker {fleet?.docker.available ? '就绪' : '不可用'}
-        {env?.hostname ? ` · ${env.hostname}` : ''}
-        {' · '}
-        插件源 Modrinth · Hangar · Spiget
-      </p>
-      {!fleet?.docker.available && fleet?.docker.message ? (
-        <p className="meta">{fleet.docker.message}</p>
-      ) : null}
-
-      <div className="sheet" style={{ marginBottom: '1.25rem' }}>
-        <div className="sheet-cell">
-          <p className="k">运行</p>
-          <p className={fleet?.running ? 'v live' : 'v'}>
-            {fleet?.running ?? 0}
-          </p>
-        </div>
-        <div className="sheet-cell">
-          <p className="k">停止</p>
-          <p className="v">{fleet?.stopped ?? 0}</p>
-        </div>
-        <div className="sheet-cell">
-          <p className="k">崩溃</p>
-          <p className={crashed > 0 ? 'v bad' : 'v'}>{crashed}</p>
-        </div>
-        <div className="sheet-cell">
-          <p className="k">总计</p>
-          <p className="v">{fleet?.total ?? instances.length}</p>
-        </div>
+      <div className="fleet-filters" role="group" aria-label="按实例状态筛选">
+        {FILTERS.map(([key, label]) => (
+          <button key={key} type="button" aria-pressed={filter === key} data-state={key} data-empty={!counts[key]}
+            onClick={() => {
+              if (filter === key) return
+              setChecked([])
+              setFilter(key)
+            }}>
+            <span>{label}</span><strong>{counts[key]}</strong>
+          </button>
+        ))}
       </div>
-
-      <div className="card-panel" style={{ marginBottom: '1.25rem' }}>
-        <h3 className="card-title">事件</h3>
-        <EventFeed
-          events={events}
-          names={new Map(instances.map((i) => [i.id, i.spec.name]))}
-          onOpenInstance={onOpenInstance}
-        />
-      </div>
-
-      <div className="card-panel">
-        <div className="home-servers-head">
-          <h3 className="card-title" style={{ margin: 0 }}>
-            杯子
-          </h3>
-          <div className="home-servers-tools">
-            <label className="home-check">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={(e) => onSelectAll(e.target.checked)}
-                disabled={!instances.length}
-              />
-              全选
-            </label>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
-              onClick={() => onBulk('start')}
-            >
-              批量启动
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
-              onClick={() => onBulk('stop')}
-            >
-              批量停止
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
-              onClick={() => onBulk('restart')}
-            >
-              批量重启
-            </button>
-            <button
-              type="button"
-              className="btn btn-danger"
-              disabled={!selectedIds.length || busy || selectedIds.some(id => pending.has(id))}
-              title="删除选中实例（会要求二次确认，不可恢复）"
-              onClick={() => onBulk('delete')}
-            >
-              批量删除
-            </button>
-          </div>
+      <section className="card-panel">
+        <div className="section-heading">
+          <h3>实例列表 <small>{visible.length}</small></h3>
+          {bulk && visible.length > 0 && <label className="home-check">
+            <input type="checkbox" checked={selected.length === visible.length}
+              ref={el => { if (el) el.indeterminate = selected.length > 0 && selected.length < visible.length }}
+              onChange={e => setChecked(e.target.checked ? visible.map(i => i.id) : [])} />
+            全选当前列表
+          </label>}
         </div>
+        {bulk && selected.length > 0 && <div className="bulk-toolbar">
+          <strong>已选 {selected.length} 项</strong>
+          {can('start') && <button type="button" className="btn btn-ghost" disabled={locked} onClick={() => onBulk('start', selected)}>批量启动</button>}
+          <button type="button" className="btn btn-ghost" disabled={locked} onClick={() => onBulk('stop', selected)}>批量停止</button>
+          <button type="button" className="btn btn-ghost" disabled={locked} onClick={() => onBulk('restart', selected)}>批量重启</button>
+          {can('settings') && <button type="button" className="link-btn danger" disabled={locked} onClick={() => onBulk('delete', selected)}>批量删除</button>}
+          <button type="button" className="link-btn" onClick={() => setChecked([])}>取消选择</button>
+        </div>}
 
         {instances.length === 0 ? (
           <div className="empty-cup" style={{ marginTop: '0.75rem' }}>
-            <h2>还没有杯子</h2>
-            <p>创建后会出现在左边那一轨。批量启停也在这一页。</p>
-            <div className="power-row" style={{ marginTop: 16, marginBottom: 0 }}>
+            <h2>暂无实例</h2>
+            {can('instances.manage') && <div className="power-row" style={{ marginTop: 16, marginBottom: 0 }}>
               <button type="button" className="power primary" onClick={onCreate}>
                 创建实例
               </button>
-            </div>
+            </div>}
           </div>
+        ) : !visible.length ? (
+          <p className="empty">该状态下暂无实例。<button className="link-btn" onClick={() => setFilter('all')}>查看全部</button></p>
         ) : (
-          <table className="data-table" style={{ marginTop: '0.75rem' }}>
+          <table className="data-table fleet-table" style={{ marginTop: '0.75rem' }}>
             <thead>
               <tr>
-                <th />
+                {bulk && <th aria-label="选择" />}
                 <th>名称</th>
                 <th>状态</th>
                 <th>TPS</th>
                 <th>玩家</th>
-                <th>内存</th>
+                <th>内存 (MiB)</th>
                 <th>网络</th>
                 <th />
               </tr>
             </thead>
             <tbody>
-              {instances.map((inst) => {
+              {visible.map((inst) => {
                 const running = inst.status === 'running'
+                const changing = group(inst.status) === 'changing'
                 const mem = inst.last_metrics?.memory_mib
                 const players = inst.last_metrics?.players
                 const tps = inst.last_metrics?.tps
                 return (
                   <tr key={inst.id}>
-                    <td>
+                    {bulk && <td className="fleet-select">
                       <input
+                        aria-label={`选择 ${inst.spec.name}（${inst.id}）`}
                         type="checkbox"
-                        checked={selectedIds.includes(inst.id)}
-                        onChange={(e) =>
-                          onToggleSelect(inst.id, e.target.checked)
-                        }
+                        checked={checked.includes(inst.id)}
+                        onChange={e => setChecked(e.target.checked
+                          ? [...checked, inst.id] : checked.filter(id => id !== inst.id))}
                       />
-                    </td>
-                    <td>
+                    </td>}
+                    <td className="fleet-name">
                       <button
                         type="button"
                         className="link-btn"
@@ -229,55 +157,31 @@ export default function HomePage(props: Props) {
                         {inst.reattached && running ? ' · 已接管' : ''}
                       </div>
                     </td>
-                    <td className={inst.status === 'crashed' ? 'v bad' : undefined}>
-                      {STATUS_LABEL[inst.status]}
+                    <td data-label="状态">
+                      <span className="fleet-state" data-state={group(inst.status)}>{STATUS_LABEL[inst.status]}</span>
                     </td>
-                    <td className="mono">
+                    <td data-label="TPS" className="mono">
                       {running && tps != null ? tps.toFixed(2) : '—'}
                     </td>
-                    <td className="mono">{running ? (players ?? 0) : '—'}</td>
-                    <td className="mono">
+                    <td data-label="玩家" className="mono">{running ? (players ?? '—') : '—'}</td>
+                    <td data-label="内存" className="mono">
                       {running && mem != null
                         ? `${mem}/${inst.spec.memory_mib}`
                         : `—/${inst.spec.memory_mib}`}
                     </td>
-                    <td className="mono">
+                    <td data-label="网络" className="mono">
                       {running
                         ? `${formatBps(inst.last_metrics?.net_rx_bps)} ↓`
                         : '—'}
                     </td>
                     <td className="actions">
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={busy || running || pending.has(inst.id)}
-                        onClick={() => onStart(inst.id)}
-                      >
-                        启动
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={busy || !running || pending.has(inst.id)}
-                        onClick={() => onStop(inst.id)}
-                      >
-                        停止
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        disabled={busy || pending.has(inst.id)}
-                        onClick={() => onRestart(inst.id)}
-                      >
-                        重启
-                      </button>
-                      <button
-                        type="button"
-                        className="link-btn"
-                        onClick={() => onOpenInstance(inst.id)}
-                      >
-                        进入
-                      </button>
+                      {pending.has(inst.id) ? <span className="meta">任务进行中</span> : !changing && (
+                        running ? can('stop') && <>
+                          <button type="button" className="link-btn" disabled={busy} onClick={() => onStop(inst.id)}>停止</button>
+                          <button type="button" className="link-btn" disabled={busy} onClick={() => onRestart(inst.id)}>重启</button>
+                        </> : can('start') && <button type="button" className="link-btn" disabled={busy} onClick={() => onStart(inst.id)}>启动</button>
+                      )}
+                      <button type="button" className="link-btn" onClick={() => onOpenInstance(inst.id)}>控制台</button>
                     </td>
                   </tr>
                 )
@@ -285,7 +189,14 @@ export default function HomePage(props: Props) {
             </tbody>
           </table>
         )}
-      </div>
+      </section>
+      <section className="card-panel recent-feed">
+        <div className="section-heading">
+          <h3>最近事件</h3>
+          <button type="button" className="link-btn" onClick={onEvents}>查看全部事件</button>
+        </div>
+        <EventFeed events={recent} names={new Map(instances.map(i => [i.id, i.spec.name]))} onOpenInstance={onOpenInstance} />
+      </section>
     </div>
   )
 }

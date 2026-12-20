@@ -26,13 +26,26 @@ jobs:
           node-version: '22'
 
       - name: Build control and init
-        run: cargo build --release -p cocktail-control -p cocktail-init --bins
+        run: |
+          export COCKTAIL_SIGNING_PUBLIC_KEY=$(node scripts/sign-components.mjs keygen "$RUNNER_TEMP/e2e.pem")
+          test -n "$COCKTAIL_SIGNING_PUBLIC_KEY"
+          echo "COCKTAIL_SIGNING_PUBLIC_KEY=$COCKTAIL_SIGNING_PUBLIC_KEY" >> "$GITHUB_ENV"
+          cargo build --release -p cocktail-control -p cocktail-init --bins
 
       - name: Build admin
         run: |
           cd admin
           npm ci
           npm run build
+
+      - name: Sign isolated test bundle
+        run: |
+          bundle="$RUNNER_TEMP/cocktail-e2e"
+          mkdir "$bundle"
+          cp target/release/cocktail-{control,init,runtime,agent} "$bundle/"
+          cp -R admin/dist "$bundle/web"
+          COCKTAIL_SIGNING_KEY_FILE="$RUNNER_TEMP/e2e.pem" node scripts/sign-components.mjs bundle "$bundle"
+          echo "COCKTAIL_TEST_BUNDLE=$bundle" >> "$GITHUB_ENV"
 
       - name: Run e2e
         run: bash scripts/e2e_verify.sh

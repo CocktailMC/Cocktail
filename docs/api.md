@@ -16,7 +16,8 @@
 
 - 使用管理员会话访问受保护的写接口（非 GET/HEAD/OPTIONS）时必须带 `X-Cocktail-CSRF: <csrf_token>`；**机器 Token 豁免**。
 - 申请幂等：可带 `Idempotency-Key`（Job 类动作去重）。
-- 请求体上限：API JSON 8 MiB；文件上传路由单独放宽到 2 GiB（全量读入内存，注意 OOM）。
+- 登录请求体上限为 4 KiB，初始化与首次数据库检测为 64 KiB。其他 JSON 请求默认上限为 8 MiB，文件上传路由单独放宽到 2 GiB。
+- 控制面对 API 响应设置 `Cache-Control: no-store`。管理端的 WebSocket 握手与下载使用同源 Cookie。
 
 ## 2. 错误约定
 
@@ -81,14 +82,14 @@
 | 方法 | 路径 | 权限词 | 说明 |
 |---|---|---|---|
 | GET | `/auth/me` | view | 当前用户、角色、权限快照、过期时间 |
-| POST | `/auth/logout` | settings（见下注） | 清会话与 Cookie |
-| PUT | `/auth/password` | settings（见下注） | 改密码（校验旧密码） |
+| POST | `/auth/logout` | view | 撤销当前会话并清除 Cookie。数据库暂时不可用时返回 503，请重试 |
+| PUT | `/auth/password` | view | 验证本人旧密码，撤销该账号所有旧会话并签发新会话 |
 | POST | `/auth/2fa/setup` | 2fa.manage | 生成 TOTP 密钥/二维码；2FA 已启用时返回 400，需先关闭 2FA（密码 + 当前 TOTP）再重新绑定 |
 | POST | `/auth/2fa/verify` | 2fa.manage | 校验并启用 |
 | GET | `/auth/2fa/status` | view | 2FA 状态 |
 | POST | `/auth/2fa/disable` | 2fa.manage | 关闭（需密码 + TOTP） |
 
-> **代码不一致（供维护者核对）**：`required_perm()` 只对 `/auth/2fa` 特判，`/auth/logout`、`/auth/password` 与非 GET 的教程进度会落到默认分支，因此实际要求 `settings` 权限；审计 D 章把这些记为 `view`。这意味着 `observer`/`support`/`developer` 等角色通过这些端点登出或改密会被 403，与产品预期不符。
+所有已登录用户均可退出和修改自己的密码，仍需提供 CSRF 令牌。代他人重置密码走用户管理接口，要求 `users` 权限。教程进度写入仍需 `settings` 权限。
 
 ## 5. 实例域（`/instances*`）
 
@@ -114,6 +115,8 @@
 | GET | `/instances/{id}/version-compare` | view | 版本比对 |
 | POST | `/instances/{id}/version-rescan` | settings | 重新扫描版本 |
 
+更新实例时，省略 `backup_hour` 保留原计划，传 `null` 关闭每日备份，传 0–23 设置执行小时。其中 `0` 表示午夜。
+
 ### 5.2 文件
 
 | 方法 | 路径 | 权限词 | 说明 |
@@ -125,7 +128,7 @@
 | GET | `/instances/{id}/files/download?path=` | files.read | 下载（支持 `?token=`） |
 | POST | `/instances/{id}/files/upload?path=` | files.write | multipart 上传 |
 | POST | `/instances/{id}/files/mkdir` | files.write | 新建目录 |
-| POST | `/instances/{id}/import-archive` | plugins | 导入压缩包 |
+| POST | `/instances/{id}/import-archive` | plugins | 导入压缩包。可选查询参数 `args_json` 为 JSON 字符串数组，按 URL 查询参数编码，保留含空格的参数。未提供时兼容按空白分隔的 `args` |
 | POST | `/instances/{id}/install-jar` | plugins | 安装服务端 jar |
 | POST | `/instances/{id}/startup-jar` | plugins | 设置启动 jar |
 
@@ -171,7 +174,7 @@
 | GET | `/instances/{id}/players/history` | view | 历史 |
 | GET | `/instances/{id}/players/{name}/detail` | players.detail | 玩家详情 |
 | POST | `/instances/{id}/players/{name}/{action}` | `players.kick`/`players.ban`/`players.pardon`/`players.op`/`players.deop`/`players.whitelist`；`gamemode`/`teleport`/`give`/`effect`/`kill`/`clear` 等归 `players` | 各类玩家操作；**后端 `player_action` 仅实现 kick/ban/pardon/op/deop/whitelist/unwhitelist**，其余动作请走 `/players/{name}/rcon` 或 `/rcon/exec` |
-| POST | `/instances/{id}/players/{name}/rcon` | rcon | 对玩家执行 RCON |
+| POST | `/instances/{id}/players/{name}/rcon` | rcon | 发送完整玩家命令，如 `give Alex minecraft:stone 1`。目标玩家必须与路径一致，仍兼容 `op`、`gamemode survival` 等等待补上玩家名的前缀。 |
 | POST | `/instances/{id}/rcon/exec` | rcon | 执行 RCON 命令 |
 | GET | `/instances/{id}/rcon/status` | rcon | RCON 状态 |
 | POST | `/instances/{id}/rcon/setup` | rcon.setup | 配置 RCON |
@@ -183,7 +186,7 @@
 | 方法 | 路径 | 权限词 | 说明 |
 |---|---|---|---|
 | GET | `/schedules` | view | 计划任务列表 |
-| POST / DELETE | `/schedules`、`/schedules/{id}` | automations | 创建/删除（失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计；健康状态仅进程内，无查询端点） |
+| POST / DELETE | `/schedules`、`/schedules/{id}` | automations | 创建时 `every_secs` 必须为 30–31622400 的整数，定时命令的 `command` 不能为空。创建/删除（失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计；健康状态仅进程内，无查询端点） |
 | GET | `/fleet/summary` | view | 机群汇总 |
 | POST | `/fleet/bulk` | stop（`delete` 另需 `settings`） | 批量 start / stop / restart / delete；`action=delete` 在 handler 内额外要求 `settings`，仅 `admin` / `superadmin` 可用 |
 
@@ -212,7 +215,7 @@
 | GET / PUT | `/settings` | view / settings | 面板设置（名称/Webhook/QQ 等） |
 | GET | `/audit` | view | 审计查询（`action`/`instance`/`actor`/`q`/`limit`/`offset`） |
 | GET / POST | `/users` | users | 用户列表 / 创建 |
-| PUT / DELETE | `/users/{id}` | users | 更新 / 删除 |
+| PUT / DELETE | `/users/{id}` | users | 管理其他账号。当前账号由列表中的 `is_current` 标记，本人改密使用 `/auth/password` |
 | GET / POST | `/nodes` | nodes / **nodes.manage** | 节点列表 / 添加 |
 | DELETE | `/nodes/{id}` | nodes.manage | 删除节点 |
 | GET | `/network` | netops.view | 全局网络信息 |

@@ -12,6 +12,7 @@ name = "cocktail-control"
 path = "src/main.rs"
 
 [dependencies]
+mime_guess = "2"
 anyhow.workspace = true
 argon2.workspace = true
 axum.workspace = true
@@ -38,7 +39,9 @@ zip.workspace = true
 libc.workspace = true
 serde_yaml.workspace = true
 tokio-tungstenite.workspace = true
-extism = "1.10"
+# Load local plugin files. Network requests go through the permission-checked
+# cocktail_http host function instead of Extism's additional HTTP client.
+extism = { version = "1.42", default-features = false, features = ["register-filesystem", "wasmtime-default-features"] }
 r2d2 = "0.8"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "mysql"] }
 tempfile = "3"

@@ -25,6 +25,18 @@ jobs:
           go-version: '1.26.5'
           cache-dependency-path: Cocktail-install/go.sum
       - run: go test ./... && go vet ./...
+      - name: Select release key or isolated PR key
+        env:
+          RELEASE_PUBLIC_KEY: ${{ vars.COCKTAIL_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -eu
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            key="$RUNNER_TEMP/installer-test.pem"
+            RELEASE_PUBLIC_KEY=$(node ../scripts/sign-components.mjs keygen "$key")
+            echo "COCKTAIL_SIGNING_KEY_FILE=$key" >> "$GITHUB_ENV"
+          fi
+          [[ "$RELEASE_PUBLIC_KEY" =~ ^[0-9a-f]{64}$ ]]
+          echo "COCKTAIL_SIGNING_PUBLIC_KEY=$RELEASE_PUBLIC_KEY" >> "$GITHUB_ENV"
       - name: Build standalone installers
         env:
           CGO_ENABLED: '0'
@@ -34,8 +46,18 @@ jobs:
           revision=$(tr -d '\r\n' < release-revision)
           [[ "$revision" =~ ^[0-9]+$ ]]
           base="Cocktail-install-r$revision"
-          GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist/$base.exe" .
-          GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o "dist/$base" .
+          GOOS=windows go build -trimpath -buildvcs=false -ldflags="-s -w -X main.signingPublicKey=$COCKTAIL_SIGNING_PUBLIC_KEY" -o "dist/$base.exe" .
+          GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w -X main.signingPublicKey=$COCKTAIL_SIGNING_PUBLIC_KEY" -o "dist/$base" .
+      - name: Sign installers before checksums
+        env:
+          COCKTAIL_SIGNING_KEY_PEM: ${{ github.event_name != 'pull_request' && secrets.COCKTAIL_SIGNING_KEY_PEM || '' }}
+        run: |
+          set -eu
+          revision=$(tr -d '\r\n' < release-revision)
+          [[ "$revision" =~ ^[0-9]+$ ]]
+          base="Cocktail-install-r$revision"
+          node ../scripts/sign-components.mjs installer "dist/$base.exe"
+          node ../scripts/sign-components.mjs installer "dist/$base"
           cd dist
           sha256sum "$base.exe" "$base" > "$base.SHA256SUMS"
           cat "$base.SHA256SUMS"

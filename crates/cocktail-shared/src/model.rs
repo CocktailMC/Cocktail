@@ -348,11 +348,30 @@ pub struct UpdateInstanceRequest {
     pub desired_running: Option<bool>,
     #[serde(default)]
     pub backup_keep: Option<u32>,
-    #[serde(default)]
-    pub backup_hour: Option<u8>,
+    /// Omitted keeps the schedule, explicit null disables it, 0 means midnight.
+    #[serde(default, deserialize_with = "deserialize_backup_hour_update")]
+    pub backup_hour: Option<Option<u8>>,
 
     #[serde(default)]
     pub java_major: Option<u32>,
+}
+
+fn deserialize_backup_hour_update<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<u8>>, D::Error> {
+    Option::<u8>::deserialize(deserializer).map(Some)
+}
+
+#[test]
+fn backup_hour_update_distinguishes_omitted_null_and_midnight() {
+    let hour = |json| {
+        serde_json::from_str::<UpdateInstanceRequest>(json)
+            .unwrap()
+            .backup_hour
+    };
+    assert_eq!(hour("{}"), None);
+    assert_eq!(hour(r#"{"backup_hour":null}"#), Some(None));
+    assert_eq!(hour(r#"{"backup_hour":0}"#), Some(Some(0)));
 }
 
 #[derive(Debug, Deserialize)]

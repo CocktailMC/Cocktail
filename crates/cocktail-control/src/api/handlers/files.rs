@@ -174,6 +174,20 @@ pub struct ImportArchiveQuery {
     pub command: Option<String>,
     #[serde(default)]
     pub args: Option<String>,
+    #[serde(default)]
+    pub args_json: Option<String>,
+}
+
+fn archive_args(q: &ImportArchiveQuery) -> serde_json::Result<Vec<String>> {
+    if let Some(json) = &q.args_json {
+        return serde_json::from_str(json);
+    }
+    Ok(q.args
+        .as_deref()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect())
 }
 
 pub async fn import_archive(
@@ -185,6 +199,7 @@ pub async fn import_archive(
     instance::get_instance(&state, &id)
         .await
         .ok_or_else(|| not_found("instance not found"))?;
+    let args = archive_args(&q).map_err(|e| bad_request(format!("invalid args_json: {e}")))?;
     let tmp_root = cocktail_shared::paths::data_dir()
         .join("tmp")
         .join("imports");
@@ -205,16 +220,6 @@ pub async fn import_archive(
         }
     };
 
-    let args = q
-        .args
-        .as_deref()
-        .map(|s| {
-            s.split_whitespace()
-                .filter(|p| !p.is_empty())
-                .map(|p| p.to_string())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
     let opts = instance::ImportArchiveOpts {
         filename: saved.filename,
         accept_eula: q.accept_eula,
@@ -308,6 +313,20 @@ mod tests {
     use super::super::testutil::request;
     use crate::state::test_state;
     use axum::http::StatusCode;
+
+    #[test]
+    fn archive_arguments_preserve_boundaries_and_accept_legacy_queries() {
+        let mut query: super::ImportArchiveQuery =
+            serde_json::from_str(r#"{"args":"-jar  old.jar"}"#).unwrap();
+        assert_eq!(super::archive_args(&query).unwrap(), ["-jar", "old.jar"]);
+        query.args_json = Some(r#"["-jar","my server.jar",""]"#.into());
+        assert_eq!(
+            super::archive_args(&query).unwrap(),
+            ["-jar", "my server.jar", ""]
+        );
+        query.args_json = Some("false".into());
+        assert!(super::archive_args(&query).is_err());
+    }
 
     #[tokio::test]
     async fn missing_instance_files_404() {

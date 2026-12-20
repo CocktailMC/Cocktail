@@ -4,7 +4,7 @@
 
 ## 1. 威胁模型与前提
 
-- 管理端是**明文 HTTP 单页应用**，直接运行控制面默认监听 `0.0.0.0:11011`。通过 Cocktail-install r3 启动时默认监听 `127.0.0.1:11011`，可在[网络与服务](../Cocktail-install/README.md#网络与服务)修改。对外部署建议保持回环监听并使用 TLS 反向代理。
+- 控制面通过明文 HTTP 提供管理端。直接启动、安装器和新安装的 Linux 软件包均默认监听 `127.0.0.1:11011`。升级时请核对已有的 `COCKTAIL_BIND`。对外部署建议保持回环监听并使用 TLS 反向代理。
 - 控制面与节点 Agent、插件宿主、通用 Unit 同机或互信网络内运行；插件与 Unit 能执行本机命令，属于**高信任边界内**。
 - 同一部署的账号、实例与插件共用控制面。角色权限适用于单一管理域，独立租户应分别部署。
 
@@ -26,7 +26,7 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 ### 2.2 CSRF
 
 - 写请求（非 GET/HEAD/OPTIONS）必须带 `X-Cocktail-CSRF`，值与登录响应中的 `csrf_token` 一致；机器 Token 豁免。
-- 前端把 CSRF token 存 **localStorage**（非 HttpOnly），权限快照与过期时间同样落 localStorage；会话 token 仅存内存。XSS 可读 CSRF token，故 CSP 等响应头是纵深防御的一部分。
+- 前端将 CSRF 令牌、权限快照与过期时间存入 localStorage。浏览器仅使用同源 Cookie 认证，不保留登录响应中的会话令牌。登录响应仍向脚本提供 JSON 令牌。控制面对 API 响应设置 `Cache-Control: no-store`。
 
 ### 2.3 其他凭据入口
 
@@ -36,7 +36,7 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 | `Authorization: Bearer <token>` | 脚本/机器 | 会话 token 或机器 Token |
 | `?token=` 查询参数 | 下载与 WS | **只允许 GET/HEAD**，且路径白名单：`/files/download`、`/worlds/download`、`/backups/download`（当前无对应路由）、`/logs/ws`、`/events/ws` |
 
-`?token=` 会让 token 进入访问日志/浏览器历史/Referer，属于已知风险。
+管理端下载和 WebSocket 地址不携带令牌。控制面 HTTP 请求日志只记录方法和路由模板。旧客户端使用 `?token=` 时，令牌仍可能进入反向代理日志或浏览器历史。
 
 ## 3. 角色与权限
 
@@ -53,11 +53,13 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 
 - 权限词按路由计算（`lib.rs::required_perm`），常见词：`view`、`start`、`stop`、`console`、`files.read/write`、`plugins(.read/.install)`、`players(.detail/.kick/.ban/.pardon/.op/.deop/.whitelist/...)`、`rcon(.setup)`、`backups(.read)`、`settings`、`instances.manage`、`automations`、`netops.view/write`、`nodes(.manage)`、`users`、`2fa.manage`。
 - **批量删除需要 `settings`**：`POST /api/v1/fleet/bulk` 的 `action=delete` 在 handler 内额外检查 `settings`（与 `DELETE /instances/{id}` 一致），因此只有 `admin` / `superadmin` 可以批量删除；`start` / `stop` / `restart` 仍按 `stop` 权限（`support` 等可启停）。中间件对 `/fleet/bulk` 只查 `stop`，删除权限由 handler 补齐。
-- **角色变更在下次登录后生效**：前端权限快照来自登录响应，后端每次请求实时按 role 计算。
+- 管理员修改角色或重置密码时，同时撤销目标账号的旧会话。命令行重置密码也会撤销旧会话。本人改密成功后获得新会话。任何一步写入失败都会回滚对应事务。
+- 所有已登录用户均可退出本人的会话和修改本人密码。退出时若数据库无法撤销会话，服务端返回 503，管理端提示重试。
 - 注意：`admin` 没有 `nodes.manage`，不能增删节点；`support` 没有 `netops.write`；`developer` 没有玩家类权限。
 
 ## 4. 两步验证（TOTP）
 
+- 启用或关闭两步验证时，控制面同时撤销该账号其他设备的会话。当前浏览器保留登录状态，其他设备须重新登录。
 - RFC 6238 TOTP，验证窗 ±1 步；比较用恒定时间函数 `ct_eq`。
 - 端点：`/auth/2fa/setup`、`/auth/2fa/verify`、`/auth/2fa/status`、`/auth/2fa/disable`；写操作需 `2fa.manage`（`superadmin` 才有）。
 - 关闭 2FA 需要**密码 + 当前 TOTP**，失败写审计（修复了"被劫持会话可直接关 2FA"的 D-02）。
@@ -69,7 +71,8 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 | 机制 | 参数 | 说明 |
 |---|---|---|
 | 失败锁定 | 同一 **IP+用户名** 5 次失败 / 600s → 锁定 900s | 内存态；重启清零；多实例不共享 |
-| 账号锁定 | 按用户名累计，忽略大小写 | `login_attempts` 表保存失败窗口和锁定到期时间，成功登录后清除 |
+| 账号锁定 | 按已有用户名累计，忽略大小写 | `login_attempts` 表保存失败窗口和锁定到期时间，成功登录后清除。未知用户名不新增锁定记录 |
+| 登录密码验证 | 每个控制面最多同时执行 4 次 | 使用独立的阻塞任务执行，达到上限返回 429，建议 2 秒后重试 |
 | 令牌桶 | 容量 5、回填 0.2/s | 按 TCP 对端 IP 和用户名组合限速 |
 | 客户端 IP | 取 TCP 对端（`ConnectInfo`） | **不信任** `X-Forwarded-For`，反代后所有请求看起来同 IP |
 
@@ -98,13 +101,13 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 | 泄漏影响 | 完全接管 | 可读文件/env、可启停实例、可装插件；不可改用户/设置/审计 |
 
 - 审计：`COCKTAIL_API_TOKEN` 命中时 actor 记为 `machine`，插件 Token 记为 `plugin`。
-- 插件 Token 仍能读实例文件与进程环境（含可能存在的敏感变量），插件包**无签名**，加载即高信任。
+- 插件必须列入[签名发布清单](signing.md)。插件 Token 仍能读实例文件与进程环境（含可能存在的敏感变量），签名前应审查插件权限。
 
 ## 8. 上传限制与路径安全
 
 | 场景 | 限制 | 状态 |
 |---|---|---|
-| API JSON 请求体 | 8 MiB（`MAX_BODY_BYTES`） | 已实现 |
+| API JSON 请求体 | 登录 4 KiB，初始化与首次数据库检测 64 KiB，其他接口默认 8 MiB | 已实现 |
 | 文件上传（multipart） | 2 GiB（`UPLOAD_BODY_BYTES`），**全量读入内存** | 已实现，有 OOM 风险（A-20 未见修复） |
 | 文件下载 | 全量读入内存后返回 | 同上 |
 | 世界名校验 | 拒绝含 `..`、`/`、`\` 的世界名 | 已实现（`instance/worlds.rs:56,72,101`） |
@@ -138,13 +141,13 @@ cocktail_token=<token>; Path=/; HttpOnly; SameSite=Strict; Max-Age=1036800[; Sec
 
 | 项 | 现状 | 判定 |
 |---|---|---|
-| 默认监听 `0.0.0.0:11011` 明文 | 非 loopback 仅打印告警，不改默认 | **仍存在**（D-07） |
+| 控制面监听地址 | 默认仅本机，显式非回环地址启动时告警，配置格式错误时停止启动 | 升级时核对旧配置（D-07） |
 | 无内置 TLS | 需自建 Caddy/Nginx 反代 | 设计如此 |
 | 无 HSTS | `hardening.rs` 有 `hsts_header()` 辅助函数，但**未接入响应头中间件** | 静态可见（未验证是否他处使用） |
 | 安全响应头 | CSP、X-Frame-Options: DENY、nosniff、Referrer-Policy、Permissions-Policy、COOP/CORP 等由中间件统一注入 | 已实现（`hardening.rs::security_headers`） |
 | Cookie `Secure` | 需 `COCKTAIL_COOKIE_SECURE=1` | 可配置 |
 | Token 走 URL | 下载/WS 白名单允许 `?token=` | **仍存在**（D-08） |
-| 插件签名 | 无签名校验；插件可读文件/env | **仍存在** |
+| 组件签名 | 四个程序、管理端和随包插件整包验签，插件仍有文件和环境读取权限 | 强制启用 |
 | Windows 密钥 ACL | 仅 Unix 0600 | **仍存在**（D-18，**未验证**实际影响） |
 | 自实现密码学 | ChaCha20/Poly1305/SHA-256/HKDF 手写 | **仍存在**（D-04） |
 | 登录限流 | 内存中的 IP 组合计数会随进程重启清空，数据库中的账号锁定仍有效 | 排障时同时检查两层限制 |

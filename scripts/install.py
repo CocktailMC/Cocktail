@@ -23,8 +23,8 @@ from pathlib import Path, PurePosixPath
 
 
 REPOSITORY = "CocktailMC/Cocktail"
-REQUIRED_BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime")
-OPTIONAL_BINARIES = ("cocktail-agent",)
+REQUIRED_BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime", "cocktail-agent")
+
 INSTALL_MARKER = ".cocktail-install.json"
 ARCHITECTURES = {
     "amd64": "x86_64", "x86_64": "x86_64", "x64": "x86_64",
@@ -228,12 +228,10 @@ def extract_archive(archive: Path, destination: Path) -> None:
 
 def stage_application(binary_dir: Path, web_dir: Path, stage: Path, system: str) -> None:
     suffix = ".exe" if system == "windows" else ""
-    for name in REQUIRED_BINARIES + OPTIONAL_BINARIES:
+    for name in REQUIRED_BINARIES:
         source = binary_dir / (name + suffix)
         if not source.is_file():
-            if name in REQUIRED_BINARIES:
-                raise InstallError(f"Required binary is missing: {source}")
-            continue
+            raise InstallError(f"Required binary is missing: {source}")
         installed = stage / source.name
         shutil.copy2(source, installed)
         if system != "windows":
@@ -241,6 +239,8 @@ def stage_application(binary_dir: Path, web_dir: Path, stage: Path, system: str)
     if not (web_dir / "index.html").is_file():
         raise InstallError(f"Admin web build is missing: {web_dir / 'index.html'}")
     shutil.copytree(web_dir, stage / "web")
+    if (binary_dir / "plugins").is_dir():
+        shutil.copytree(binary_dir / "plugins", stage / "plugins")
 
 
 def stage_archive(archive: Path, temporary: Path, stage: Path, system: str) -> None:
@@ -253,6 +253,9 @@ def stage_archive(archive: Path, temporary: Path, stage: Path, system: str) -> N
         stage_application(extracted / "usr" / "bin", extracted / "usr" / "share" / "cocktail" / "web", stage, system)
     else:
         stage_application(extracted, extracted / "web", stage, system)
+    binary_dir = extracted / "usr/bin" if system != "windows" and (extracted / "usr/bin").is_dir() else extracted
+    for name in ("cocktail.manifest.json", "cocktail.manifest.sig"):
+        shutil.copy2(binary_dir / name, stage / name)
 
 
 def checkout_source(args: argparse.Namespace, temporary: Path, release_tag: str | None) -> Path:
@@ -471,11 +474,11 @@ def privileged(command: list[str]) -> list[str]:
     return command if os.geteuid() == 0 else [tool("sudo"), *command]
 
 
-def build_system_package(root: Path, extension: str) -> Path:
+def build_system_package(root: Path, extension: str, signing: dict[str, str]) -> Path:
     for dependency in ("cargo", "rustc", "node", "npm"):
         tool(dependency)
     # The existing packager stages binaries from target/release.
-    env = os.environ.copy()
+    env = {**os.environ, **signing}
     env["CARGO_TARGET_DIR"] = str(root / "target")
     env.pop("CARGO_BUILD_TARGET", None)
     run([sys.executable, str(root / "scripts" / "package_linux.py"), "--format", extension], cwd=root, env=env)
@@ -493,6 +496,9 @@ def start_portable(app: Path, system: str) -> None:
 
 
 def install(args: argparse.Namespace) -> None:
+    # Never forward signing credentials to package managers, builds or services.
+    signing = {k: os.environ.pop(k) for k in ("COCKTAIL_SIGNING_KEY_FILE", "COCKTAIL_SIGNING_KEY_PEM") if k in os.environ}
+    signer = Path(__file__).resolve().with_name("sign-components.mjs")
     def stage_title(message: str) -> None:
         if getattr(args, "tui", False):
             print(f"\n  ▸ {message}", flush=True)
@@ -521,11 +527,13 @@ def install(args: argparse.Namespace) -> None:
             except ReleaseUnavailable as error:
                 if args.mode == "download":
                     raise
-                print(f"{error}; building from source instead.", flush=True)
+                raise InstallError(f"{error}. A signed release is required.") from error
             else:
                 stage_title("下载并校验安装包")
                 archive = download_release(release, asset, temporary)
         if not archive:
+            if not args.source_dir or not signing or not os.environ.get("COCKTAIL_SIGNING_PUBLIC_KEY"):
+                raise InstallError("Source installs require an explicit trusted --source-dir and signing keys. See docs/signing.md")
             stage_title("准备源码和编译工具")
             root = checkout_source(args, temporary, release_tag)
             ensure_rust(system, arch, temporary)
@@ -533,7 +541,7 @@ def install(args: argparse.Namespace) -> None:
         if args.system:
             if not archive:
                 stage_title("编译系统包")
-                archive = build_system_package(root, extension)
+                archive = build_system_package(root, extension, signing)
             stage_title("安装系统包")
             run(privileged([*manager, str(archive)]))
             if args.start:
@@ -552,6 +560,8 @@ def install(args: argparse.Namespace) -> None:
         else:
             stage_title("编译 Rust 服务与管理端")
             build_source(root, stage, system)
+            run([tool("node"), str(signer), "bundle", str(stage)], env={**os.environ, **signing})
+        run([tool("node"), str(signer), "verify", str(stage)])
         stage_title("写入启动脚本并部署程序")
         write_launcher(stage, system)
         (stage / INSTALL_MARKER).write_text(json.dumps({

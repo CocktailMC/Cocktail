@@ -130,10 +130,10 @@ input, select, textarea { min-height: var(--control-h); accent-color: var(--prim
 }
 .subnav-more-list button { min-height: 36px; border-radius: 5px; }
 
-/* The log owns its scroll area. RCON is a separate, optional section. */
+/* Keep scrolling inside the log, including on narrow screens. */
 .main.is-console { overflow-y: auto; }
-.main.is-console .page-stage { gap: 16px; flex: 1 0 auto; }
-.main.is-console .page-stage > .console-well { flex: 1 0 260px; min-height: 220px; border-radius: 9px; }
+.main.is-console .page-stage { gap: 12px; flex: 1 0 0; min-height: 264px; }
+.main.is-console .page-stage > .console-well { flex: 1 0 210px; min-height: 210px; border-radius: 9px; }
 .console-well .console-box { margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .console-well .cmd-row { flex: none; align-items: center; }
 .console-well .cmd-row input { min-width: 0; }
@@ -154,7 +154,7 @@ input, select, textarea { min-height: var(--control-h); accent-color: var(--prim
 @media (max-width: 860px), (max-height: 620px) {
   .workspace.has-instance { overflow-y: auto; }
   .workspace.has-instance .main { flex: 1 0 auto; overflow: visible; }
-  .workspace.has-instance .main.is-console .console-well { flex: none; height: clamp(218px, 36dvh, 460px); }
+  .workspace.has-instance .main.is-console { flex: 1 0 300px; }
   .ws-head { padding-top: 14px; }
   .who { gap: 10px; }
   .who h1 { font-size: 19px; }
@@ -200,4 +200,38 @@ input, select, textarea { min-height: var(--control-h); accent-color: var(--prim
 @media (max-width: 340px) {
   .topbar { gap: 5px; padding-inline: 8px; }
   .workspace.has-instance .subnav-groups { flex-wrap: wrap; }
+}
+
+.plane-menu-list {
+  max-height: calc(100dvh - 72px);
+  max-width: 75vw;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 8px;
+}
+.plane-menu-list button { flex: none; white-space: normal; overflow-wrap: anywhere; }
+.fleet-name .link-btn { overflow-wrap: anywhere; text-align: left; }
+.home-page { container-type: inline-size; }
+@container (max-width: 800px) {
+  .fleet-table, .fleet-table tbody { display: block; }
+  .fleet-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .fleet-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: center;
+    gap: 6px 16px;
+    border-top: 1px solid var(--line);
+    padding-block: 12px;
+  }
+  .fleet-table td { display: block; padding: 0; border: 0; min-width: 0; overflow-wrap: anywhere; }
+  .fleet-table td.fleet-name { grid-column: 1 / -1; grid-row: 1; padding-right: 36px; }
+  .fleet-table td.fleet-select { grid-column: 2; grid-row: 1; justify-self: end; z-index: 1; }
+  .fleet-select input { width: 18px; height: 18px; }
+  .fleet-table td[data-label] { font-size: 13px; }
+  .fleet-table td[data-label]::before { content: attr(data-label); color: var(--muted); margin-right: 8px; font-family: var(--font-body); }
+  .fleet-table td[data-label="状态"] { grid-column: 1 / -1; }
+  .fleet-table td.actions { grid-column: 1 / -1; display: flex; justify-content: space-between; gap: 8px; }
+  .fleet-table td.actions button { min-height: 36px; }
+  .home-servers-tools { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .home-servers-tools .home-check { grid-column: 1 / -1; min-height: 32px; }
 }

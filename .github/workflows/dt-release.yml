@@ -134,6 +134,8 @@ jobs:
       - name: Package deb, rpm, and tar.gz
         env:
           VERSION: ${{ needs.plan.outputs.version }}
+          COCKTAIL_SIGNING_PUBLIC_KEY: ${{ vars.COCKTAIL_SIGNING_PUBLIC_KEY }}
+          COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         run: |
           set -eu
           python3 scripts/package_linux.py --version "$VERSION"
@@ -173,6 +175,9 @@ jobs:
             --version "${{ needs.plan.outputs.version }}" `
             --build "${{ needs.plan.outputs.build }}"
       - name: Package zip
+        env:
+          COCKTAIL_SIGNING_PUBLIC_KEY: ${{ vars.COCKTAIL_SIGNING_PUBLIC_KEY }}
+          COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         shell: pwsh
         run: |
           ./scripts/package-windows.ps1 -Version "${{ needs.plan.outputs.version }}"

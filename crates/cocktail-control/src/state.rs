@@ -13,6 +13,15 @@ use tokio::sync::{Mutex, RwLock, broadcast};
 
 pub type SharedState = Arc<AppState>;
 
+pub(crate) fn control_bind(value: Option<&str>) -> anyhow::Result<std::net::SocketAddr> {
+    value
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1:11011")
+        .parse()
+        .map_err(|_| anyhow::anyhow!("COCKTAIL_BIND 必须是有效的 IP:端口"))
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct NodeLive {
     pub cpu_pct: f32,
@@ -66,6 +75,7 @@ pub struct AppState {
     pub env_webhook_url: Option<String>,
     pub bind: String,
     pub login_limiter: std::sync::Arc<crate::hardening::RateLimiter>,
+    pub login_workers: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +92,7 @@ impl AppState {
     }
 
     pub fn try_new() -> anyhow::Result<Self> {
+        let bind = control_bind(std::env::var("COCKTAIL_BIND").ok().as_deref())?.to_string();
         let (events, _) = broadcast::channel(2048);
         crate::http::attach_events(events.clone());
         let db = db::pool()?;
@@ -95,10 +106,6 @@ impl AppState {
             let setup_pending = crate::auth::setup_required(&conn)?;
             (instances, schedules, setup_pending)
         };
-        let bind = std::env::var("COCKTAIL_BIND")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "0.0.0.0:11011".into());
         let env_api_token = std::env::var("COCKTAIL_API_TOKEN")
             .ok()
             .filter(|s| !s.is_empty());
@@ -136,6 +143,7 @@ impl AppState {
             env_api_token,
             env_webhook_url,
             bind,
+            login_workers: Arc::new(tokio::sync::Semaphore::new(4)),
             login_limiter: std::sync::Arc::new(crate::hardening::RateLimiter::new(
                 crate::hardening::RateRule::new(5.0, 0.2),
             )),
@@ -407,6 +415,7 @@ pub(crate) async fn test_state_with_tokens(
         env_api_token: env_api_token.map(str::to_string),
         env_webhook_url: None,
         bind: "127.0.0.1:0".into(),
+        login_workers: Arc::new(tokio::sync::Semaphore::new(4)),
         login_limiter: std::sync::Arc::new(crate::hardening::RateLimiter::new(
             crate::hardening::RateRule::new(5.0, 0.2),
         )),

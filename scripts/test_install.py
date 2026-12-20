@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -29,23 +30,30 @@ def release_fixture():
 
 
 def make_archive(path, system, content=b"test binary"):
-    binaries = install.REQUIRED_BINARIES + install.OPTIONAL_BINARIES
-    if system == "windows":
-        with zipfile.ZipFile(path, "w") as archive:
-            for binary in binaries:
-                archive.writestr(binary + ".exe", content)
-            archive.writestr("web/index.html", "<html>test</html>")
-    else:
-        with tarfile.open(path, "w:gz") as archive:
-            root = tarfile.TarInfo(".")
-            root.type = tarfile.DIRTYPE
-            archive.addfile(root)
-            for name, contents in [(f"./usr/bin/{binary}", content) for binary in binaries] + [
-                ("./usr/share/cocktail/web/index.html", b"<html>test</html>")
-            ]:
-                item = tarfile.TarInfo(name)
-                item.size = len(contents)
-                archive.addfile(item, io.BytesIO(contents))
+    signer = Path(install.__file__).with_name("sign-components.mjs")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        key = root / "ephemeral.pem"
+        pub = subprocess.check_output(["node", signer, "keygen", key], text=True).strip()
+        stage = root / "stage"
+        (stage / "web").mkdir(parents=True)
+        (stage / "web/index.html").write_bytes(b"<html>test</html>")
+        for name in install.REQUIRED_BINARIES:
+            (stage / (name + (".exe" if system == "windows" else ""))).write_bytes(content)
+        subprocess.run(["node", signer, "bundle", stage], check=True, env={
+            **os.environ, "COCKTAIL_SIGNING_KEY_FILE": str(key), "COCKTAIL_SIGNING_PUBLIC_KEY": pub,
+        })
+        if system == "windows":
+            with zipfile.ZipFile(path, "w") as archive:
+                for file in stage.rglob("*"):
+                    if file.is_file():
+                        archive.write(file, file.relative_to(stage))
+        else:
+            with tarfile.open(path, "w:gz") as archive:
+                for file in stage.iterdir():
+                    prefix = "./usr/share/cocktail/" if file.name == "web" else "./usr/bin/"
+                    archive.add(file, prefix + file.name)
+        return pub
 
 
 class InstallerTests(unittest.TestCase):
@@ -63,14 +71,15 @@ class InstallerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             archive = root / "test package.zip"
-            make_archive(archive, "windows")
+            pub = make_archive(archive, "windows")
             prefix = root / "install path"
             responses = ["1", "4", "2", str(archive), install.sha256_file(archive),
                          "3", str(prefix), "", "n", "", "y"]
             with patch.object(install.sys, "argv", ["install.py", "--tui"]), \
                     patch.object(install, "host_platform", return_value=("windows", "x86_64")), \
                     patch("builtins.input", side_effect=responses), patch("builtins.print"):
-                install.install(install.parse_args())
+                with patch.dict(os.environ, {"COCKTAIL_SIGNING_PUBLIC_KEY": pub}):
+                    install.install(install.parse_args())
             self.assertTrue((prefix / "app" / "Start-Cocktail.cmd").is_file())
 
     def test_tui_cancel_before_install(self):
@@ -307,28 +316,19 @@ class InstallerTests(unittest.TestCase):
                              ["curl", "--proto", "=https", "--tlsv1.2", "-sSf", "https://sh.rustup.rs"])
             self.assertIn("-y", run.call_args_list[1].args[0])
 
-    def test_auto_falls_back_only_when_asset_unavailable(self):
+    def test_auto_rejects_unsigned_source_fallback(self):
         with tempfile.TemporaryDirectory() as temp:
             prefix = Path(temp) / "installed"
             args = argparse.Namespace(system=False, mode="auto", archive=None, repo=install.REPOSITORY,
                                       version=None, source_dir=None, sha256=None, install_dir=prefix, start=False)
 
-            def build(root, stage, system):
-                for binary in install.REQUIRED_BINARIES:
-                    (stage / binary).write_bytes(b"compiled")
-                (stage / "web").mkdir()
-                (stage / "web" / "index.html").write_text("UI")
-
             with patch.object(install, "host_platform", return_value=("linux", "aarch64")), \
                     patch.object(install, "get_release", return_value=release_fixture()), \
-                    patch.object(install, "checkout_source", return_value=Path(temp)) as checkout, \
-                    patch.object(install, "ensure_rust") as rust, patch.object(install, "ensure_node") as node, \
-                    patch.object(install, "build_source", side_effect=build):
-                install.install(args)
-                rust.assert_called_once()
-                node.assert_called_once()
-                self.assertEqual(checkout.call_args.args[2], release_fixture()["tag_name"])
-            self.assertTrue((prefix / "app" / "cocktail-control").is_file())
+                    patch.object(install, "checkout_source") as checkout:
+                with self.assertRaisesRegex(install.InstallError, "signed release"):
+                    install.install(args)
+                checkout.assert_not_called()
+            self.assertFalse(prefix.exists())
             with patch.object(install, "host_platform", return_value=("linux", "x86_64")), \
                     patch.object(install, "get_release", return_value=release_fixture()), \
                     patch.object(install, "download_release", side_effect=install.InstallError("corrupt")), \

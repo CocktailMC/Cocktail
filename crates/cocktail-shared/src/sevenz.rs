@@ -1,7 +1,33 @@
 //! 7z 压缩包文件名识别：control 与 init 共用的纯函数。
 //!
-//! 实际的 7z 二进制内嵌与解压逻辑由 cocktail-init 子进程实现，
-//! control 端通过 RPC 调用；此模块只沉淀跨进程复用的字符串校验。
+//! 启动预检和解压前复检共用相同的受签名保护的内嵌字节。
+
+/// 当前平台是否内置 7z 二进制。`pub` 供 RPC handler 上报给 control。
+#[cfg(all(windows, target_arch = "aarch64"))]
+pub const EMBEDDED: Option<(&[u8], &str)> = Some((
+    include_bytes!("../../cocktail-init/vendor/7z/windows-arm64/7za.exe"),
+    "7za.exe",
+));
+
+#[cfg(all(windows, not(target_arch = "aarch64")))]
+pub const EMBEDDED: Option<(&[u8], &str)> = Some((
+    include_bytes!("../../cocktail-init/vendor/7z/windows-x64/7za.exe"),
+    "7za.exe",
+));
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub const EMBEDDED: Option<(&[u8], &str)> = Some((
+    include_bytes!("../../cocktail-init/vendor/7z/linux-x64/7zzs"),
+    "7zzs",
+));
+
+#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+pub const EMBEDDED: Option<(&[u8], &str)> = None;
+
+pub fn matches_embedded(path: &std::path::Path, bytes: &[u8]) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|actual| actual == bytes)
+}
 
 /// 判断文件名是否属于 cocktail 支持的压缩包格式。
 /// 大小写不敏感；用于上传/导入时的快速过滤。

@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import { parseArgs } from './startupArgs'
 import type { FormEvent } from 'react'
 import {
   api,
@@ -29,7 +30,7 @@ const ARCHIVE_ACCEPT = '.7z,.zip,.tar,.tar.gz,.tgz,.gz,.xz,.bz2,.jar'
 type CustomSource = 'archive' | 'jar' | 'command'
 
 type Props = {
-  usedPorts: number[]
+  instances: Instance[]
   dockerAvailable: boolean
   dockerMessage: string
   busy: boolean
@@ -41,7 +42,7 @@ type Props = {
 }
 
 export default function CreateInstancePage({
-  usedPorts,
+  instances,
   dockerAvailable,
   dockerMessage,
   busy,
@@ -60,9 +61,13 @@ export default function CreateInstancePage({
   const [image, setImage] = useState('eclipse-temurin:21-jre')
   const [cpu, setCpu] = useState(1)
   const [memory, setMemory] = useState(2048)
+  const [nodeId, setNodeId] = useState('local')
+  const usedPorts = new Set(instances
+    .filter(i => (i.spec.node_id || i.node_id || 'local') === (nodeId || 'local'))
+    .map(i => i.spec.port))
   const [port, setPort] = useState(() => {
     let p = 25565
-    while (usedPorts.includes(p)) p += 1
+    while (usedPorts.has(p)) p += 1
     return p
   })
   const [autoRestart, setAutoRestart] = useState(false)
@@ -74,7 +79,6 @@ export default function CreateInstancePage({
   const [archiveFile, setArchiveFile] = useState<File | null>(null)
   const [customSource, setCustomSource] = useState<CustomSource>('archive')
   const [nodes, setNodes] = useState<NodeInfo[]>([])
-  const [nodeId, setNodeId] = useState('local')
   const [gameVersions, setGameVersions] = useState<CoreVersion[]>([])
   const [gameVersion, setGameVersion] = useState('')
   const [loaders, setLoaders] = useState<CoreLoader[]>([])
@@ -108,6 +112,9 @@ export default function CreateInstancePage({
     setLoader('')
   }
   const chooseCore = (next: string) => {
+    if (next === core) return
+    setArchiveFile(null)
+    setJarFile(null)
     setCore(next)
     chooseVersion('')
     setGameVersions([])
@@ -159,10 +166,27 @@ export default function CreateInstancePage({
   }, [core, gameVersion])
 
   const needsEula = core !== 'demo'
-  const portConflict = usedPorts.includes(port)
+  const portConflict = usedPorts.has(port)
+  const resourceError = !Number.isInteger(port) || port < 1 || port > 65535
+    ? '端口必须为 1 到 65535 的整数'
+    : portConflict ? `当前节点的端口 ${port} 已分配给其他实例`
+    : !Number.isInteger(memory) || memory < 256 ? '内存至少为 256 MiB，请输入整数'
+    : runtime === 'docker' && !image.trim() ? '请填写 Docker 镜像'
+    : runtime === 'docker' && cpu < 0.1 ? 'CPU 限制至少为 0.1'
+    : ''
+  const customCommand = core === 'custom' && (customSource === 'command' ||
+    (customSource === 'archive' && !!command.trim()))
+  let argv: string[] = []
+  let argsError = ''
+  if (customCommand) {
+    try { argv = parseArgs(args) }
+    catch (err) { argsError = (err as Error).message }
+  }
 
   const previewCmd = useMemo(() => {
     if (core === 'demo') return '内置 demo（无需 jar）'
+    if (isInstallableCore(core)) return gameVersion ? '安装时自动配置' : '待安装核心'
+    if (core === 'custom' && customSource === 'jar' && !jarFile) return '待导入 JAR'
     if (core === 'custom' && customSource === 'jar' && jarFile) {
       return 'java -jar server.jar nogui'
     }
@@ -175,33 +199,28 @@ export default function CreateInstancePage({
         : '解压后自动检测启动命令'
     }
     return `${command.trim() || 'java'} ${args.trim()}`
-  }, [core, command, args, customSource, jarFile, archiveFile])
+  }, [core, gameVersion, command, args, customSource, jarFile, archiveFile])
 
   const canNext = () => {
     if (step === 0) return name.trim().length > 0
-    if (step === 1) {
-      if (port < 1 || port > 65535 || portConflict) return false
-      if (memory < 256) return false
-      if (runtime === 'docker' && !image.trim()) return false
-      return true
-    }
-    if (step === 2) return true
+    if (step === 1) return !resourceError
+    if (step === 2) return !argsError && !versionsLoading
     if (step === 3) {
       if (!needsEula) return true
       return eulaRead && eulaAccepted
     }
-    return true
+    return !resourceError && !argsError && !versionsLoading
   }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy || !canNext()) return
     if (step < STEPS.length - 1) {
-      if (!canNext()) return
       setStep((s) => s + 1)
       return
     }
     const autoInstall =
-      isInstallableCore(core) && Boolean(gameVersion) && !jarFile && !archiveFile
+      isInstallableCore(core) && Boolean(gameVersion)
     const importArchive = core === 'custom' && customSource === 'archive' && Boolean(archiveFile)
     const importJar = core === 'custom' && customSource === 'jar' && Boolean(jarFile)
     onBusy(true, '创建实例…')
@@ -225,13 +244,9 @@ export default function CreateInstancePage({
         cpu_limit: runtime === 'docker' ? cpu : undefined,
         java_major: javaMajor >= 8 ? javaMajor : undefined,
       }
-      const customCommand =
-        core === 'custom' &&
-        !importJar &&
-        (customSource === 'command' || (customSource === 'archive' && command.trim()))
       if (customCommand) {
         body.command = command.trim() || 'java'
-        body.args = args.trim().split(/\s+/).filter(Boolean)
+        body.args = argv
       }
       const created = await api.createInstance(body)
       if (importArchive || importJar || autoInstall) {
@@ -242,7 +257,7 @@ export default function CreateInstancePage({
               core: 'custom',
               accept_eula: eulaAccepted || !needsEula,
               command: command.trim() || undefined,
-              args: command.trim() && args.trim() ? args.trim() : undefined,
+              args: customCommand ? argv : undefined,
             })
           } else if (importJar && jarFile) {
             await api.installJar(created.id, jarFile, {
@@ -465,9 +480,7 @@ export default function CreateInstancePage({
                 onChange={(e) => setPort(Number(e.target.value))}
               />
             </label>
-            {portConflict && (
-              <p className="error">端口 {port} 已被其他实例占用</p>
-            )}
+            {resourceError && <p className="error" role="alert">{resourceError}</p>}
             <p className="meta">
               Docker 映射为 主机:{port} → 容器:25565；进程模式直接监听该端口。
             </p>
@@ -598,7 +611,7 @@ export default function CreateInstancePage({
                   />
                 </label>
                 <label>
-                  启动参数
+                  启动参数（含空格的参数用双引号包裹）
                   <input
                     value={args}
                     onChange={(e) => setArgs(e.target.value)}
@@ -610,6 +623,7 @@ export default function CreateInstancePage({
                     disabled={customSource === 'jar'}
                   />
                 </label>
+                {argsError && <p role="alert" className="error">{argsError}</p>}
                 <p className="meta">
                   {customSource === 'jar' && jarFile
                     ? '导入 jar 后将自动配置为 java -jar server.jar nogui'
@@ -626,7 +640,7 @@ export default function CreateInstancePage({
                     onChange={(e) => chooseVersion(e.target.value)}
                     disabled={versionsLoading}
                   >
-                    <option value="">稍后安装</option>
+                    <option value="">{versionsLoading ? '正在获取版本…' : '稍后安装'}</option>
                     {gameVersions.map((v) => (
                       <option key={v.id} value={v.id}>
                         {v.label ?? v.id}
@@ -702,7 +716,10 @@ export default function CreateInstancePage({
                   <input
                     type="checkbox"
                     checked={eulaRead}
-                    onChange={(e) => setEulaRead(e.target.checked)}
+                    onChange={(e) => {
+                      setEulaRead(e.target.checked)
+                      if (!e.target.checked) setEulaAccepted(false)
+                    }}
                   />
                   我已阅读上方 EULA 原文（及官网最新版本）
                 </label>
@@ -725,6 +742,7 @@ export default function CreateInstancePage({
         {step === 4 && (
           <div className="settings">
             <h3 className="card-title">确认创建</h3>
+            {resourceError && <p className="error" role="alert">{resourceError}，请返回运行时与资源步骤修改。</p>}
             <table className="info-table">
               <tbody>
                 <tr>
@@ -737,6 +755,10 @@ export default function CreateInstancePage({
                     {group || 'default'}
                     {tags ? ` · ${tags}` : ''}
                   </td>
+                </tr>
+                <tr>
+                  <td>部署节点</td>
+                  <td>{nodes.find(n => n.id === nodeId)?.name || nodeId}</td>
                 </tr>
                 <tr>
                   <td>运行时</td>

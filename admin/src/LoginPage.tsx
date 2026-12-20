@@ -9,7 +9,7 @@ type Props = {
   busy: boolean
   offline?: boolean
   onBusy: (v: boolean, label?: string) => void
-  onDone: (session: AuthSession) => void
+  onDone: (session: AuthSession) => Promise<void>
   onRetryHealth?: () => void
 }
 
@@ -30,6 +30,11 @@ export default function LoginPage({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy || offline) return
+    if (totp.trim() && !/^\d{6}$/.test(totp.trim())) {
+      setError('动态码应为 6 位数字')
+      return
+    }
     onBusy(true, '正在登录…')
     setError(null)
     try {
@@ -40,7 +45,7 @@ export default function LoginPage({
         totp_code: code,
       })
       setSession(session)
-      onDone(session)
+      await onDone(session)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.includes('2FA')) {
@@ -62,14 +67,14 @@ export default function LoginPage({
       <main className="auth-gate-main">
         <form className="auth-card" onSubmit={submit}>
           <p className="page-eyebrow">控制面登录</p>
-          <h2>最高管理员</h2>
+          <h2>登录管理面板</h2>
           <p className="meta">
-            {panelName ? `${panelName} · ` : ''}使用初始化时创建的超级管理员账号进入服务器设置与实例管理。
+            {panelName ? `${panelName} · ` : ''}使用分配给你的账号登录。
           </p>
 
           {offline && (
             <div className="error-banner" role="alert">
-              <span>控制面离线，请确认 cocktail-control 已启动。</span>
+              <span>暂时无法加载控制面数据，请检查服务和网络连接。</span>
               {onRetryHealth && (
                 <button type="button" className="link-btn" onClick={onRetryHealth}>
                   重试

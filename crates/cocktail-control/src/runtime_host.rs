@@ -198,7 +198,13 @@ pub(crate) async fn handshake(client: &InitClient) -> anyhow::Result<()> {
             .call("runtime.info", serde_json::Value::Null)
             .await
             .map_err(|e| anyhow::anyhow!("runtime.info failed: {e}"))?;
-        validate_info(&info)
+        validate_info(&info)?;
+        let expected = cocktail_shared::signing::bundle()?.manifest_id();
+        anyhow::ensure!(
+            info["manifest_id"].as_str() == Some(expected),
+            "runtime and control must use the same signed manifest"
+        );
+        Ok(())
     }
     .await;
     if result.is_err() {
@@ -237,19 +243,14 @@ fn validate_info(info: &serde_json::Value) -> anyhow::Result<()> {
 
 async fn adopt(client: Arc<InitClient>) -> anyhow::Result<()> {
     handshake(&client).await?;
-    *slot().write().await = Some(Arc::clone(&client));
-
-    match client.get_master_key().await {
-        Ok(key) if key.len() == 32 => {
-            crate::secrets::set_init_key(key);
-            info!("master key loaded from runtime manager");
-        }
-        Ok(other) => warn!(
-            len = other.len(),
-            "runtime manager returned unexpected master key length"
-        ),
-        Err(e) => warn!(error = %e, "runtime get_master_key failed; fallback to local file"),
-    }
+    let key = client.get_master_key().await?;
+    anyhow::ensure!(
+        key.len() == 32,
+        "runtime manager returned invalid master key"
+    );
+    crate::secrets::set_init_key(key);
+    *slot().write().await = Some(client);
+    info!("master key loaded from runtime manager");
     Ok(())
 }
 
@@ -284,44 +285,8 @@ async fn wait_connect(socket: &Path, timeout: Duration) -> anyhow::Result<Arc<In
     }
 }
 
-fn resolve_runtime_binary() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("COCKTAIL_RUNTIME_PATH") {
-        let path = PathBuf::from(raw);
-        if path.is_file() {
-            return Some(path);
-        }
-    }
-    let name = if cfg!(windows) {
-        "cocktail-runtime.exe"
-    } else {
-        "cocktail-runtime"
-    };
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    if let Ok(paths) = std::env::var("PATH") {
-        for entry in paths.split(if cfg!(windows) { ';' } else { ':' }) {
-            let candidate = PathBuf::from(entry).join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    // 兼容：只有 cocktail-init 的部署用 `--serve` 启动同一实现。
-    crate::init_client::resolve_init_binary()
-}
-
 fn spawn_manager(socket: &Path) -> anyhow::Result<()> {
-    let program = resolve_runtime_binary().ok_or_else(|| {
-        anyhow::anyhow!(
-            "cocktail-runtime binary not found (checked COCKTAIL_RUNTIME_PATH, exe dir, PATH, cocktail-init)"
-        )
-    })?;
+    let program = cocktail_shared::signing::bundle()?.program("cocktail-runtime")?;
 
     let log_dir = cocktail_shared::paths::data_dir().join("logs");
     std::fs::create_dir_all(&log_dir)?;

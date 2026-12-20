@@ -1,11 +1,13 @@
 param([string]$OutputDir = 'dist')
 $ErrorActionPreference = 'Stop'
 $old = @{}
-foreach ($name in 'GOOS','GOARCH','CGO_ENABLED') {
+foreach ($name in 'GOOS','GOARCH','CGO_ENABLED','COCKTAIL_SIGNING_KEY_FILE','COCKTAIL_SIGNING_KEY_PEM') {
     $old[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 Push-Location $PSScriptRoot
 try {
+    $env:COCKTAIL_SIGNING_KEY_PEM = $null
+    $env:COCKTAIL_SIGNING_KEY_FILE = $null
     $env:CGO_ENABLED = '0'
     go test ./...
     if ($LASTEXITCODE) { throw 'Tests failed' }
@@ -17,8 +19,15 @@ try {
     $lines = foreach ($os in 'windows','linux') {
         $env:GOOS = $os
         $file = if ($os -eq 'windows') { 'Cocktail-install.exe' } else { 'Cocktail-install' }
-        go build -buildvcs=false -trimpath -ldflags="-s -w" -o (Join-Path $OutputDir $file) .
+        if ($env:COCKTAIL_SIGNING_PUBLIC_KEY -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing signing public key' }
+        go build -buildvcs=false -trimpath -ldflags="-s -w -X main.signingPublicKey=$env:COCKTAIL_SIGNING_PUBLIC_KEY" -o (Join-Path $OutputDir $file) .
         if ($LASTEXITCODE) { throw "Build failed for $os" }
+        $env:COCKTAIL_SIGNING_KEY_PEM = $old['COCKTAIL_SIGNING_KEY_PEM']
+        $env:COCKTAIL_SIGNING_KEY_FILE = $old['COCKTAIL_SIGNING_KEY_FILE']
+        node ../scripts/sign-components.mjs installer (Join-Path $OutputDir $file)
+        $env:COCKTAIL_SIGNING_KEY_PEM = $null
+        $env:COCKTAIL_SIGNING_KEY_FILE = $null
+        if ($LASTEXITCODE) { throw "Signing failed for $os" }
         $hash = (Get-FileHash (Join-Path $OutputDir $file) -Algorithm SHA256).Hash.ToLowerInvariant()
         "$hash  $file"
     }

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -108,6 +107,9 @@ func appCommand(dir string) (*exec.Cmd, error) {
 	if e := validateApp(app); e != nil {
 		return nil, e
 	}
+	if err := verifyInstaller(hostFile(dir)); err != nil {
+		return nil, err
+	}
 	bind, e := currentBind(dir)
 	if e != nil {
 		return nil, e
@@ -118,84 +120,22 @@ func appCommand(dir string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
+var installerPath = os.Executable
+
 func hostCopy(path string) error {
-	exe, e := os.Executable()
+	exe, e := installerPath()
 	if e != nil {
 		return e
 	}
-	return copyFile(exe, path, 0755)
+	if e = copyFile(exe, path, 0755); e != nil {
+		return e
+	}
+	return verifyInstaller(path)
 }
+
 func ensureHost(dir string) error {
-	if _, e := appCommand(dir); e != nil {
-		return e
-	}
-	path := hostFile(dir)
-	app := filepath.Dir(path)
-	m, e := metadata(app)
-	if e != nil {
-		return e
-	}
-	name := filepath.Base(path)
-	if fi, err := os.Lstat(path); err == nil {
-		if !fi.Mode().IsRegular() {
-			return fmt.Errorf(tr("非普通文件：%s"), path)
-		}
-		hash, err := fileHash(path)
-		if err != nil {
-			return err
-		}
-		if m.Files[name] != hash {
-			return errors.New(tr("SHA-256 不匹配，已中止安装"))
-		}
-		return nil
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	// Upgrade pre-service installations without taking ownership of unrelated files.
-	if e = hostCopy(path); e != nil {
-		return e
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			os.Remove(path)
-		}
-	}()
-	if m.Files == nil {
-		m.Files = map[string]string{}
-	}
-	m.Files[name], e = fileHash(path)
-	if e != nil {
-		return e
-	}
-	b, e := json.MarshalIndent(m, "", "  ")
-	if e != nil {
-		return e
-	}
-	if len(b) > 8<<20 {
-		return errors.New(tr("安装清单过大"))
-	}
-	f, e := os.CreateTemp(app, ".host-")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(b)
-	ce := f.Close()
-	if e != nil {
-		return e
-	}
-	if ce != nil {
-		return ce
-	}
-	if e = os.Chmod(f.Name(), 0644); e != nil {
-		return e
-	}
-	if e = os.Rename(f.Name(), filepath.Join(app, marker)); e != nil {
-		return e
-	}
-	committed = true
-	return nil
+	_, err := appCommand(dir)
+	return err
 }
 func running(dir string) (bool, error) {
 	if _, e := os.Stat(filepath.Join(dir, ".cocktail-running")); os.IsNotExist(e) {

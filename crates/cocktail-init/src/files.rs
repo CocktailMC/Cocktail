@@ -496,10 +496,10 @@ pub fn inspect_backup_zip(path: &Path) -> anyhow::Result<BackupScan> {
         let Ok(entry) = zip.by_index(i) else {
             continue;
         };
-        let name = entry.name().to_string();
-        if name.ends_with('/') {
+        if entry.is_dir() || entry.is_symlink() {
             continue;
         }
+        let name = entry.name()?;
         scan.entries += 1;
         if name == "server.properties" {
             scan.has_server_properties = true;
@@ -757,10 +757,10 @@ fn unzip_to_inner(
             Some(p) => dest.join(p),
             None => continue,
         };
-        if file.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
+        if file.is_symlink() {
             continue;
         }
-        if file.name().ends_with('/') {
+        if file.is_dir() {
             fs::create_dir_all(&outpath)?;
         } else {
             if let Some(parent) = outpath.parent() {
@@ -1340,6 +1340,8 @@ mod tests {
 
     #[test]
     fn workdir_overlap_is_component_aware() {
+        // Resolve both relative paths against the same cwd while other tests change it.
+        let _guard = crate::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert!(workdirs_conflict("data/instances/a", "data/instances/a"));
         assert!(workdirs_conflict(
             "data/instances/a",

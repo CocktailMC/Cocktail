@@ -789,7 +789,10 @@ fn extract_zip(zip_path: &Path, dest: &Path) -> anyhow::Result<()> {
             Some(p) => dest.join(p),
             None => continue,
         };
-        if file.name().ends_with('/') {
+        if file.is_symlink() {
+            continue;
+        }
+        if file.is_dir() {
             fs::create_dir_all(&outpath)?;
         } else {
             if let Some(parent) = outpath.parent() {

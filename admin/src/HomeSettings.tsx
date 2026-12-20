@@ -4,10 +4,12 @@ import { useEffect, useEffectEvent, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, setSession, type AuthSession, type HealthInfo, type PanelSettings } from './api'
 import { BRAND } from './brandIcons'
-import EnvBrandBar from './EnvBrandBar'
 import JavaRuntimePanel from './JavaRuntimePanel'
 import UpdatePanel from './UpdatePanel'
 import TwoFactorPanel from './TwoFactorPanel'
+
+const sections = ['面板设置', '通知与告警', '账号安全', 'Java 与更新'] as const
+type Section = typeof sections[number]
 
 type Props = {
   tasks: import('./useTasks').TaskCenter
@@ -40,6 +42,8 @@ export default function HomeSettings({
   onBusy,
   onError,
 }: Props) {
+  const [section, setSection] = useState<Section>('面板设置')
+  const [loadFailed, setLoadFailed] = useState(false)
   const [settings, setSettings] = useState<PanelSettings | null>(null)
   const [panelName, setPanelName] = useState('')
   const [webhook, setWebhook] = useState('')
@@ -58,6 +62,7 @@ export default function HomeSettings({
   const [saved, setSaved] = useState<string | null>(null)
 
   const load = async () => {
+    setLoadFailed(false)
     const s = await api.getSettings()
     setSettings(s)
     setPanelName(s.panel_name)
@@ -76,40 +81,48 @@ export default function HomeSettings({
   }
 
   const loadOnChange = useEffectEvent(() => {
-    load().catch((e: Error) => onError(e.message))
+    load().catch((e: Error) => { setLoadFailed(true); onError(e.message) })
   })
   useEffect(() => scheduleLoad(() => loadOnChange()), [])
 
-  const savePanel = async (e: FormEvent) => {
-    e.preventDefault()
-    onBusy(true, '保存服务器设置…')
+  const save = async (patch: Parameters<typeof api.updateSettings>[0], test = false) => {
+    if (!settings || busy) return
+    onBusy(true, test ? '保存配置并发送 QQ 测试…' : '保存设置…')
     onError(null)
     setSaved(null)
     try {
-      const s = await api.updateSettings({
-        panel_name: panelName.trim(),
-        webhook_url: webhook.trim(),
-        username: username.trim(),
-        qq_app_id: qqAppId.trim(),
-        qq_app_secret: qqSecret.trim() || undefined,
-        qq_group_openid: qqGroup.trim(),
-        qq_user_openid: qqUser.trim(),
-        qq_sandbox: qqSandbox,
-        qq_alerts: qqAlerts,
-        qq_status_secs: qqStatusSecs,
-        net_alert_rx_mbps: rxAlertMbps,
-      })
+      const s = await api.updateSettings(patch)
       setSettings(s)
-      onPanelName(s.panel_name)
-      onAdminName(s.admin_username)
-      setSaved('服务器设置已保存')
-      setQqSecret('')
+      if (patch.panel_name !== undefined) {
+        setPanelName(s.panel_name)
+        onPanelName(s.panel_name)
+      }
+      if (patch.username !== undefined) {
+        setUsername(s.admin_username)
+        onAdminName(s.admin_username)
+      }
+      if (patch.qq_app_id !== undefined) setQqSecret('')
+      setSaved('设置已保存')
+      if (test) {
+        await api.testQqBot()
+        setSaved('配置已保存，测试消息已发送')
+      }
     } catch (err) {
       onError(err instanceof Error ? err.message : String(err))
     } finally {
       onBusy(false)
     }
   }
+
+  const botSettings = () => ({
+    qq_app_id: qqAppId.trim(),
+    qq_app_secret: qqSecret.trim() || undefined,
+    qq_group_openid: qqGroup.trim(),
+    qq_user_openid: qqUser.trim(),
+    qq_sandbox: qqSandbox,
+    qq_alerts: qqAlerts,
+    qq_status_secs: qqStatusSecs,
+  })
 
   const savePassword = async (e: FormEvent) => {
     e.preventDefault()
@@ -140,26 +153,28 @@ export default function HomeSettings({
   }
 
   return (
-    <div className="home-page">
-      <div className="page-head">
-        <div>
-          <p className="page-eyebrow">Cocktail Manager</p>
-          <h2 className="page-title">服务器设置</h2>
-        </div>
-        <button type="button" className="btn btn-ghost" onClick={onBack}>
-          <i className="fa fa-arrow-left" /> 返回主界面
-        </button>
+    <div className="home-page platform-settings">
+      <div className="section-heading">
+        <h2 className="page-title">服务器设置</h2>
+        <button type="button" className="btn btn-ghost" onClick={onBack}>返回总览</button>
       </div>
-
-      <EnvBrandBar env={env} offline={health === 'offline'} />
-
-      {saved && <p className="ok settings-saved">{saved}</p>}
-
-      <div className="grid-2">
-        <form className="card-panel" onSubmit={savePanel}>
-          <h3 className="card-title">
-            <i className="fa fa-sliders" /> 控制面
-          </h3>
+      <nav className="settings-switch" aria-label="服务器设置分区">
+        {sections.map(name => <button type="button" key={name} aria-pressed={section === name}
+          onClick={() => { setSection(name); setSaved(null); onError(null) }}>{name}</button>)}
+      </nav>
+      {saved && <p className="notice-banner" role="status">{saved}</p>}
+      {!settings && section !== 'Java 与更新' && (loadFailed
+        ? <button className="btn btn-ghost" onClick={() => {
+            onError(null)
+            load().catch((e: Error) => { setLoadFailed(true); onError(e.message) })
+          }}>重新加载设置</button>
+        : <p className="meta" role="status">正在读取设置…</p>)}
+      {settings && section === '面板设置' && <div className="workspace-grid">
+        <form className="card-panel" onSubmit={e => {
+          e.preventDefault()
+          void save({ panel_name: panelName.trim() })
+        }}>
+          <h3 className="card-title">面板名称</h3>
           <div className="settings">
             <label>
               显示名称
@@ -168,6 +183,77 @@ export default function HomeSettings({
                 onChange={(e) => setPanelName(e.target.value)}
               />
             </label>
+            <p className="meta">显示在管理面板左上角，所有账号可见。</p>
+            <button className="btn btn-primary" disabled={busy || !panelName.trim() || panelName.trim() === settings.panel_name}>保存名称</button>
+          </div>
+        </form>
+        <div className="card-panel">
+          <h3 className="card-title">
+            <BrandImg src={BRAND.openjdk} alt="" height={16} /> 控制面信息
+          </h3>
+          <table className="info-table">
+            <tbody>
+              <tr>
+                <td>健康状态</td>
+                <td>{health === 'offline' ? '离线' : '在线'}</td>
+              </tr>
+              <tr>
+                <td>版本</td>
+                <td>{health}</td>
+              </tr>
+              <tr>
+                <td>监听</td>
+                <td>{settings?.bind ?? '—'}</td>
+              </tr>
+              <tr>
+                <td>数据库</td>
+                <td>
+                  <code>{settings.db_path || '—'}</code>
+                </td>
+              </tr>
+              {settings?.database_redundant && (
+                <tr>
+                  <td>主备状态</td>
+                  <td>{settings.database_endpoint === 'standby' ? '正在使用晋升备库' : '主库运行中'}</td>
+                </tr>
+              )}
+              <tr>
+                <td>系统</td>
+                <td>
+                  {[env?.distro_name || env?.os, env?.arch, env?.hostname]
+                    .filter(Boolean)
+                    .join(' · ') || '—'}
+                </td>
+              </tr>
+              <tr>
+                <td>实例数</td>
+                <td>{instanceCount}</td>
+              </tr>
+              <tr>
+                <td>
+                  <BrandImg src={BRAND.docker} alt="" height={14} /> Docker
+                </td>
+                <td>
+                  {dockerAvailable ? '就绪' : '不可用'}
+                  {dockerMessage ? ` · ${dockerMessage}` : ''}
+                </td>
+              </tr>
+              <tr>
+                <td>环境 Token</td>
+                <td>{settings?.env_api_token_set ? '已配置 COCKTAIL_API_TOKEN' : '未配置'}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+      </div>}
+      {settings && section === '通知与告警' && <div className="workspace-grid">
+        <form className="card-panel" onSubmit={e => {
+          e.preventDefault()
+          void save({ webhook_url: webhook.trim(), net_alert_rx_mbps: rxAlertMbps })
+        }}>
+          <h3 className="card-title">告警规则</h3>
+          <div className="settings">
             <label>
               崩溃 Webhook URL
               <input
@@ -181,24 +267,29 @@ export default function HomeSettings({
               />
             </label>
             <label>
-              最高管理员用户名
+              主机下行告警阈值（MiB/s）
               <input
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoComplete="username"
+                type="number"
+                min={1}
+                required
+                step={1}
+                value={rxAlertMbps}
+                onChange={(e) => setRxAlertMbps(Number(e.target.value))}
               />
             </label>
-            <p className="card-title" style={{ marginTop: '0.4rem' }}>
-              <i className="fa fa-comments" /> QQ 机器人（API v2）
-            </p>
-            <p className="meta">
-              在{' '}
-              <a href="https://bot.q.qq.com/wiki/develop/api-v2/" target="_blank" rel="noreferrer">
-                QQ 开放平台
-              </a>{' '}
-              创建机器人，拿到 AppID / AppSecret。把机器人拉进群后，从事件里复制群
-              openid。主动消息有平台额度；沙箱仅调试用。
-            </p>
+            <button className="btn btn-primary" disabled={busy}>保存规则</button>
+          </div>
+        </form>
+        <form className="card-panel" onSubmit={e => {
+          e.preventDefault()
+          void save(botSettings())
+        }}>
+          <div className="section-heading">
+            <h3>QQ 机器人</h3>
+            <a className="link-btn" href="https://bot.q.qq.com/wiki/develop/api-v2/" target="_blank" rel="noreferrer">接入文档</a>
+          </div>
+          <p className="meta">{settings.qq_ready ? '已配置，请使用对应机器人的 OpenID。' : '填写应用凭据和至少一个接收方 OpenID。'}</p>
+          <div className="settings bot-fields">
             <label>
               AppID
               <input
@@ -249,17 +340,7 @@ export default function HomeSettings({
                 <option value={21600}>每 6 小时</option>
               </select>
             </label>
-            <label>
-              主机下行告警阈值（MiB/s）
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={rxAlertMbps}
-                onChange={(e) => setRxAlertMbps(Number(e.target.value))}
-              />
-            </label>
-            <label className="home-check">
+            <label className="check">
               <input
                 type="checkbox"
                 checked={qqAlerts}
@@ -267,7 +348,7 @@ export default function HomeSettings({
               />
               发送崩溃 / 网络告警
             </label>
-            <label className="home-check">
+            <label className="check">
               <input
                 type="checkbox"
                 checked={qqSandbox}
@@ -275,51 +356,40 @@ export default function HomeSettings({
               />
               使用沙箱环境
             </label>
-            <div className="btn-row">
-              <button type="submit" className="btn btn-primary">
-                保存设置
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={async () => {
-                  onBusy(true, '发送 QQ 测试…')
-                  onError(null)
-                  setSaved(null)
-                  try {
-                    await api.updateSettings({
-                      qq_app_id: qqAppId.trim(),
-                      qq_app_secret: qqSecret.trim() || undefined,
-                      qq_group_openid: qqGroup.trim(),
-                      qq_user_openid: qqUser.trim(),
-                      qq_sandbox: qqSandbox,
-                    })
-                    await api.testQqBot()
-                    setSaved('已向 QQ 发送测试消息')
-                    setQqSecret('')
-                    const s = await api.getSettings()
-                    setSettings(s)
-                  } catch (err) {
-                    onError(err instanceof Error ? err.message : String(err))
-                  } finally {
-                    onBusy(false)
-                  }
-                }}
-              >
-                发送测试消息
+            <div className="btn-row span-full">
+              <button className="btn btn-primary" disabled={busy}>保存机器人配置</button>
+              <button type="button" className="btn btn-ghost" onClick={() => void save(botSettings(), true)}
+                disabled={busy || !qqAppId.trim() || (!qqSecret.trim() && !settings.qq_app_secret_set) || (!qqGroup.trim() && !qqUser.trim())}>
+                保存并发送测试消息
               </button>
             </div>
-            {settings?.qq_ready ? (
-              <p className="ok">机器人配置齐全，告警与定时状态会走 QQ。</p>
-            ) : (
-              <p className="meta">配置未完成时不会发 QQ。</p>
-            )}
           </div>
         </form>
-
+      </div>}
+      {settings && section === '账号安全' && <div className="workspace-grid">
+        <div>
+          <form className="card-panel" onSubmit={e => {
+            e.preventDefault()
+            void save({ username: username.trim() })
+          }}>
+            <h3 className="card-title">当前账号</h3>
+            <div className="settings">
+            <label>
+              登录用户名
+              <input
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                autoComplete="username"
+              />
+            </label>
+              <button disabled={busy || !username.trim() || username.trim() === settings.admin_username} className="btn btn-primary">更新用户名</button>
+            </div>
+          </form>
+          <TwoFactorPanel onError={onError} />
+        </div>
         <form className="card-panel" onSubmit={savePassword}>
           <h3 className="card-title">
-            <i className="fa fa-user-secret" /> 最高管理员密码
+            <i className="fa fa-user-secret" /> 修改密码
           </h3>
           <p className="meta" style={{ marginBottom: '0.85rem' }}>
             当前账号 <strong>{settings?.admin_username ?? adminName}</strong>
@@ -364,98 +434,11 @@ export default function HomeSettings({
             </button>
           </div>
         </form>
-      </div>
-
-      <div className="grid-2 mt-6">
-        <div className="card-panel">
-          <h3 className="card-title">
-            <BrandImg src={BRAND.openjdk} alt="" height={16} /> 控制面信息
-          </h3>
-          <table className="info-table">
-            <tbody>
-              <tr>
-                <td>健康状态</td>
-                <td>{health === 'offline' ? '离线' : '在线'}</td>
-              </tr>
-              <tr>
-                <td>版本</td>
-                <td>{health}</td>
-              </tr>
-              <tr>
-                <td>监听</td>
-                <td>{settings?.bind ?? '—'}</td>
-              </tr>
-              <tr>
-                <td>数据库</td>
-                <td>
-                  <code>{settings?.db_path ?? 'data/cocktail.db'}</code>
-                </td>
-              </tr>
-              {settings?.database_redundant && (
-                <tr>
-                  <td>主备状态</td>
-                  <td>{settings.database_endpoint === 'standby' ? '正在使用晋升备库' : '主库运行中'}</td>
-                </tr>
-              )}
-              <tr>
-                <td>系统</td>
-                <td>
-                  {[env?.distro_name || env?.os, env?.arch, env?.hostname]
-                    .filter(Boolean)
-                    .join(' · ') || '—'}
-                </td>
-              </tr>
-              <tr>
-                <td>实例数</td>
-                <td>{instanceCount}</td>
-              </tr>
-              <tr>
-                <td>
-                  <BrandImg src={BRAND.docker} alt="" height={14} /> Docker
-                </td>
-                <td>
-                  {dockerAvailable ? '就绪' : '不可用'}
-                  {dockerMessage ? ` · ${dockerMessage}` : ''}
-                </td>
-              </tr>
-              <tr>
-                <td>环境 Token</td>
-                <td>{settings?.env_api_token_set ? '已配置 COCKTAIL_API_TOKEN' : '未配置'}</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <div className="card-panel">
-          <h3 className="card-title">
-            <i className="fa fa-info-circle" /> 说明
-          </h3>
-          <ul className="home-help">
-            <li>本页管理整台控制面，不是单个 Minecraft 实例。</li>
-            <li>
-              实例级设置（内存、端口、EULA、启动命令）在对应实例的「系统设置」中修改。
-            </li>
-            <li>
-              账号、实例、面板配置与计划任务保存在部署时选定的数据库中。
-            </li>
-            <li>
-              Java 面板里的 Temurin 是模板缓存。每个杯子启动时复制到自己的{' '}
-              <code>runtime/jre</code>，文件根是 <code>data/instances/&lt;id&gt;</code>
-              ，互不共用。
-            </li>
-            <li>
-              QQ 机器人按开放平台 API v2 主动发消息；群/单聊 openid 与 AppID 绑定，不能混用别的机器人的
-              id。
-            </li>
-          </ul>
-        </div>
-      </div>
-
-      <div className="mt-6">
+      </div>}
+      {section === 'Java 与更新' && <div className="runtime-settings">
         <JavaRuntimePanel busy={busy || tasks.pending.has('Java')} submit={tasks.submit} onError={onError} />
-        <TwoFactorPanel onError={onError} />
         <UpdatePanel onError={onError} />
-      </div>
+      </div>}
     </div>
   )
 }

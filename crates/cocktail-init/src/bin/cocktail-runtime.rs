@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 fn main() -> std::io::Result<()> {
+    cocktail_shared::signing::enforce(env!("CARGO_BIN_NAME"));
     let _ = tracing_subscriber::fmt()
         .with_writer(cocktail_shared::logging::LogWriter::default)
         .event_format(cocktail_shared::logging::CocktailFormat)

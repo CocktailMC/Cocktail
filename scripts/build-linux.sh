@@ -22,11 +22,15 @@ else
 fi
 cd "${BUILD}"
 echo "building in $(pwd) target=${CARGO_TARGET_DIR}"
-cargo build --release -p cocktail-control --bins
+private_key="${COCKTAIL_SIGNING_KEY_FILE:?set COCKTAIL_SIGNING_KEY_FILE}"
+unset COCKTAIL_SIGNING_KEY_FILE COCKTAIL_SIGNING_KEY_PEM
+cargo build --locked --release -p cocktail-control -p cocktail-init --bins
+(cd admin && npm ci && npm run build)
 OUT="${SRC}/dist/linux-x64"
-mkdir -p "${OUT}"
-cp -f "${CARGO_TARGET_DIR}/release/cocktail-control" "${CARGO_TARGET_DIR}/release/cocktail-agent" "${OUT}/"
-chmod +x "${OUT}/cocktail-control" "${OUT}/cocktail-agent"
-echo "artifacts:"
-ls -lh "${OUT}/cocktail-control" "${OUT}/cocktail-agent"
-file "${OUT}/cocktail-control" "${OUT}/cocktail-agent" || true
+mkdir -p "${SRC}/dist"
+mkdir "${OUT}"
+for role in control agent init runtime; do
+  install -m 755 "${CARGO_TARGET_DIR}/release/cocktail-$role" "${OUT}/"
+done
+cp -R admin/dist "${OUT}/web"
+COCKTAIL_SIGNING_KEY_FILE="$private_key" node scripts/sign-components.mjs bundle "${OUT}"

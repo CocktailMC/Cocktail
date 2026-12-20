@@ -95,7 +95,10 @@ export default function EulaPage({
           <input
             type="checkbox"
             checked={read}
-            onChange={(e) => setRead(e.target.checked)}
+            onChange={(e) => {
+              setRead(e.target.checked)
+              if (!e.target.checked) setAccepted(false)
+            }}
             disabled={instance.spec.eula_accepted}
           />
           我已阅读上方 EULA 原文，并知悉官网可能更新条款

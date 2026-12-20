@@ -64,7 +64,8 @@ func (u *unpacker) member(name string, mode os.FileMode, size int64, r io.Reader
 	perm := os.FileMode(0644)
 	if binary {
 		perm = 0755
-	} else if !strings.HasPrefix(name, "web/") && name != "cocktail.env.example" {
+	} else if !strings.HasPrefix(name, "web/") && !strings.HasPrefix(name, "plugins/") &&
+		name != "cocktail.manifest.json" && name != "cocktail.manifest.sig" && name != "cocktail.env.example" {
 		return nil
 	}
 	dest := filepath.Join(u.root, filepath.FromSlash(name))

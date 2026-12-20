@@ -1,4 +1,4 @@
-const CACHE = 'cocktail-v1';
+const CACHE = 'cocktail-v2';
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/logo.png', '/icon-192.png', '/icon-512.png'];
 
 self.addEventListener('install', (event) => {
@@ -11,7 +11,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then((keys) => Promise.all(keys.filter((k) => /^cocktail-v\d+$/.test(k) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -33,19 +33,25 @@ self.addEventListener('fetch', (event) => {
 
   if (req.mode === 'navigate') {
     event.respondWith(
-      fetch(req).catch(() => caches.match('/index.html').then((r) => r || Response.error()))
+      fetch(req).then(async (res) => {
+        if (res.ok && !res.redirected && ['/', '/index.html'].includes(url.pathname)) {
+          const copy = res.clone();
+          await caches.open(CACHE).then(cache => cache.put('/index.html', copy)).catch(() => {});
+        }
+        return res;
+      }).catch(() => caches.match('/index.html', { cacheName: CACHE }).then((r) => r || Response.error()))
     );
     return;
   }
 
   if (isAsset(url)) {
     event.respondWith(
-      caches.match(req).then((hit) => {
+      caches.match(req, { cacheName: CACHE }).then((hit) => {
         if (hit) return hit;
-        return fetch(req).then((res) => {
+        return fetch(req).then(async (res) => {
           if (res && res.status === 200) {
             const copy = res.clone();
-            caches.open(CACHE).then((cache) => cache.put(req, copy));
+            await caches.open(CACHE).then((cache) => cache.put(req, copy)).catch(() => {});
           }
           return res;
         });

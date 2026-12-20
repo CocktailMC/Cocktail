@@ -24,6 +24,14 @@ contents:
     dst: /usr/bin/cocktail-runtime
     file_info:
       mode: 0755
+  - src: dist/stage/usr/bin/cocktail-agent
+    dst: /usr/bin/cocktail-agent
+    file_info:
+      mode: 0755
+  - src: dist/stage/usr/bin/cocktail.manifest.json
+    dst: /usr/bin/cocktail.manifest.json
+  - src: dist/stage/usr/bin/cocktail.manifest.sig
+    dst: /usr/bin/cocktail.manifest.sig
   - src: dist/stage/usr/share/cocktail/web
     dst: /usr/share/cocktail/web
     type: tree

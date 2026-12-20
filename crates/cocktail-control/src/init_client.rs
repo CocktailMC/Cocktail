@@ -7,13 +7,10 @@
 //! [`crate::supervisor::ServiceSupervisor`]：`InitClient::spawn` 只负责建立 pipe
 //! 与 reader task，并把 `Child` 所有权交回 supervisor 做 watcher。
 //!
-//! fallback 设计：spawn 或 call 失败时返回 Err，调用方退化到本地函数
-//! （如 secrets::load_or_create 直接读文件），保证 init 不可达时
-//! control 仍能鉴权与运行（兼容单进程老部署）。
+//! 启动时必须通过签名清单身份检查并成功获取主密钥，失败时终止启动。
 
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 
@@ -269,7 +266,7 @@ impl InitClient {
     }
 
     /// 便捷封装：调 get_master_key，返回 32 字节密钥。
-    /// 调用方在失败时 fallback 到本地 load_or_create。
+    /// 启动时调用失败会向上传递。
     pub async fn get_master_key(&self) -> io::Result<Vec<u8>> {
         let v = self
             .call("secrets.get_master_key", serde_json::Value::Null)
@@ -306,37 +303,6 @@ impl InitClient {
     pub fn subscribe_events(&self) -> broadcast::Receiver<Event> {
         self.inner.events.subscribe()
     }
-}
-
-/// 找 cocktail-init 可执行文件：env COCKTAIL_INIT_PATH > 当前 exe 同目录 > PATH。
-pub(crate) fn resolve_init_binary() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("COCKTAIL_INIT_PATH") {
-        let path = PathBuf::from(p);
-        if path.exists() {
-            return Some(path);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = if cfg!(windows) {
-        "cocktail-init.exe"
-    } else {
-        "cocktail-init"
-    };
-    let candidate = dir.join(name);
-    if candidate.exists() {
-        return Some(candidate);
-    }
-    // PATH 查找
-    if let Ok(paths) = std::env::var("PATH") {
-        for entry in paths.split(if cfg!(windows) { ';' } else { ':' }) {
-            let p = PathBuf::from(entry).join(name);
-            if p.exists() {
-                return Some(p);
-            }
-        }
-    }
-    None
 }
 
 /// reader task：循环读帧，按 id 路由到 pending oneshot。

@@ -13,6 +13,8 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ## 快速开始
 
+> 本分支的四个程序启动前均强制验证完整发布包。请先阅读[签名与部署说明](docs/signing.md)。以下 r3 安装向导适用于旧版本，不能用于验证本分支的新包。
+
 ### 一键启动安装向导
 
 Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktail-install r3](Cocktail-install/README.md)，校验 SHA-256 后打开终端向导。安装预编译包无需 Python、Go、Rust 或 Node.js。也可以[手动下载安装器](Cocktail-install/README.md#手动下载)。
@@ -68,9 +70,9 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 **无人值守安装**使用以下参数，直接跳过交互菜单。
 
-将上述命令末尾的 `--mode auto --start` 换成表中的参数即可。换成 `--help` 可以先查看帮助。使用 `--mode source --start` 可从 GitHub 拉取源码并在本机编译。
+使用 `--help` 查看参数。Python 便携安装还需 Node.js 和来自可信渠道的 `COCKTAIL_SIGNING_PUBLIC_KEY`。
 
-默认的 `auto` 会优先下载与平台匹配的发布包并校验 SHA-256。自动选择版本时会包含预发布版。缺少匹配制品时，安装器会尝试从源码编译。要使用本仓库当前代码，请显式指定 `--source-dir .`。
+默认的 `auto` 下载匹配的发布包并校验 SHA-256，找不到可用制品时停止。编译本地可信源码需要显式设置 `--source-dir .` 并配置签名密钥。
 
 | 需求 | 传给安装脚本的参数 |
 |---|---|
@@ -83,7 +85,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 #### 编译安装时自动准备依赖
 
-`--mode source`、`--source-dir` 和 `auto` 回退编译时会检查 Rust、Cargo、Node.js 和 npm。已满足要求的工具会直接复用。下载成品和安装本地包时跳过这一步。
+显式本地源码构建会检查 Rust、Cargo、Node.js 和 npm，并复用已经满足要求的工具。
 
 | 平台 | Rust | Node.js 与 npm |
 |---|---|---|

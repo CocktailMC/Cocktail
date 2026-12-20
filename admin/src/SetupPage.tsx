@@ -7,7 +7,7 @@ type Props = {
   busy: boolean
   configuredKind?: DatabaseKind
   onBusy: (v: boolean, label?: string) => void
-  onDone: (session: AuthSession) => void
+  onDone: (session: AuthSession) => Promise<void>
 }
 
 const STEPS = ['欢迎', '数据库', '面板名称', '最高管理员'] as const
@@ -44,7 +44,7 @@ export default function SetupPage({ busy, configuredKind, onBusy, onDone }: Prop
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!canNext()) return
+    if (busy || !canNext()) return
     setError(null)
     if (step < STEPS.length - 1) {
       if (step === 1 && !configuredKind) {
@@ -72,7 +72,7 @@ export default function SetupPage({ busy, configuredKind, onBusy, onDone }: Prop
       setSession(session)
       setPrimaryUrl('')
       setStandbyUrl('')
-      onDone(session)
+      await onDone(session)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {

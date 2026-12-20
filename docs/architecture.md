@@ -66,7 +66,7 @@
 7. 周期任务：scheduler（15s）、reconciler（10s）、`ops::spawn`。
 8. 组装 Router：API + CORS + 安全响应头 + Trace（`api_router` / `app`）。
 9. 解析管理端静态目录 `resolve_web_root()`：`COCKTAIL_WEB_ROOT` → `./web` → `admin/dist` → exe 同目录 `web`、`../share/cocktail/web`。
-10. 绑定 `COCKTAIL_BIND`。Cocktail-install r3 启动时默认传入 `127.0.0.1:11011`。直接启动控制面且未指定时默认 `0.0.0.0:11011`；非 loopback 仅打印告警，**不变更默认值**。
+10. 绑定 `COCKTAIL_BIND`。控制面和安装器均默认使用 `127.0.0.1:11011`。控制面启动时解析一次地址，配置无效时停止启动，显式选择非回环地址时记录告警。
 
 ## 4. 请求链路
 
@@ -164,6 +164,7 @@ HTTP 请求
 - 事件：默认只转发状态类事件；`COCKTAIL_PLUGIN_EVENTS=all|1` 才转发日志/指标/下载进度。
 - 扩展 API：`/extensions`（列表/重载/启停）、插件 UI/API 代理 `any /api/v1/ext/{plugin_id}/{*rest}`。
 - 插件机器 Token：`COCKTAIL_PLUGIN_TOKEN` 或自动生成 `data/.plugin-token`；对应受限 `plugin` 角色 + 路径白名单（`/instances*` 全量、`/nodes` 只读、`/events` 只读、`/tutorials`、`/health`）。
+- Extism 从本地文件加载插件，禁用内置 HTTP 客户端和远程模块注册。插件通过 SDK 的 `cocktail_http` 宿主函数访问网络，需具备 `net.fetch` 权限。
 - 插件包无签名；插件 Token 仍可读实例文件与环境（已知安全边界，见 [安全文档](./security.md)）。
 
 ## 10. 多节点 Agent

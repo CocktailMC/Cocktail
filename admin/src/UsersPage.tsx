@@ -16,7 +16,7 @@ const ROLE_DESC: Record<string, string> = {
   admin: '启停、控制台、文件、插件、备份、网络、节点，不含用户管理',
   support: '启停、控制台、玩家、备份、网络，不能改文件与配置',
   developer: '控制台、文件、插件、启停，不能碰玩家与备份',
-  observer: '只读，所有写操作被拒绝',
+  observer: '只读，可退出登录和修改自己的密码',
 }
 
 type Props = {
@@ -242,7 +242,7 @@ export default function UsersPage({ onBack, onError }: Props) {
                 <td>
                   <select
                     value={u.role}
-                    disabled={busy}
+                    disabled={busy || u.is_current}
                     onChange={(e) => void changeRole(u, e.target.value)}
                   >
                     {ROLES.map((r) => (
@@ -257,27 +257,31 @@ export default function UsersPage({ onBack, onError }: Props) {
                     hour12: false,
                   })}
                 </td>
-                <td>
-                  <button
-                    type="button"
-                    className="link-btn"
-                    disabled={busy}
-                    onClick={() => {
-                      setResetFor(u)
-                      setResetPw('')
-                    }}
-                  >
-                    重置密码
-                  </button>
-                  <button
-                    type="button"
-                    className="link-btn danger"
-                    disabled={busy}
-                    onClick={() => void remove(u)}
-                  >
-                    删除
-                  </button>
-                </td>
+                {u.is_current ? (
+                  <td className="meta">当前账号，请在设置中修改密码</td>
+                ) : (
+                  <td>
+                    <button
+                      type="button"
+                      className="link-btn"
+                      disabled={busy}
+                      onClick={() => {
+                        setResetFor(u)
+                        setResetPw('')
+                      }}
+                    >
+                      重置密码
+                    </button>
+                    <button
+                      type="button"
+                      className="link-btn danger"
+                      disabled={busy}
+                      onClick={() => void remove(u)}
+                    >
+                      删除
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>

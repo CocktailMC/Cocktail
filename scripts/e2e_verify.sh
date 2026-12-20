@@ -50,8 +50,9 @@ json_get() {
 }
 
 echo '===== 1. 启动服务 ====='
-CP="$ROOT/target/release/cocktail-control"
-INIT="$ROOT/target/release/cocktail-init"
+BUNDLE="${COCKTAIL_TEST_BUNDLE:-$ROOT/dist/stage/usr/bin}"
+CP="$BUNDLE/cocktail-control"
+INIT="$BUNDLE/cocktail-init"
 
 if [ ! -x "$CP" ]; then
   echo "missing $CP"
@@ -67,7 +68,11 @@ fi
 
 cd "$WORK"
 export COCKTAIL_BIND=127.0.0.1:11011
-export COCKTAIL_WEB_ROOT="$ROOT/admin/dist"
+if [ -d "$BUNDLE/web" ]; then
+  export COCKTAIL_WEB_ROOT="$BUNDLE/web"
+else
+  export COCKTAIL_WEB_ROOT="$BUNDLE/../share/cocktail/web"
+fi
 export RUST_LOG=info
 
 "$CP" > "$LOG/server.log" 2>&1 &
@@ -75,7 +80,7 @@ SERVER_PID=$!
 
 echo "server pid=$SERVER_PID"
 
-trap 'kill $SERVER_PID 2>/dev/null; wait $SERVER_PID 2>/dev/null; (cd "$WORK" 2>/dev/null && "$ROOT/target/release/cocktail-control" stop-runtime >/dev/null 2>&1); (cd "$UPG" 2>/dev/null && "$ROOT/target/release/cocktail-control" stop-runtime >/dev/null 2>&1)' EXIT
+trap 'kill $SERVER_PID 2>/dev/null; wait $SERVER_PID 2>/dev/null; (cd "$WORK" 2>/dev/null && "$CP" stop-runtime >/dev/null 2>&1); (cd "$UPG" 2>/dev/null && "$CP" stop-runtime >/dev/null 2>&1)' EXIT
 
 READY=0
 for _ in $(seq 1 60); do
@@ -1010,7 +1015,6 @@ else
 
   cd "$UPG"
   export COCKTAIL_BIND=127.0.0.1:11013
-  export COCKTAIL_WEB_ROOT="$ROOT/admin/dist"
   export RUST_LOG=warn
 
   "$CP" > "$UPG/upgrade.log" 2>&1 &

@@ -48,6 +48,9 @@
           Source="$(var.StageDir)\cocktail-control.exe"
           KeyPath="yes"
           Checksum="yes" />
+        <File Id="CocktailInit" Source="$(var.StageDir)\cocktail-init.exe" />
+        <File Id="CocktailManifest" Source="$(var.StageDir)\cocktail.manifest.json" />
+        <File Id="CocktailSignature" Source="$(var.StageDir)\cocktail.manifest.sig" />
         <File
           Id="CocktailStartCmd"
           Source="$(var.StageDir)\Start-Cocktail.cmd"

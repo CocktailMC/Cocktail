@@ -52,13 +52,11 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use tower_http::cors::CorsLayer;
-use tower_http::services::{ServeDir, ServeFile};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::EnvFilter;
 
@@ -170,32 +168,18 @@ async fn inproc_init_call<P: serde::Serialize>(
         .map_err(|e| anyhow::anyhow!("in-process init {method} failed: {}", e.message))
 }
 
-/// 注册并启动 cocktail-init 服务（Transport::Ipc），随后握手拉取 master key。
-/// 失败不致命：secrets::master_key() fallback 到本地 load_or_create()，
-/// 兼容单进程老部署与 init 二进制缺失场景。
+/// Start only the signed init from this installation.
 async fn try_spawn_init() -> anyhow::Result<()> {
     use crate::supervisor::{
         PermissionBoundary, ResourceLimits, RestartPolicy, ServiceSpec, Transport,
     };
-
-    let program = init_client::resolve_init_binary().ok_or_else(|| {
-        anyhow::anyhow!(
-            "cocktail-init binary not found (checked COCKTAIL_INIT_PATH, current exe dir, PATH)"
-        )
-    })?;
-
-    // 权限边界：可执行文件只能来自当前 exe 目录或 COCKTAIL_INIT_PATH 的父目录。
-    let mut allowed_bin_roots = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            allowed_bin_roots.push(dir.to_path_buf());
-        }
-    }
-    if let Ok(p) = std::env::var("COCKTAIL_INIT_PATH") {
-        if let Some(parent) = PathBuf::from(p).parent() {
-            allowed_bin_roots.push(parent.to_path_buf());
-        }
-    }
+    let program = cocktail_shared::signing::bundle()?.program(INIT_SERVICE)?;
+    let allowed_bin_roots = vec![
+        program
+            .parent()
+            .expect("signed bin directory")
+            .to_path_buf(),
+    ];
 
     let spec = ServiceSpec {
         name: INIT_SERVICE.to_string(),
@@ -236,25 +220,9 @@ async fn try_spawn_init() -> anyhow::Result<()> {
         .await
         .map_err(|e| anyhow::anyhow!("start cocktail-init: {e}"))?;
 
-    // 握手 master key 并注入 secrets。失败仅记日志（init 仍可用，secrets fallback）。
-    match sup.ipc_get_master_key(INIT_SERVICE).await {
-        Ok(key) if key.len() == 32 => {
-            tracing::info!(
-                source = "init-rpc",
-                "master key loaded from cocktail-init subprocess"
-            );
-            crate::secrets::set_init_key(key);
-        }
-        Ok(other) => {
-            tracing::warn!(
-                len = other.len(),
-                "cocktail-init returned master key with unexpected length; fallback to local file"
-            );
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "cocktail-init get_master_key failed; fallback to local file");
-        }
-    }
+    let key = sup.ipc_get_master_key(INIT_SERVICE).await?;
+    anyhow::ensure!(key.len() == 32, "cocktail-init returned invalid master key");
+    crate::secrets::set_init_key(key);
     Ok(())
 }
 
@@ -529,7 +497,9 @@ pub fn run_reset_password() -> anyhow::Result<()> {
     }
 
     let hash = auth::hash_password(&password)?;
-    db::update_admin(&conn, admin.id, None, Some(&hash))?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    db::replace_password(&tx, &admin, &hash)?;
+    tx.commit()?;
 
     util::audit(
         "auth.reset_password",
@@ -565,38 +535,16 @@ pub async fn run_plane() -> anyhow::Result<()> {
         )
         .init();
 
+    crate::plugin_bridge::validate_signed_plugins()?;
     crate::db::check_legacy_data_layout()?;
     let state = Arc::new(AppState::try_new()?);
     crate::util::migrate_audit_jsonl();
 
-    // P2.5：Unix 默认连接/拉起独立 runtime manager；embedded 模式保留
-    // fork+exec cocktail-init 子进程。启动失败不致命：secrets 会回退本地文件。
-    let mut detached = false;
-    if runtime_host::enabled() {
-        match runtime_host::start().await {
-            Ok(()) => {
-                detached = true;
-                tracing::info!(
-                    socket = %runtime_host::socket_path().display(),
-                    "detached runtime manager active"
-                );
-            }
-            Err(e) if e.is::<runtime_host::HandshakeRejected>() => return Err(e),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "detached runtime unavailable; falling back to embedded cocktail-init"
-                );
-            }
-        }
-    }
-    if !detached {
-        if let Err(e) = try_spawn_init().await {
-            if e.is::<runtime_host::HandshakeRejected>() {
-                return Err(e);
-            }
-            tracing::warn!(error = %e, "cocktail-init subprocess unavailable; secrets will fallback to local file");
-        }
+    let detached = runtime_host::enabled();
+    if detached {
+        runtime_host::start().await?;
+    } else {
+        try_spawn_init().await?;
     }
 
     state.spawn_event_applier();
@@ -618,20 +566,10 @@ pub async fn run_plane() -> anyhow::Result<()> {
     crate::plugin_bridge::spawn_event_forwarder(&state);
     crate::plugin_bridge::maybe_autostart(&state);
 
-    let mut app = Router::new().merge(api);
-
-    if let Some(web_root) = resolve_web_root() {
-        tracing::info!(path = %web_root.display(), "serving admin UI");
-        let index = web_root.join("index.html");
-        let static_files = ServeDir::new(&web_root)
-            .append_index_html_on_directories(true)
-            .not_found_service(ServeFile::new(index));
-        app = app.fallback_service(static_files);
-    } else {
-        tracing::warn!(
-            "admin UI not found — set COCKTAIL_WEB_ROOT or place files in ./web or ./admin/dist"
-        );
-    }
+    let app = Router::new()
+        .merge(api)
+        .fallback(axum::routing::get(signed_web));
+    tracing::info!("serving admin UI from verified component bundle");
 
     // 安全响应头与 CORS 必须在挂载静态站点 fallback 之后再套上：axum 的 layer
     // 只包裹套用当时已有的路由，先 layer 再 fallback_service 会让 `/`、静态资源
@@ -655,12 +593,18 @@ pub async fn run_plane() -> anyhow::Result<()> {
                 .allow_credentials(true),
         )
         .layer(axum::middleware::from_fn(apply_security_headers))
-        .layer(TraceLayer::new_for_http());
+        // Never include query credentials or dynamic path segments in HTTP spans.
+        .layer(
+            TraceLayer::new_for_http().make_span_with(|req: &Request<Body>| {
+                let route = req
+                    .extensions()
+                    .get::<axum::extract::MatchedPath>()
+                    .map_or("fallback", |path| path.as_str());
+                tracing::debug_span!("request", method = %req.method(), route)
+            }),
+        );
 
-    let addr: SocketAddr = std::env::var("COCKTAIL_BIND")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or_else(|| "0.0.0.0:11011".parse().unwrap());
+    let addr: SocketAddr = state.bind.parse()?;
     if !addr.ip().is_loopback() {
         tracing::warn!(
             %addr,
@@ -682,30 +626,20 @@ pub async fn run_plane() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn resolve_web_root() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("COCKTAIL_WEB_ROOT") {
-        let path = PathBuf::from(p);
-        if path.join("index.html").is_file() {
-            return Some(path);
-        }
-    }
-    for candidate in ["web", "admin/dist"] {
-        let path = PathBuf::from(candidate);
-        if path.join("index.html").is_file() {
-            return Some(path);
-        }
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            for name in ["web", "../share/cocktail/web"] {
-                let path = dir.join(name);
-                if path.join("index.html").is_file() {
-                    return Some(path);
-                }
-            }
-        }
-    }
-    None
+async fn signed_web(uri: axum::http::Uri) -> Response {
+    let Ok(bundle) = cocktail_shared::signing::bundle() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let path = uri.path().trim_start_matches('/');
+    let (name, data) = match bundle.web(path) {
+        Some(file) => (path, file),
+        None => (
+            "index.html",
+            bundle.web("index.html").expect("verified index"),
+        ),
+    };
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
+    ([(axum::http::header::CONTENT_TYPE, mime.to_string())], data).into_response()
 }
 
 /// 构建带认证中间件的 API Router。抽成函数以便测试用真实的
@@ -722,6 +656,15 @@ fn api_router(state: SharedState) -> Router {
 
 fn required_perm(method: &axum::http::Method, path: &str) -> &'static str {
     let read = matches!(*method, axum::http::Method::GET | axum::http::Method::HEAD);
+    // These handlers operate only on the authenticated account. Session and
+    // CSRF checks still run, and changing a password requires the old password.
+    if matches!(
+        (method, path),
+        (&axum::http::Method::POST, "/api/v1/auth/logout")
+            | (&axum::http::Method::PUT, "/api/v1/auth/password")
+    ) {
+        return "view";
+    }
     if path.starts_with("/api/v1/system/units") {
         if read {
             return "view";
@@ -1092,8 +1035,15 @@ async fn apply_security_headers(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    let api = req.uri().path().starts_with("/api/");
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
+    if api {
+        headers.insert(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
     for (name, value) in crate::hardening::security_headers() {
         if let (Ok(n), Ok(v)) = (
             axum::http::HeaderName::from_bytes(name.as_bytes()),
@@ -1249,6 +1199,43 @@ mod security_tests {
     use super::*;
 
     #[test]
+    fn control_bind_defaults_to_loopback_and_rejects_invalid_addresses() {
+        for value in [None, Some(" ")] {
+            assert_eq!(
+                state::control_bind(value).unwrap().to_string(),
+                "127.0.0.1:11011"
+            );
+        }
+        assert!(state::control_bind(Some("invalid")).is_err());
+        for addr in ["0.0.0.0:9000", "[::1]:9001"] {
+            assert_eq!(state::control_bind(Some(addr)).unwrap().to_string(), addr);
+        }
+    }
+
+    #[tokio::test]
+    async fn api_cache_policy_includes_errors_and_preserves_static_assets() {
+        let app = Router::new()
+            .fallback(|| async { ([("cache-control", "public")], "response") })
+            .route(
+                "/api/v1/auth/me",
+                axum::routing::get(|| async { StatusCode::UNAUTHORIZED }),
+            )
+            .layer(middleware::from_fn(apply_security_headers));
+        for (uri, policy) in [
+            ("/api/v1/auth/me", "no-store"),
+            ("/api/v1/settings", "no-store"),
+            ("/assets/app.js", "public"),
+        ] {
+            let res = app
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.headers()["cache-control"], policy);
+        }
+    }
+
+    #[test]
     fn properties_read_requires_file_permission() {
         let perm = required_perm(
             &axum::http::Method::GET,
@@ -1344,6 +1331,58 @@ mod security_tests {
         let bytes = res.into_body().collect().await.unwrap().to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
         (status, json)
+    }
+
+    #[tokio::test]
+    async fn observer_cookie_can_end_own_session_only_with_csrf() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = state_with_plugin_token(&tmp).await;
+        let (token, csrf) = {
+            let conn = state.db.get().unwrap();
+            let owner = db::superadmin(&conn).unwrap().unwrap();
+            db::insert_admin(
+                &conn,
+                "reader",
+                &owner.password_hash,
+                "observer",
+                &owner.created_at,
+            )
+            .unwrap();
+            let reader = db::admin_by_username(&conn, "reader").unwrap().unwrap();
+            auth::create_session(&conn, &reader).unwrap()
+        };
+        let app = api_router(state);
+        for (method, uri, proof, status) in [
+            ("GET", "/api/v1/auth/me", "", StatusCode::OK),
+            ("POST", "/api/v1/auth/logout", "", StatusCode::FORBIDDEN),
+            (
+                "PUT",
+                "/api/v1/settings",
+                csrf.as_str(),
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "POST",
+                "/api/v1/auth/logout",
+                csrf.as_str(),
+                StatusCode::NO_CONTENT,
+            ),
+            ("GET", "/api/v1/auth/me", "", StatusCode::UNAUTHORIZED),
+        ] {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("cookie", format!("cocktail_token={token}"))
+                .header("x-cocktail-csrf", proof)
+                .body(Body::empty())
+                .unwrap();
+            let res = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(res.status(), status, "{method} {uri}");
+        }
+        assert_eq!(
+            required_perm(&axum::http::Method::PUT, "/api/v1/auth/password"),
+            "view"
+        );
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import { scheduleLoad } from './scheduleLoad'
 import { useEffect, useEffectEvent, useState } from 'react'
-import { api } from './api'
+import { api, can } from './api'
+import { confirmDanger } from './confirm'
 
 type Detail = Awaited<ReturnType<typeof api.playerDetail>>
 
@@ -70,6 +71,7 @@ export default function PlayerDetailPanel({
   onError,
 }: Props) {
   const [detail, setDetail] = useState<Detail | null>(null)
+  const [loadError, setLoadError] = useState('')
   const [busy, setBusy] = useState(false)
   const [action, setAction] = useState('kick')
   const [arg, setArg] = useState('')
@@ -79,8 +81,9 @@ export default function PlayerDetailPanel({
   const load = async () => {
     try {
       setDetail(await api.playerDetail(instanceId, player))
+      setLoadError('')
     } catch (e) {
-      onError(e instanceof Error ? e.message : String(e))
+      setLoadError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -90,7 +93,8 @@ export default function PlayerDetailPanel({
   useEffect(() => scheduleLoad(() => loadOnChange()), [instanceId, player])
 
   const exec = async (command: string) => {
-    if (!command) return
+    if (!command || busy || !running || !can('rcon')) return
+    if (!confirmDanger({ title: `对玩家「${player}」执行命令？`, detail: command })) return
     setBusy(true)
     onError(null)
     try {
@@ -109,6 +113,10 @@ export default function PlayerDetailPanel({
   }
 
   const caps = detail?.rcon_capabilities ?? []
+  const actions = ACTIONS.filter(([a]) => caps.includes(a) &&
+    can('players.' + (a === 'unwhitelist' ? 'whitelist' : a)))
+  const selectedAction = actions.some(([a]) => a === action) ? action : actions[0]?.[0]
+  const available = can('rcon') && running && caps.length > 0
 
   return (
     <div className="card-panel" style={{ marginTop: '1rem' }}>
@@ -121,7 +129,10 @@ export default function PlayerDetailPanel({
           关闭
         </button>
       </div>
-      {detail ? (
+      {loadError && <p className="error" role="alert">
+        {loadError} <button type="button" className="link-btn" onClick={() => void load()}>重试</button>
+      </p>}
+      {detail && !loadError ? (
         <>
           <div className="kv-grid">
             <div>
@@ -157,18 +168,18 @@ export default function PlayerDetailPanel({
               <div>{detail.banned_ips.length}</div>
             </div>
           </div>
-          <p className="meta" style={{ marginTop: '0.75rem' }}>
-            可执行动作：{caps.length ? caps.join(' / ') : '（服务器未运行，无法探测）'}
-          </p>
-          <div className="settings" style={{ marginTop: '0.75rem' }}>
+          {!available && <p className="meta">
+            {!running ? '实例未运行' : !can('rcon') ? '当前账号没有 RCON 权限' : '尚未配置 RCON，请停服后在「维护」中开启'}
+          </p>}
+          {available && selectedAction && <div className="settings" style={{ marginTop: '0.75rem' }}>
             <label>
               动作
               <select
-                value={action}
-                onChange={(e) => setAction(e.target.value)}
+                value={selectedAction}
+                onChange={(e) => { setAction(e.target.value); setArg('') }}
                 disabled={busy || !running}
               >
-                {ACTIONS.filter(([a]) => !caps.length || caps.includes(a)).map(
+                {actions.map(
                   ([a, label]) => (
                     <option key={a} value={a}>
                       {label}
@@ -190,18 +201,18 @@ export default function PlayerDetailPanel({
               type="button"
               className="btn btn-primary"
               disabled={busy || !running}
-              onClick={() => void exec(buildCommand(action, player, arg))}
+              onClick={() => void exec(buildCommand(selectedAction, player, arg))}
             >
               执行
             </button>
-          </div>
-          <div className="settings" style={{ marginTop: '0.5rem' }}>
+          </div>}
+          {available && <div className="settings" style={{ marginTop: '0.5rem' }}>
             <label>
-              原始 RCON 命令
+              玩家 RCON 命令（含目标玩家名）
               <input
                 value={raw}
                 onChange={(e) => setRaw(e.target.value)}
-                placeholder={`list`}
+                placeholder={`tell ${player} hello`}
                 disabled={busy || !running}
               />
             </label>
@@ -213,7 +224,7 @@ export default function PlayerDetailPanel({
             >
               发送
             </button>
-          </div>
+          </div>}
           {output.length > 0 && (
             <pre className="console" style={{ whiteSpace: 'pre-wrap', marginTop: '0.75rem' }}>
               {output.join('\n')}
@@ -221,7 +232,7 @@ export default function PlayerDetailPanel({
           )}
         </>
       ) : (
-        <p className="meta">加载中…</p>
+        !loadError && <p className="meta">加载中…</p>
       )}
     </div>
   )

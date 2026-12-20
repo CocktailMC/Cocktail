@@ -40,7 +40,8 @@ impl Params for &[&dyn ToSql] {
     fn values(self) -> Result<Vec<Value>> {
         self.iter()
             .map(|param| match param.to_sql()? {
-                ToSqlOutput::Borrowed(value) => Ok(value.into()),
+                ToSqlOutput::Borrowed(value) => Value::try_from(value)
+                    .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e))),
                 ToSqlOutput::Owned(value) => Ok(value),
                 _ => Err(error("unsupported database parameter")),
             })
@@ -192,8 +193,7 @@ impl Connection {
                 let mut statement = conn.prepare(sql)?;
                 let names = statement
                     .column_names()
-                    .iter()
-                    .map(|s| s.to_string())
+                    .map(str::to_owned)
                     .collect::<Vec<_>>();
                 let length = names.len();
                 let values = statement

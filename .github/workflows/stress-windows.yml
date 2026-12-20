@@ -32,7 +32,10 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          cargo build --release -p cocktail-control -p cocktail-init --bin cocktail-control --bin cocktail-init
+          $env:COCKTAIL_SIGNING_PUBLIC_KEY = node scripts/sign-components.mjs keygen "$env:RUNNER_TEMP/stress.pem"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "COCKTAIL_SIGNING_PUBLIC_KEY=$env:COCKTAIL_SIGNING_PUBLIC_KEY" >> $env:GITHUB_ENV
+          cargo build --release -p cocktail-control -p cocktail-init --bins
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build UI
         shell: pwsh
@@ -48,7 +51,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path run/web, run/data | Out-Null
           Copy-Item target/release/cocktail-control.exe run/
           Copy-Item target/release/cocktail-init.exe run/
+          Copy-Item target/release/cocktail-runtime.exe run/
+          Copy-Item target/release/cocktail-agent.exe run/
           Copy-Item -Recurse admin/dist/* run/web/
+          $env:COCKTAIL_SIGNING_KEY_FILE = "$env:RUNNER_TEMP/stress.pem"
+          node scripts/sign-components.mjs bundle run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Get-ChildItem run | Select-Object Name, Length | Format-Table
       - name: Stress
         shell: pwsh

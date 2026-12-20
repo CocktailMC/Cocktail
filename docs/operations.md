@@ -50,7 +50,7 @@ sudo dnf install ./cocktail-<version>.x86_64.rpm
 
 ```ini
 cocktail-runtime.service   # detached manager（Unix socket），可独立于 control 运行
-cocktail-control.service   # 控制面 HTTP + WS，默认 0.0.0.0:11011
+cocktail-control.service   # 控制面 HTTP + WS，默认 127.0.0.1:11011
 ```
 
 ### 2.2 常用命令
@@ -175,7 +175,7 @@ Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方�
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
-| `COCKTAIL_BIND` | `0.0.0.0:11011` | 控制面监听地址；非 loopback 仅 warn，不会自动改 |
+| `COCKTAIL_BIND` | `127.0.0.1:11011` | 省略或留空时仅监听本机。无效地址阻止启动。显式配置的非回环地址仍会生效并记录告警 |
 | `COCKTAIL_API_TOKEN` | 空（不启用） | owner 级机器 Token：等同超管、跳过 CSRF。仅用于可信自动化 |
 | `COCKTAIL_WEBHOOK_URL` | 空 | 全局崩溃 Webhook（面板设置可覆盖）；单次 POST，无重试队列 |
 | `COCKTAIL_WEB_ROOT` | 无；回退 `./web`→`admin/dist`→exe 同目录 | 管理端静态目录 |
@@ -218,7 +218,7 @@ Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方�
 
 | 端口 | 用途 | 说明 |
 |---|---|---|
-| 11011/tcp | 控制面 HTTP + WS | 安装器默认监听 `127.0.0.1`，直接运行控制面默认监听 `0.0.0.0`。HTTP 为明文，对外访问建议使用 TLS 反向代理 |
+| 11011/tcp | 控制面 HTTP + WS | 默认监听 `127.0.0.1`。HTTP 为明文，对外访问建议使用 TLS 反向代理。升级不会自动改写原有环境文件，需核对实际监听地址 |
 | 各实例端口 | Minecraft 游戏端口 | 由实例 `server.properties`/创建参数决定 |
 | Unit `port` | 通用服务端口 | 启动前会做端口占用预检与 TCP readiness 探针 |
 | 容器端口 | `container_port` → 宿主 `port` | 需要 Docker/Podman 可用 |
@@ -302,7 +302,7 @@ Arclight 目录请求按完整 URL 缓存成功结果 60 秒。连接、超时�
 | 写操作 403 `CSRF` | 缺少 `X-Cocktail-CSRF` 或页面陈旧 | 刷新页面重新登录；脚本调用改用 `COCKTAIL_API_TOKEN` |
 | 实例启动提示 EULA | `eula=false` | 管理端实例页接受 EULA（`POST /instances/{id}/eula`），或手工改 `eula.txt` |
 | JRE 下载失败 | 无外网/代理未配/镜像不可达 | 配 `COCKTAIL_PROXY` 或预置 `data/java/`；已部署实例检查 `data/instances/<id>/runtime/jre`（meta 与 `java -version` 不符会重建） |
-| Docker 不可用 | 未装 Docker/Podman 或 `DOCKER_HOST` 错 | `GET /api/v1/docker/status` 查看；修复引擎或改 `DOCKER_HOST` 后重启 |
+| Docker 不可用 | 引擎尚未启动、当前账号无法连接或 `DOCKER_HOST` 指向错误 | 在运行 init 的账号下检查 `docker version` 的 Server 部分及 `GET /api/v1/docker/status`。首次探测失败后可启动引擎并刷新；修改环境变量后需重启对应进程 |
 | 容器 Unit 启动即失败 | `workdir` 用了相对路径被当 bind mount | 改成绝对路径（**未实测**） |
 | Windows 网络功能报错 | 未以管理员运行 | 以管理员身份启动；IPv6 踢连接本就缺失 |
 | Windows 密钥文件担心可读 | 仅 Unix 设 0600，Windows 无 ACL | 依赖 NTFS 目录权限加固（**未验证**） |
@@ -311,6 +311,7 @@ Arclight 目录请求按完整 URL 缓存成功结果 60 秒。连接、超时�
 
 ## 12. 权限与运行身份
 
+- Windows Docker Desktop：使用 Linux 容器模式。将整套程序解压到正常的应用目录，避免从临时目录运行。若显示 Windows 错误 5，请检查实际运行账号、程序目录的访问策略和 Docker 管道权限。本机测试中从 `.tmp` 运行会失败，即使同一用户的 Docker CLI 可用。无需开放 TCP。容器工作目录挂载到 `/work`，宿主路径须允许 Docker Desktop 访问。详见[实测和复验步骤](acceptance-evidence/btd-docker-windows.md)。
 - Linux：服务以 systemd 单元指定用户运行；若需管理 Docker，该用户需在 `docker` 组（安全风险自负）。
 - Windows：全局网络功能、防火墙规则、部分端口操作需要管理员；普通权限下仅实例/文件类功能可用。
 - 实例目录、`data/` 必须对运行用户可读写；切换运行用户后需修正属主。

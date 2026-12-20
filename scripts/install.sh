@@ -18,11 +18,13 @@ install_cocktail() {
     esac
 
     tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/cocktail-bootstrap.XXXXXXXX")
-    trap 'rm -f "$tmp_dir/install.py"; rmdir "$tmp_dir"' EXIT
+    trap 'rm -f "$tmp_dir/install.py" "$tmp_dir/sign-components.mjs"; rmdir "$tmp_dir"' EXIT
     trap 'exit 1' HUP INT TERM
     url=https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.py
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 90 -o "$tmp_dir/install.py" "$url"
     test -s "$tmp_dir/install.py"
+    curl --proto '=https' --proto-redir '=https' -fsSL --retry 2 --max-time 90 -o "$tmp_dir/sign-components.mjs" "${url%/*}/sign-components.mjs"
+    test -s "$tmp_dir/sign-components.mjs"
     # sh -s reads the script from stdin. Give the wizard its own terminal input.
     if [ -t 1 ] && [ ! -t 0 ] && ( : </dev/tty ) 2>/dev/null; then
         python3 "$tmp_dir/install.py" "$@" </dev/tty

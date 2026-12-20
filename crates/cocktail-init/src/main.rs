@@ -10,6 +10,7 @@ use cocktail_init::build_server;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::io::Result<()> {
+    cocktail_shared::signing::enforce(env!("CARGO_BIN_NAME"));
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("--stdin-bridge") => {

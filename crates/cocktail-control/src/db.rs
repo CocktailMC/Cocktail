@@ -1068,7 +1068,8 @@ pub fn patch_panel(conn: &Connection, patch: PanelPatch) -> anyhow::Result<Panel
 
 pub fn superadmin(conn: &Connection) -> anyhow::Result<Option<AdminRow>> {
     conn.query_row(
-        "SELECT id, username, password_hash, role, created_at FROM admins ORDER BY id ASC LIMIT 1",
+        "SELECT id, username, password_hash, role, created_at FROM admins
+         ORDER BY CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END, id ASC LIMIT 1",
         [],
         |r| {
             Ok(AdminRow {
@@ -1100,24 +1101,33 @@ pub fn insert_superadmin(
         .ok_or_else(|| anyhow::anyhow!("inserted administrator missing"))
 }
 
-pub fn update_admin(
-    conn: &Connection,
-    id: i64,
-    username: Option<&str>,
-    password_hash: Option<&str>,
+/// Hold the same write transaction across credential changes and session revocation.
+pub fn replace_password(
+    tx: &crate::db_backend::Transaction<'_>,
+    admin: &AdminRow,
+    hash: &str,
 ) -> anyhow::Result<AdminRow> {
-    if let Some(u) = username {
-        conn.execute(
-            "UPDATE admins SET username = ?1 WHERE id = ?2",
-            params![u, id],
-        )?;
-    }
-    if let Some(h) = password_hash {
-        conn.execute(
-            "UPDATE admins SET password_hash = ?1 WHERE id = ?2",
-            params![h, id],
-        )?;
-    }
+    let current = admin_by_id(tx, admin.id)?.ok_or_else(|| anyhow::anyhow!("用户不存在"))?;
+    anyhow::ensure!(
+        current.password_hash == admin.password_hash && current.role == admin.role,
+        "账号已变更，请重新登录"
+    );
+    tx.execute(
+        "UPDATE admins SET password_hash = ?1 WHERE id = ?2",
+        params![hash, admin.id],
+    )?;
+    delete_sessions_for_admin(tx, admin.id)?;
+    Ok(AdminRow {
+        password_hash: hash.into(),
+        ..current
+    })
+}
+
+pub fn rename_admin(conn: &Connection, id: i64, username: &str) -> anyhow::Result<AdminRow> {
+    conn.execute(
+        "UPDATE admins SET username = ?1 WHERE id = ?2",
+        params![username, id],
+    )?;
     conn.query_row(
         "SELECT id, username, password_hash, role, created_at FROM admins WHERE id = ?1",
         params![id],
@@ -1194,10 +1204,6 @@ pub fn session_lookup(conn: &Connection, token: &str) -> anyhow::Result<Option<S
     .map_err(Into::into)
 }
 
-pub fn session_admin(conn: &Connection, token: &str) -> anyhow::Result<Option<AdminRow>> {
-    Ok(session_lookup(conn, token)?.map(|s| s.admin))
-}
-
 pub fn delete_session(conn: &Connection, token: &str) -> anyhow::Result<()> {
     conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])?;
     Ok(())
@@ -1209,6 +1215,18 @@ pub fn delete_sessions_for_admin(conn: &Connection, admin_id: i64) -> anyhow::Re
         params![admin_id],
     )?;
     Ok(n)
+}
+
+pub fn revoke_other_sessions(
+    tx: &crate::db_backend::Transaction<'_>,
+    admin_id: i64,
+    current_token: &str,
+) -> anyhow::Result<()> {
+    tx.execute(
+        "DELETE FROM sessions WHERE admin_id = ?1 AND token <> ?2",
+        params![admin_id, current_token],
+    )?;
+    Ok(())
 }
 
 pub fn purge_expired_sessions(conn: &Connection) -> anyhow::Result<usize> {
@@ -1268,10 +1286,11 @@ pub fn record_login_failure(
     window_secs: i64,
     lock_secs: i64,
 ) -> anyhow::Result<u32> {
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let name = username.trim().to_ascii_lowercase();
     let now = chrono::Utc::now();
     let now_s = now.to_rfc3339();
-    let (fails, first_at, locked_until) = conn
+    let (fails, first_at, locked_until) = tx
         .query_row(
             "SELECT fails, first_at, locked_until FROM login_attempts WHERE LOWER(username) = LOWER(?1)",
             params![name],
@@ -1296,7 +1315,7 @@ pub fn record_login_failure(
     } else {
         locked_until
     };
-    conn.execute(
+    tx.execute(
         "INSERT INTO login_attempts (username, fails, first_at, locked_until)
          VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT(username) DO UPDATE SET
@@ -1305,6 +1324,7 @@ pub fn record_login_failure(
             locked_until = excluded.locked_until",
         params![name, next, first, lock],
     )?;
+    tx.commit()?;
     Ok(next as u32)
 }
 
@@ -1716,18 +1736,6 @@ pub fn prune_audit(conn: &Connection, keep: usize) -> anyhow::Result<usize> {
         params![keep as i64],
     )?;
     Ok(n)
-}
-
-pub fn admin_totp_secret(conn: &Connection, id: i64) -> anyhow::Result<Option<String>> {
-    let row: Option<String> = conn
-        .query_row(
-            "SELECT totp_secret FROM admins WHERE id = ?1",
-            params![id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten();
-    Ok(row)
 }
 
 pub fn set_admin_totp(conn: &Connection, id: i64, secret: Option<&str>) -> anyhow::Result<()> {
@@ -2259,6 +2267,16 @@ mod legacy_schema {
     const OLD: &str = "CREATE TABLE instances(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE login_attempts(id INTEGER PRIMARY KEY, username TEXT NOT NULL, at TEXT NOT NULL);
         CREATE TABLE audit_log(id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL);";
+    #[test]
+    fn owner_lookup_follows_role_changes_without_reopening_setup() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        insert_admin(&conn, "reader", "hash", "observer", "now").unwrap();
+        assert!(!crate::auth::setup_required(&conn).unwrap());
+        insert_admin(&conn, "owner", "hash", "superadmin", "now").unwrap();
+        assert_eq!(superadmin(&conn).unwrap().unwrap().username, "owner");
+    }
+
     #[test]
     fn upgrade_and_reopen() {
         let db = Connection::open_in_memory().unwrap();

@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,29 +27,51 @@ func must(t *testing.T, err error) {
 func bundle(t *testing.T) source {
 	t.Helper()
 	var buf bytes.Buffer
-	names := []string{"cocktail-control", "cocktail-init", "cocktail-runtime", "web/index.html"}
+	pub, key, err := ed25519.GenerateKey(nil)
+	must(t, err)
+	prev := signingPublicKey
+	t.Cleanup(func() { signingPublicKey = prev })
+	signingPublicKey = hex.EncodeToString(pub)
+	host := filepath.Join(t.TempDir(), "host")
+	payload := []byte("test host")
+	h := sha256.Sum256(payload)
+	signature := ed25519.Sign(key, []byte("cocktail-installer-v1:"+hex.EncodeToString(h[:])))
+	must(t, os.WriteFile(host, append(payload, signature...), 0700))
+	original := installerPath
+	installerPath = func() (string, error) { return host, nil }
+	t.Cleanup(func() { installerPath = original })
+	files := map[string][]byte{"web/index.html": []byte("html")}
+	for _, role := range []string{"control", "agent", "init", "runtime"} {
+		files["cocktail-"+role+suffix()] = []byte(role)
+	}
+	hashes := map[string]string{}
+	for n, data := range files {
+		h := sha256.Sum256(data)
+		hashes[n] = hex.EncodeToString(h[:])
+	}
+	raw, err := json.Marshal(map[string]any{"format": "cocktail-bundle-v1", "files": hashes})
+	must(t, err)
+	files["cocktail.manifest.json"] = raw
+	files["cocktail.manifest.sig"] = ed25519.Sign(key, raw)
 	if platform == "windows" {
 		z := zip.NewWriter(&buf)
-		for i, n := range names {
-			if i < 3 {
-				n += ".exe"
-			}
+		for n, data := range files {
 			f, err := z.Create(n)
 			must(t, err)
-			_, err = f.Write([]byte("x"))
+			_, err = f.Write(data)
 			must(t, err)
 		}
 		must(t, z.Close())
 	} else {
 		g := gzip.NewWriter(&buf)
 		a := tar.NewWriter(g)
-		for i, n := range names {
+		for n, data := range files {
 			prefix := "./usr/bin/"
-			if i == 3 {
+			if strings.HasPrefix(n, "web/") {
 				prefix = "./usr/share/cocktail/"
 			}
-			must(t, a.WriteHeader(&tar.Header{Name: prefix + n, Size: 1, Mode: 0644}))
-			_, err := a.Write([]byte("x"))
+			must(t, a.WriteHeader(&tar.Header{Name: prefix + n, Size: int64(len(data)), Mode: 0644}))
+			_, err := a.Write(data)
 			must(t, err)
 		}
 		must(t, a.Close())
@@ -57,6 +81,19 @@ func bundle(t *testing.T) source {
 	must(t, os.WriteFile(p, buf.Bytes(), 0600))
 	hash := sha256.Sum256(buf.Bytes())
 	return source{name: "local", location: p, hash: hex.EncodeToString(hash[:])}
+}
+
+func TestSignatureRequired(t *testing.T) {
+	s := bundle(t)
+	for _, file := range []string{"cocktail-agent" + suffix(), "web/index.html", "web/extra.js", "cocktail.manifest.json", "cocktail.manifest.sig"} {
+		dir := t.TempDir()
+		must(t, unpack(s.location, dir, platform))
+		must(t, validateApp(dir))
+		must(t, os.WriteFile(filepath.Join(dir, file), []byte("changed"), 0600))
+		if validateApp(dir) == nil {
+			t.Errorf("accepted changed %s", file)
+		}
+	}
 }
 
 func TestInstallAndUpgrade(t *testing.T) {

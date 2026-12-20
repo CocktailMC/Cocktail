@@ -234,7 +234,7 @@ func validBackup(dir, name string) bool {
 	if _, err := os.Lstat(filepath.Join(path, "data")); !os.IsNotExist(err) {
 		return false
 	}
-	return validateApp(path) == nil
+	return validateApp(path) == nil && verifyInstaller(filepath.Join(path, "cocktail-host"+suffix())) == nil
 }
 
 func validateApp(app string) error {
@@ -244,7 +244,7 @@ func validateApp(app string) error {
 			return fmt.Errorf(tr("缺少有效的 %s"), file)
 		}
 	}
-	return nil
+	return verifyBundle(app)
 }
 func suffix() string {
 	if platform == "windows" {

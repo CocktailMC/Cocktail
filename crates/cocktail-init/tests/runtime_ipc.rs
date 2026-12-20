@@ -52,10 +52,15 @@ async fn response_and_event(
     .expect("timed out waiting for both response and runtime event")
 }
 
+mod common;
+
 #[tokio::test]
 async fn demo_lifecycle_across_real_init_pipe() {
     let dir = tempfile::tempdir().unwrap();
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cocktail-init"));
+    let Some(init) = common::signed_init() else {
+        return;
+    };
+    let mut cmd = Command::new(init);
     cmd.current_dir(dir.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

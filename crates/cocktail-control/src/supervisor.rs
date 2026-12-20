@@ -571,7 +571,10 @@ impl ServiceSupervisor {
             ));
         }
 
-        // 构建命令：剔除 denylist、注入声明式 env。
+        if name == crate::INIT_SERVICE {
+            let signed = cocktail_shared::signing::bundle()?.program(crate::INIT_SERVICE)?;
+            anyhow::ensure!(spec.program == signed, "拒绝启动非签名目录的 init");
+        }
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args).kill_on_drop(false);
         if let Some(cwd) = &spec.cwd {

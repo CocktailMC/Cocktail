@@ -18,7 +18,7 @@ jobs:
       - name: clippy
         run: cargo clippy -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit --all-targets
       - name: test
-        run: cargo test -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit
+        run: node scripts/test-signed.mjs
 
   windows:
     name: Windows tests
@@ -30,7 +30,7 @@ jobs:
       - name: test
         # Windows 是一等支持平台（命名管道 / IP Helper / 任务计划），
         # 必须让平台相关逻辑进入单测，避免只在 Linux 上绿。
-        run: cargo test -p cocktail-control -p cocktail-init -p cocktail-shared -p cocktail-unit
+        run: node scripts/test-signed.mjs
 
   database-backends:
     name: PostgreSQL and MySQL integration
@@ -103,4 +103,5 @@ jobs:
         run: |
           npm ci
           npm run lint
+          npm test
           npm run build

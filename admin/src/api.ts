@@ -336,6 +336,7 @@ export type Automation = {
 }
 
 export type PanelUser = {
+  is_current: boolean
   id: number
   username: string
   role: string
@@ -548,14 +549,8 @@ const CSRF_KEY = 'cocktail_csrf_token'
 const PERM_KEY = 'cocktail_permissions'
 const EXPIRES_KEY = 'cocktail_session_expires'
 
-// 仅存在于当前页面内存中：登录/初始化响应里的 token 字段仍会返回（兼容脚本与
-// 机器调用），如果后端尚未下发 Set-Cookie，可在本页生命周期内用它兜底发
-// Authorization。刷新页面后内存清空，认证完全依赖 Cookie。
-let memoryToken = ''
-
-export function getToken(): string {
-  return memoryToken
-}
+// 浏览器请求和 WebSocket 握手统一使用同源 HttpOnly Cookie。
+let sessionEpoch = 0
 
 export function getCsrf(): string {
   return localStorage.getItem(CSRF_KEY) ?? ''
@@ -565,25 +560,22 @@ export function hasSession(): boolean {
   return localStorage.getItem(SESSION_KEY) === '1'
 }
 
+export function setPermissions(permissions: string[]) {
+  localStorage.setItem(PERM_KEY, JSON.stringify(permissions))
+}
+
 export function setSession(session: AuthSession) {
+  sessionEpoch++
   localStorage.removeItem(LEGACY_TOKEN_KEY)
-  memoryToken = session.token || ''
-  if (session.csrf_token) localStorage.setItem(CSRF_KEY, session.csrf_token)
-  if (session.permissions) {
-    localStorage.setItem(PERM_KEY, JSON.stringify(session.permissions))
-  }
-  if (session.expires_at) localStorage.setItem(EXPIRES_KEY, session.expires_at)
+  localStorage.setItem(CSRF_KEY, session.csrf_token || '')
+  setPermissions(session.permissions ?? [])
+  localStorage.setItem(EXPIRES_KEY, session.expires_at || '')
   localStorage.setItem(SESSION_KEY, '1')
   // 认证 Cookie 由后端以 HttpOnly 下发，前端不再写同名非 HttpOnly Cookie。
 }
 
-export function setToken(token: string) {
-  if (token) memoryToken = token
-  else clearSession()
-}
-
 export function clearSession() {
-  memoryToken = ''
+  sessionEpoch++
   localStorage.removeItem(LEGACY_TOKEN_KEY)
   localStorage.removeItem(SESSION_KEY)
   localStorage.removeItem(CSRF_KEY)
@@ -630,9 +622,6 @@ function authHeaders(method: string | undefined, extra?: HeadersInit): HeadersIn
   const headers: Record<string, string> = {
     ...(extra as Record<string, string>),
   }
-  // 优先 Cookie（同源 fetch 自动携带）；仅在本次登录响应拿到 token 且后端
-  // 尚未下发 Cookie 的过渡期用内存 token 兼容 Authorization。
-  if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`
   const m = (method ?? 'GET').toUpperCase()
   if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {
     const csrf = getCsrf()
@@ -641,7 +630,7 @@ function authHeaders(method: string | undefined, extra?: HeadersInit): HeadersIn
   return headers
 }
 
-async function handleFailure(res: Response): Promise<never> {
+async function handleFailure(res: Response, epoch: number): Promise<never> {
   let message = res.statusText
   try {
     const body = (await res.json()) as { error?: string }
@@ -649,29 +638,35 @@ async function handleFailure(res: Response): Promise<never> {
   } catch {
     if (res.status === 401) message = '未授权：请登录'
   }
-  if (res.status === 401) {
+  if (res.status === 401 && epoch === sessionEpoch && hasSession()) {
     clearSession()
-    if (onUnauthorized) onUnauthorized()
+    onUnauthorized?.()
   }
   throw new Error(message)
 }
 
+async function fetchChecked(path: string, init: RequestInit) {
+  // Delayed 401s from a previous login must not close the new session.
+  const epoch = sessionEpoch
+  const res = await fetch(path, init)
+  if (!res.ok) await handleFailure(res, epoch)
+  return res
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetchChecked(path, {
     ...init,
     headers: authHeaders(init?.method, init?.headers),
   })
-  if (!res.ok) await handleFailure(res)
   if (res.status === 204) return undefined as T
   return res.json() as Promise<T>
 }
 
 async function requestText(path: string, init?: RequestInit): Promise<string> {
-  const res = await fetch(path, {
+  const res = await fetchChecked(path, {
     ...init,
     headers: authHeaders(init?.method, init?.headers),
   })
-  if (!res.ok) await handleFailure(res)
   return res.text()
 }
 
@@ -1192,8 +1187,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
-  logout: () =>
-    request<void>('/api/v1/auth/logout', { method: 'POST' }).catch(() => undefined),
+  logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
   me: () => request<MeInfo>('/api/v1/auth/me'),
   getSettings: () => request<PanelSettings>('/api/v1/settings'),
   updateSettings: (body: {
@@ -1373,11 +1367,10 @@ export const api = {
   uploadFile: async (id: string, path: string, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    const res = await fetch(
+    const res = await fetchChecked(
       `/api/v1/instances/${id}/files/upload?path=${encodeURIComponent(path)}`,
       { method: 'POST', headers: authHeaders('POST'), body: fd },
     )
-    if (!res.ok) await handleFailure(res)
     return res.json() as Promise<FileEntry>
   },
   mkdir: (id: string, path: string) =>
@@ -1401,12 +1394,11 @@ export const api = {
       core,
       accept_eula: String(accept),
     })
-    const res = await fetch(`/api/v1/instances/${id}/install-jar?${qs}`, {
+    const res = await fetchChecked(`/api/v1/instances/${id}/install-jar?${qs}`, {
       method: 'POST',
       headers: authHeaders('POST'),
       body: fd,
     })
-    if (!res.ok) await handleFailure(res)
     return res.json() as Promise<Instance>
   },
   importArchive: async (
@@ -1416,7 +1408,7 @@ export const api = {
       core?: string
       accept_eula?: boolean
       command?: string
-      args?: string
+      args?: string[]
     },
   ) => {
     const fd = new FormData()
@@ -1427,13 +1419,12 @@ export const api = {
       accept_eula: String(opts?.accept_eula ?? true),
     })
     if (opts?.command?.trim()) qs.set('command', opts.command.trim())
-    if (opts?.args?.trim()) qs.set('args', opts.args.trim())
-    const res = await fetch(`/api/v1/instances/${id}/import-archive?${qs}`, {
+    if (opts?.args) qs.set('args_json', JSON.stringify(opts.args))
+    const res = await fetchChecked(`/api/v1/instances/${id}/import-archive?${qs}`, {
       method: 'POST',
       headers: authHeaders('POST'),
       body: fd,
     })
-    if (!res.ok) await handleFailure(res)
     return res.json() as Promise<ImportArchiveResult>
   },
   setStartupJar: (id: string, path: string) =>
@@ -1442,11 +1433,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),
     }),
-  downloadUrl: (id: string, path: string) => {
-    const token = getToken()
-    const q = token ? `&token=${encodeURIComponent(token)}` : ''
-    return `/api/v1/instances/${id}/files/download?path=${encodeURIComponent(path)}${q}`
-  },
+  downloadUrl: (id: string, path: string) =>
+    `/api/v1/instances/${id}/files/download?path=${encodeURIComponent(path)}`,
   listBackups: (id: string) =>
     request<BackupInfo[]>(`/api/v1/instances/${id}/backups`),
   createBackup: (id: string, key?: string) =>
@@ -1626,33 +1614,27 @@ export const api = {
   importWorld: async (id: string, world: string, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    const res = await fetch(
+    await fetchChecked(
       `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/import`,
       { method: 'POST', headers: authHeaders('POST'), body: fd },
     )
-    if (!res.ok) await handleFailure(res)
   },
-  worldDownloadUrl: (id: string, world: string) => {
-    const token = getToken()
-    const q = token ? `?token=${encodeURIComponent(token)}` : ''
-    return `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/download${q}`
-  },
+  worldDownloadUrl: (id: string, world: string) =>
+    `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/download`,
   worldDownload: async (id: string, world: string) => {
-    const res = await fetch(
+    const res = await fetchChecked(
       `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/download`,
       { headers: authHeaders('GET') },
     )
-    if (!res.ok) await handleFailure(res)
     return res.blob()
   },
   worldUpload: async (id: string, world: string, file: File) => {
     const fd = new FormData()
     fd.append('file', file)
-    const res = await fetch(
+    const res = await fetchChecked(
       `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/upload`,
       { method: 'POST', headers: authHeaders('POST'), body: fd },
     )
-    if (!res.ok) await handleFailure(res)
     return res.json() as Promise<{ ok: boolean; files: number }>
   },
   modrinthSearch: (params: {
@@ -1919,14 +1901,10 @@ export const api = {
 
 export function eventsWsUrl(): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  // 认证优先用同源 Cookie；仅当本次页面会话刚登录、后端还未下发 Cookie 时，
-  // 用内存中的 token 作为 WS 握手的兼容参数（不落 localStorage）。
-  const q = memoryToken ? `?token=${encodeURIComponent(memoryToken)}` : ''
-  return `${proto}://${location.host}/api/v1/events/ws${q}`
+  return `${proto}://${location.host}/api/v1/events/ws`
 }
 
 export function logsWsUrl(id: string): string {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws'
-  const q = memoryToken ? `?token=${encodeURIComponent(memoryToken)}` : ''
-  return `${proto}://${location.host}/api/v1/instances/${id}/logs/ws${q}`
+  return `${proto}://${location.host}/api/v1/instances/${id}/logs/ws`
 }

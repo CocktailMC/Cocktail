@@ -1,4 +1,7 @@
-use crate::api::handlers::{ErrorBody, bad_request, bearer_from_headers, current_admin, db_conn};
+use crate::api::handlers::{
+    ErrorBody, auth_db_error, bad_request, bearer_from_headers, current_admin, current_admin_on,
+    db_conn,
+};
 use crate::state::SharedState;
 use crate::util;
 use axum::Json;
@@ -291,7 +294,18 @@ pub async fn login(
     connect_info: axum::extract::ConnectInfo<std::net::SocketAddr>,
     Json(body): Json<LoginRequest>,
 ) -> impl IntoResponse {
-    let username = body.username.trim().to_string();
+    let username = match crate::auth::validate_username(&body.username) {
+        Ok(name) if body.password.len() <= 128 => name,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorBody {
+                    error: "用户名或密码不正确".into(),
+                }),
+            )
+                .into_response();
+        }
+    };
     // 直接使用 TCP 对端 IP 作为限流键，不再信任 X-Forwarded-For，
     // 否则攻击者可以通过伪造该头绕过登录限速。
     // 如需在反代后保留真实客户端 IP，请在反代层做 SNAT 而非依赖应用层头。
@@ -352,18 +366,58 @@ pub async fn login(
         Ok(admin) => admin,
         Err(e) => return crate::auth_database_unavailable(e),
     };
-    let ok = found
-        .as_ref()
-        .map(|a| crate::auth::verify_password(&body.password, &a.password_hash))
-        .unwrap_or(false);
+    drop(conn);
+    // Bound memory-intensive password checks without blocking async workers or
+    // occupying database connections. A disconnected client still holds its
+    // permit until the blocking task finishes.
+    let ok = if let Some(admin) = &found {
+        let Ok(permit) = state.login_workers.clone().try_acquire_owned() else {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", "2")],
+                Json(ErrorBody {
+                    error: "登录验证繁忙，请稍后重试".into(),
+                }),
+            )
+                .into_response();
+        };
+        let hash = admin.password_hash.clone();
+        match tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            crate::auth::verify_password(&body.password, &hash)
+        })
+        .await
+        {
+            Ok(ok) => ok,
+            Err(_) => {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(ErrorBody {
+                        error: "无法验证登录状态，请稍后重试".into(),
+                    }),
+                )
+                    .into_response();
+            }
+        }
+    } else {
+        false
+    };
+    let conn = match db_conn(&state) {
+        Ok(conn) => conn,
+        Err(resp) => return resp.into_response(),
+    };
     if !ok {
         crate::auth::login_failed(&rate_key);
-        let _ = crate::db::record_login_failure(
-            &conn,
-            &username,
-            crate::auth::LOGIN_WINDOW.as_secs() as i64,
-            crate::auth::LOGIN_LOCK.as_secs() as i64,
-        );
+        if found.is_some() {
+            if let Err(e) = crate::db::record_login_failure(
+                &conn,
+                &username,
+                crate::auth::LOGIN_WINDOW.as_secs() as i64,
+                crate::auth::LOGIN_LOCK.as_secs() as i64,
+            ) {
+                return crate::auth_database_unavailable(e);
+            }
+        }
         crate::util::audit(
             "auth.login_failed",
             None,
@@ -379,7 +433,32 @@ pub async fn login(
             .into_response();
     }
     let admin = found.expect("checked");
-    let (totp_enabled, totp_secret) = match crate::db::admin_totp_state(&conn, admin.id) {
+    // Password verification is deliberately outside the write lock. Re-read the
+    // account under that lock so a reset cannot race the issuance of a session.
+    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
+    let admin = match crate::db::admin_by_id(&tx, admin.id) {
+        Ok(Some(current))
+            if current.password_hash == admin.password_hash
+                && current.role == admin.role
+                && current.username == admin.username =>
+        {
+            current
+        }
+        Ok(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(ErrorBody {
+                    error: "账号已变更，请重新登录".into(),
+                }),
+            )
+                .into_response();
+        }
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
+    let (totp_enabled, totp_secret) = match crate::db::admin_totp_state(&tx, admin.id) {
         Ok(state) => state,
         Err(e) => {
             tracing::error!(error = %e, admin_id = admin.id, "cannot read 2FA state");
@@ -392,6 +471,19 @@ pub async fn login(
                 .into_response();
         }
     };
+    match crate::db::login_locked(&tx, &username) {
+        Ok(false) => {}
+        Ok(true) => {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(ErrorBody {
+                    error: "登录失败次数过多，请稍后再试".into(),
+                }),
+            )
+                .into_response();
+        }
+        Err(e) => return crate::auth_database_unavailable(e),
+    }
     if totp_enabled {
         let Some(totp_secret) = totp_secret.filter(|secret| !secret.trim().is_empty()) else {
             tracing::error!(admin_id = admin.id, "2FA enabled but secret missing");
@@ -407,11 +499,22 @@ pub async fn login(
             Some(code) if crate::totp::verify_code(&totp_secret, code) => {}
             Some(_) => {
                 crate::auth::login_failed(&rate_key);
-                let _ = crate::db::record_login_failure(
+                drop(tx);
+                if let Err(e) = crate::db::record_login_failure(
                     &conn,
                     &username,
                     crate::auth::LOGIN_WINDOW.as_secs() as i64,
                     crate::auth::LOGIN_LOCK.as_secs() as i64,
+                ) {
+                    return crate::auth_database_unavailable(e);
+                }
+                crate::util::audit(
+                    "auth.2fa_failed",
+                    None,
+                    serde_json::json!({
+                        "username": username, "peer": peer
+                    }),
+                    "login",
                 );
                 return (
                     StatusCode::UNAUTHORIZED,
@@ -433,13 +536,18 @@ pub async fn login(
             }
         }
     }
-    state.login_limiter.reset(&rate_key);
-    let _ = crate::db::clear_login_failures(&conn, &admin.username);
-    crate::auth::login_succeeded(&rate_key);
-    let (token, csrf) = match crate::auth::create_session(&conn, &admin) {
+    if let Err(e) = crate::db::clear_login_failures(&tx, &admin.username) {
+        return crate::auth_database_unavailable(e);
+    }
+    let (token, csrf) = match crate::auth::create_session(&tx, &admin) {
         Ok(t) => t,
-        Err(e) => return bad_request(e.to_string()).into_response(),
+        Err(e) => return crate::auth_database_unavailable(e),
     };
+    if let Err(e) = tx.commit() {
+        return crate::auth_database_unavailable(e);
+    }
+    state.login_limiter.reset(&rate_key);
+    crate::auth::login_succeeded(&rate_key);
     let expires_at =
         (chrono::Utc::now() + chrono::Duration::hours(crate::auth::SESSION_TTL_HOURS)).to_rfc3339();
     let panel_name = panel_name_of(&conn);
@@ -475,8 +583,12 @@ fn logout_token(headers: &HeaderMap) -> Option<String> {
 
 pub async fn logout(State(state): State<SharedState>, headers: HeaderMap) -> Response {
     if let Some(token) = logout_token(&headers) {
-        if let Ok(conn) = db_conn(&state) {
-            let _ = crate::db::delete_session(&conn, &token);
+        let conn = match db_conn(&state) {
+            Ok(conn) => conn,
+            Err(resp) => return resp.into_response(),
+        };
+        if let Err(e) = crate::db::delete_session(&conn, &token) {
+            return crate::auth_database_unavailable(e);
         }
     }
     append_set_cookie(
@@ -520,10 +632,6 @@ pub async fn change_password(
         Ok(a) => a,
         Err(resp) => return resp.into_response(),
     };
-    let conn = match db_conn(&state) {
-        Ok(c) => c,
-        Err(resp) => return resp.into_response(),
-    };
     if !crate::auth::verify_password(&body.current_password, &admin.password_hash) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -537,75 +645,68 @@ pub async fn change_password(
         Ok(h) => h,
         Err(e) => return bad_request(e.to_string()).into_response(),
     };
-    if let Err(e) = crate::db::update_admin(&conn, admin.id, None, Some(&hash)) {
-        return bad_request(e.to_string()).into_response();
+    let conn = match db_conn(&state) {
+        Ok(c) => c,
+        Err(resp) => return resp.into_response(),
+    };
+    let tx = match conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate) {
+        Ok(tx) => tx,
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
+    match current_admin_on(&state, &headers, &tx) {
+        Ok(current) if current.id == admin.id && current.password_hash == admin.password_hash => {}
+        Ok(_) => return StatusCode::UNAUTHORIZED.into_response(),
+        Err(resp) => return resp.into_response(),
     }
-    let _ = crate::db::delete_sessions_for_admin(&conn, admin.id);
-    if let Ok((token, csrf)) = crate::auth::create_session(&conn, &admin) {
-        let expires_at = (chrono::Utc::now()
-            + chrono::Duration::hours(crate::auth::SESSION_TTL_HOURS))
-        .to_rfc3339();
-        let panel_name = panel_name_of(&conn);
-        crate::util::audit(
-            "auth.password",
-            None,
-            serde_json::json!({ "username": admin.username }),
-            &admin.username,
-        );
-        let payload = session_payload(token.clone(), csrf, expires_at, &admin, panel_name);
-        return with_session_cookie(Json(payload).into_response(), &token);
-    }
-    StatusCode::NO_CONTENT.into_response()
-}
-
-#[derive(Deserialize)]
-pub struct TotpSetupResponse {
-    pub secret: String,
-    pub otpauth_url: String,
+    let rotated = (|| -> anyhow::Result<_> {
+        let updated = crate::db::replace_password(&tx, &admin, &hash)?;
+        let (token, csrf) = crate::auth::create_session(&tx, &updated)?;
+        tx.commit()?;
+        Ok((updated, token, csrf))
+    })();
+    let (admin, token, csrf) = match rotated {
+        Ok(session) => session,
+        Err(e) => return crate::auth_database_unavailable(e),
+    };
+    let expires_at =
+        (chrono::Utc::now() + chrono::Duration::hours(crate::auth::SESSION_TTL_HOURS)).to_rfc3339();
+    crate::util::audit(
+        "auth.password",
+        None,
+        serde_json::json!({ "username": admin.username }),
+        &admin.username,
+    );
+    let payload = session_payload(
+        token.clone(),
+        csrf,
+        expires_at,
+        &admin,
+        panel_name_of(&conn),
+    );
+    with_session_cookie(Json(payload).into_response(), &token)
 }
 
 pub async fn totp_setup(
     State(state): State<SharedState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let token = bearer_from_headers(&headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
     let conn = db_conn(&state)?;
-    let admin = if state
-        .env_api_token
-        .as_ref()
-        .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()))
-    {
-        crate::db::superadmin(&conn).ok().flatten()
-    } else {
-        crate::db::session_admin(&conn, &token).ok().flatten()
-    };
-    let admin = admin.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(auth_db_error)?;
+    let admin = current_admin_on(&state, &headers, &tx)?;
     // 已启用 2FA 时不允许用现存会话静默换绑新的认证器密钥：否则会话被劫持后
     // 可以覆盖 pending secret 并用自己的 TOTP 重新开启 2FA。必须先用
     // 密码 + 当前 TOTP 关闭 2FA（/auth/2fa/disable），再重新绑定。
-    if crate::db::admin_2fa_enabled(&conn, admin.id).map_err(|e| bad_request(e.to_string()))? {
+    if crate::db::admin_2fa_enabled(&tx, admin.id).map_err(auth_db_error)? {
         return Err(bad_request(
             "2FA 已启用；请先验证当前密码与动态码关闭后再重新绑定",
         ));
     }
     let secret = crate::totp::generate_secret().map_err(|e| bad_request(e.to_string()))?;
     let url = crate::totp::otpauth_url(&secret, &admin.username, "Cocktail Manager");
-    crate::db::set_admin_totp_pending(&conn, admin.id, &secret)
-        .map_err(|e| bad_request(e.to_string()))?;
+    crate::db::set_admin_totp_pending(&tx, admin.id, &secret).map_err(auth_db_error)?;
+    tx.commit().map_err(auth_db_error)?;
     Ok(Json(
         serde_json::json!({ "secret": secret, "otpauth_url": url }),
     ))
@@ -621,42 +722,26 @@ pub async fn totp_verify(
     headers: HeaderMap,
     Json(body): Json<TotpVerifyBody>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let token = bearer_from_headers(&headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
     let conn = db_conn(&state)?;
-    let admin = if state
-        .env_api_token
-        .as_ref()
-        .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()))
-    {
-        crate::db::superadmin(&conn).ok().flatten()
-    } else {
-        crate::db::session_admin(&conn, &token).ok().flatten()
-    };
-    let admin = admin.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
-    let secret = crate::db::admin_totp_secret(&conn, admin.id)
-        .map_err(|e| bad_request(e.to_string()))?
-        .unwrap_or_default();
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(auth_db_error)?;
+    let admin = current_admin_on(&state, &headers, &tx)?;
+    let (already_enabled, secret) =
+        crate::db::admin_totp_state(&tx, admin.id).map_err(auth_db_error)?;
+    let secret = secret.unwrap_or_default();
     if secret.is_empty() {
         return Err(bad_request("2FA not set up"));
     }
     if !crate::totp::verify_code(&secret, body.code) {
         return Err(bad_request("invalid 2FA code"));
     }
-    crate::db::enable_admin_totp(&conn, admin.id).map_err(|e| bad_request(e.to_string()))?;
+    if !already_enabled {
+        crate::db::enable_admin_totp(&tx, admin.id).map_err(auth_db_error)?;
+        let token = bearer_from_headers(&headers).unwrap_or_default();
+        crate::db::revoke_other_sessions(&tx, admin.id, &token).map_err(auth_db_error)?;
+    }
+    tx.commit().map_err(auth_db_error)?;
     util::audit(
         "auth.2fa_verify",
         None,
@@ -670,34 +755,9 @@ pub async fn totp_status(
     State(state): State<SharedState>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let token = bearer_from_headers(&headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
     let conn = db_conn(&state)?;
-    let admin = if state
-        .env_api_token
-        .as_ref()
-        .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()))
-    {
-        crate::db::superadmin(&conn).ok().flatten()
-    } else {
-        crate::db::session_admin(&conn, &token).ok().flatten()
-    };
-    let admin = admin.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
-    let enabled =
-        crate::db::admin_2fa_enabled(&conn, admin.id).map_err(|e| bad_request(e.to_string()))?;
+    let admin = current_admin_on(&state, &headers, &conn)?;
+    let enabled = crate::db::admin_2fa_enabled(&conn, admin.id).map_err(auth_db_error)?;
     Ok(Json(serde_json::json!({ "enabled": enabled })))
 }
 
@@ -714,32 +774,7 @@ pub async fn totp_disable(
     headers: HeaderMap,
     Json(body): Json<TotpDisableBody>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    let token = bearer_from_headers(&headers).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
-    let conn = db_conn(&state)?;
-    let admin = if state
-        .env_api_token
-        .as_ref()
-        .is_some_and(|t| crate::crypto::ct_eq(t.as_bytes(), token.as_bytes()))
-    {
-        crate::db::superadmin(&conn).ok().flatten()
-    } else {
-        crate::db::session_admin(&conn, &token).ok().flatten()
-    };
-    let admin = admin.ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(ErrorBody {
-                error: "未登录".into(),
-            }),
-        )
-    })?;
+    let admin = current_admin(&state, &headers).await?;
     if !crate::auth::verify_password(&body.password, &admin.password_hash) {
         util::audit(
             "auth.2fa_disable_denied",
@@ -754,15 +789,21 @@ pub async fn totp_disable(
             }),
         ));
     }
-    let enabled =
-        crate::db::admin_2fa_enabled(&conn, admin.id).map_err(|e| bad_request(e.to_string()))?;
-    let secret = crate::db::admin_totp_secret(&conn, admin.id)
-        .map_err(|e| bad_request(e.to_string()))?
-        .unwrap_or_default();
+    let conn = db_conn(&state)?;
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(auth_db_error)?;
+    let current = current_admin_on(&state, &headers, &tx)?;
+    if current.id != admin.id || current.password_hash != admin.password_hash {
+        return Err(bad_request("账号已变更，请重新登录"));
+    }
+    let (enabled, secret) = crate::db::admin_totp_state(&tx, admin.id).map_err(auth_db_error)?;
+    let secret = secret.unwrap_or_default();
     if !enabled || secret.is_empty() {
         return Err(bad_request("2FA 未启用"));
     }
     if !crate::totp::verify_code(&secret, body.code) {
+        drop(tx);
         util::audit(
             "auth.2fa_disable_denied",
             None,
@@ -776,7 +817,10 @@ pub async fn totp_disable(
             }),
         ));
     }
-    crate::db::set_admin_totp(&conn, admin.id, None).map_err(|e| bad_request(e.to_string()))?;
+    crate::db::set_admin_totp(&tx, admin.id, None).map_err(auth_db_error)?;
+    let token = bearer_from_headers(&headers).unwrap_or_default();
+    crate::db::revoke_other_sessions(&tx, admin.id, &token).map_err(auth_db_error)?;
+    tx.commit().map_err(auth_db_error)?;
     util::audit(
         "auth.2fa_disable",
         None,
@@ -1112,6 +1156,11 @@ mod tests {
         assert_eq!(s, StatusCode::UNAUTHORIZED);
 
         // 启用 2FA，拿到真实 TOTP
+        let previous_device = {
+            let conn = state.db.get().unwrap();
+            let admin = crate::db::superadmin(&conn).unwrap().unwrap();
+            crate::auth::create_session(&conn, &admin).unwrap().0
+        };
         let (s, _, v) = request_with_headers(
             &state,
             "POST",
@@ -1132,6 +1181,11 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::OK, "2fa verify failed: {v}");
+        assert!(
+            crate::db::session_lookup(&state.db.get().unwrap(), &previous_device)
+                .unwrap()
+                .is_none()
+        );
 
         // 已启用后不得用现存会话静默换绑认证器；旧密钥必须继续有效。
         let (s, _, v) = request_with_headers(
@@ -1164,6 +1218,7 @@ mod tests {
             StatusCode::OK,
             "existing TOTP secret must remain valid: {v}"
         );
+        let second_device = v["token"].as_str().unwrap().to_owned();
 
         // 正确 TOTP + 错误密码：拒绝
         let (s, _, _) = request_with_headers(
@@ -1197,6 +1252,11 @@ mod tests {
         );
 
         // 双因子都正确才允许关闭
+        assert!(
+            crate::db::session_lookup(&state.db.get().unwrap(), &second_device)
+                .unwrap()
+                .is_some()
+        );
         let (s, v) = request(
             &state,
             "POST",
@@ -1209,6 +1269,121 @@ mod tests {
         assert_eq!(v["ok"], true);
         let (_, v) = request(&state, "GET", "/api/v1/auth/2fa/status", Some(&token), None).await;
         assert_eq!(v["enabled"], false);
+        assert!(
+            crate::db::session_lookup(&state.db.get().unwrap(), &second_device)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn password_rotation_revokes_old_sessions_and_rejects_stale_credentials() {
+        let (_tmp, state) = setup_state().await;
+        let old = super::super::testutil::setup_and_login(&state).await;
+        let (admin, other) = {
+            let conn = state.db.get().unwrap();
+            let admin = crate::db::superadmin(&conn).unwrap().unwrap();
+            let (other, _) = crate::auth::create_session(&conn, &admin).unwrap();
+            (admin, other)
+        };
+        let (s, headers, v) = request_with_headers(
+            &state, "PUT", "/api/v1/auth/password", &bearer(&old),
+            Some(serde_json::json!({"current_password":"S3cretPass!123","new_password":"Changed!Pass123"})),
+        ).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let fresh = v["token"].as_str().unwrap();
+        assert!(
+            session_cookie_from(&headers)
+                .unwrap()
+                .starts_with(&format!("cocktail_token={fresh};"))
+        );
+        let conn = state.db.get().unwrap();
+        for token in [&old, &other] {
+            assert!(crate::db::session_lookup(&conn, token).unwrap().is_none());
+        }
+        assert!(crate::db::session_lookup(&conn, fresh).unwrap().is_some());
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert!(crate::db::replace_password(&tx, &admin, "stale").is_err());
+    }
+
+    #[tokio::test]
+    async fn failed_revocation_rolls_back_password_and_allows_logout_retry() {
+        let (_tmp, state) = setup_state().await;
+        let token = super::super::testutil::setup_and_login(&state).await;
+        let original = {
+            let conn = state.db.get().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER block_delete BEFORE DELETE ON sessions
+                BEGIN SELECT RAISE(ABORT, 'internal-test-detail'); END;",
+            )
+            .unwrap();
+            crate::db::superadmin(&conn).unwrap().unwrap().password_hash
+        };
+        for (method, uri, body) in [
+            (
+                "PUT",
+                "/api/v1/auth/password",
+                Some(serde_json::json!({
+                    "current_password":"S3cretPass!123","new_password":"Changed!Pass123"
+                })),
+            ),
+            ("POST", "/api/v1/auth/logout", None),
+        ] {
+            let (s, headers, v) =
+                request_with_headers(&state, method, uri, &bearer(&token), body).await;
+            assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE, "{v}");
+            assert!(session_cookie_from(&headers).is_none());
+            assert!(!v.to_string().contains("internal-test-detail"));
+        }
+        {
+            let conn = state.db.get().unwrap();
+            assert_eq!(
+                crate::db::superadmin(&conn).unwrap().unwrap().password_hash,
+                original
+            );
+            assert!(crate::db::session_lookup(&conn, &token).unwrap().is_some());
+            conn.execute_batch("DROP TRIGGER block_delete").unwrap();
+        }
+        let (s, _) = request(&state, "POST", "/api/v1/auth/logout", Some(&token), None).await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn login_payload_is_bounded_and_unknown_names_do_not_fill_account_locks() {
+        let (_tmp, state) = setup_state().await;
+        super::super::testutil::setup_and_login(&state).await;
+        let _busy = state.login_workers.acquire_many(4).await.unwrap();
+        let (s, _) = request(
+            &state,
+            "POST",
+            "/api/v1/auth/login",
+            None,
+            Some(serde_json::json!({"username":"rootadmin","password":"S3cretPass!123"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+        for (name, status) in [
+            ("x".repeat(5000), StatusCode::PAYLOAD_TOO_LARGE),
+            ("x".repeat(33), StatusCode::UNAUTHORIZED),
+            ("unknown_name".into(), StatusCode::UNAUTHORIZED),
+        ] {
+            let (s, _) = request(
+                &state,
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(serde_json::json!({"username":name,"password":"test-password"})),
+            )
+            .await;
+            assert_eq!(s, status);
+        }
+        let conn = state.db.get().unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM login_attempts", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[tokio::test]
