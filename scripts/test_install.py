@@ -136,6 +136,31 @@ class InstallerTests(unittest.TestCase):
         with patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "0"}):
             self.assertEqual(install.asset_urls(url), [url])
 
+    def test_local_write_failure_does_not_retry_download(self):
+        url = "https://github.com/CocktailMC/Cocktail/releases/download/v1/app.zip"
+        asset = {"browser_download_url": url, "size": 4, "name": "app.zip"}
+        for failure, message in [(OSError("disk full"), "disk full"), (2, "short write")]:
+            with self.subTest(message), patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "1"}), \
+                    patch.object(install, "request", side_effect=lambda _: io.BytesIO(b"data")) as fetch, \
+                    patch.object(Path, "open") as opened:
+                output = opened.return_value.__enter__.return_value
+                output.write.side_effect = [failure] * 3
+                with self.assertRaisesRegex(install.InstallError, message):
+                    install.download_asset(asset, Path("app.zip"))
+                fetch.assert_called_once_with(install.asset_urls(url)[0])
+                output.truncate.assert_not_called()
+
+    def test_network_read_failure_retries_from_the_start(self):
+        url = "https://github.com/CocktailMC/Cocktail/releases/download/v1/app.zip"
+        interrupted = io.BytesIO()
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "1"}), \
+                patch.object(interrupted, "read", side_effect=[b"partial", OSError("connection reset")]), \
+                patch.object(install, "request", side_effect=[interrupted, io.BytesIO(b"ok")]) as fetch:
+            dest = Path(folder) / "app.zip"
+            install.download_asset({"browser_download_url": url, "size": 2, "name": "app.zip"}, dest)
+            self.assertEqual(dest.read_bytes(), b"ok")
+            self.assertEqual([c.args[0] for c in fetch.call_args_list], install.asset_urls(url)[:2])
+
     def test_reject_disagreeing_github_and_proxy_digests(self):
         release = release_fixture()
         asset = release["assets"][0]

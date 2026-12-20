@@ -41,6 +41,10 @@ class ReleaseUnavailable(InstallError):
     """A release or matching prebuilt asset does not exist."""
 
 
+class DownloadWriteError(InstallError):
+    """A local write failed, so switching download sources cannot help."""
+
+
 def host_platform() -> tuple[str, str]:
     system = platform.system().lower()
     arch = ARCHITECTURES.get(platform.machine().lower())
@@ -148,12 +152,22 @@ def download_asset(asset: dict, destination: Path) -> None:
     urls = asset_urls(asset["browser_download_url"], proxy=asset.get("allow_proxy", True))
     with destination.open("xb") as output:
         for url in urls:
+            size = 0
             try:
                 with request(url) as response:
-                    shutil.copyfileobj(response, output)
-                if "size" in asset and output.tell() != asset["size"]:
+                    while chunk := response.read(1024 * 1024):
+                        try:
+                            written = output.write(chunk)
+                        except OSError as error:
+                            raise DownloadWriteError(f"Cannot write {destination}: {error}") from error
+                        if written != len(chunk):
+                            raise DownloadWriteError(f"Cannot write {destination}: short write")
+                        size += written
+                if "size" in asset and size != asset["size"]:
                     raise InstallError(f"Incomplete download: {asset['name']}")
                 return
+            except DownloadWriteError:
+                raise
             except (OSError, http.client.HTTPException, InstallError) as error:
                 if url == urls[-1]:
                     raise InstallError(f"Download failed: {error}") from error
