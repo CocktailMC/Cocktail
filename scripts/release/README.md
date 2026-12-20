@@ -168,6 +168,30 @@ Cocktail.26Q4.08.AT-D.01+B1842.Linux.aarch64.tar.gz
 Cocktail.26Q4.08.AT-D.01+B1842.Windows.aarch64.zip
 ```
 
-正式仓库发布时，`download_links.py` 根据实际打包的文件在发布说明末尾生成下载表。安装器和应用包各提供 GH-Proxy 加速与 GitHub 直连两个入口，`SHA256SUMS` 指向 GitHub。可在仓库根目录使用 `python3 scripts/release/download_links.py <tag>` 预览。
+正式仓库发布时，`download_links.py` 在发布说明末尾生成 Gitee、GH-Proxy 和 GitHub 直连下载表，`SHA256SUMS` 指向 GitHub。可在仓库根目录使用 `python3 scripts/release/download_links.py <tag>` 预览。
+
+## Gitee 同步
+
+[GitHub](https://github.com/CocktailMC/Cocktail) 为源仓库，[Gitee](https://gitee.com/cocktailmc/cocktail-panel) 为国内镜像。同步工具从公开 GitHub 仓库重新抓取 `main`、`codex/strict-component-signing` 和 `v` 开头的版本标签，按原名普通推送。不会推送本地工作树、备份分支、草稿或未公开提交，不强推，也不自动删除 Gitee 的引用。远端发生分叉时先比较历史再处理。
+
+### 启用云端同步
+
+1. 在 [Actions Secrets](https://github.com/CocktailMC/Cocktail/settings/secrets/actions) 添加 `GITEE_TOKEN`，使用具备目标仓库推送和发行版写入权限的专用账号。若 HTTPS 登录需要指定账号，在 Actions Variables 配置 `GITEE_USERNAME`。无需把本机 SSH 私钥交给工作流。
+2. 重新运行开发分支的 [同步工作流](../../.github/workflows/sync-gitee.yml)。该分支的推送会补齐 Linux 引导脚本使用的 BT-D.02 和 ARM64 预发布附件。缺少令牌时只运行测试并在摘要中标记未写入。检查日志中的 `Checked … public refs` 和 `Verify Gitee`，再从 Gitee 对照文件摘要。
+3. 工作流随相应分支生效。合入默认分支后，主分支推送、公开 Release 发布和手动运行都可触发。DT 流水线在发布成功后显式调用同步，避免依赖自动生成的发布事件。手动运行时可填写单个已发布的标签补传附件。
+
+上传前，脚本核对 GitHub API 的文件大小和 SHA-256，上传后从 Gitee 回读校验。重跑时不覆盖同名附件。摘要冲突时任务失败，请人工核对两端来源。Git 标签和发行附件是两套独立数据，仅同步 Git 不会产生下载附件。
+
+### 本地按需同步
+
+在仓库根目录使用 Python 3.11 或更高版本。脚本仅为当前 Git 子进程使用[经官方指纹核对的主机公钥](https://help.gitee.com/account/gitees-ssh-key-fingerprints/)，不改变默认推送目标。
+
+```sh
+python3 scripts/release/sync_gitee.py --ssh --dry-run
+python3 scripts/release/sync_gitee.py --ssh
+# 下面的附件操作还需要环境变量 GITEE_TOKEN
+python3 scripts/release/sync_gitee.py --ssh --bootstrap
+python3 scripts/release/sync_gitee.py --ssh --release v26Q4.10.DT.01-arm64
+```
 
 包内的 deb/rpm 版本不带构建号。MSI 不是门禁：运行器上没有 WiX 时只发布 zip。**本文档不授权发布**；tag / GitHub Release 仍由维护者在 Actions 里手动执行并确认。
