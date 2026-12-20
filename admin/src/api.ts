@@ -1604,7 +1604,7 @@ export const api = {
   resetWorld: (id: string, world: string) =>
     request<void>(
       `/api/v1/instances/${id}/worlds/${encodeURIComponent(world)}/reset`,
-      { method: 'POST' },
+      { method: 'POST', body: JSON.stringify({ confirm: world }) },
     ),
   exportWorld: (id: string, world: string) =>
     request<BackupInfo>(

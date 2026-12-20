@@ -90,7 +90,7 @@ function exercise() {
     rmSync(host)
   }
   assert.equal(existsSync(data),false)
-  if (suffix || (process.platform === 'linux' && process.arch === 'x64')) {
+  if (suffix || (process.platform === 'linux' && ['x64', 'arm64'].includes(process.arch))) {
     mkdirSync(join(data,'runtime/7z'),{recursive:true})
     writeFileSync(join(data,'runtime/7z',suffix ? '7za.exe' : '7zzs'),'modified')
     probe(control,78)

@@ -15,10 +15,19 @@ pub async fn list_worlds(
     map_result(instance::list_worlds(&state, &id).await)
 }
 
+#[derive(serde::Deserialize)]
+pub struct ResetWorldRequest {
+    confirm: String,
+}
+
 pub async fn reset_world(
     State(state): State<SharedState>,
     Path((id, world)): Path<(String, String)>,
+    Json(request): Json<ResetWorldRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    if request.confirm != world {
+        return Err(bad_request("world name confirmation mismatch"));
+    }
     match instance::reset_world(&state, &id, &world).await {
         Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(e) if e.to_string().contains("not found") => Err(not_found(e.to_string())),

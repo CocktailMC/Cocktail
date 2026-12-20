@@ -36,13 +36,43 @@ type source struct {
 	online                    bool
 }
 
-func download(ctx context.Context, address string, dest io.Writer, limit int64) error {
+const githubProxy = "https://gh-proxy.com/"
+
+// Only relay public Cocktail assets. API requests and URLs carrying parameters
+// stay on the original route. A nil reset means this download must be direct.
+func proxyAsset(address string) bool {
+	return os.Getenv("COCKTAIL_GH_PROXY") != "0" &&
+		strings.HasPrefix(address, "https://github.com/"+repository+"/releases/download/") &&
+		!strings.ContainsAny(address, "?#")
+}
+
+func download(ctx context.Context, address string, dest io.Writer, limit int64, reset func() error) error {
+	if reset != nil && proxyAsset(address) {
+		err := downloadOnce(ctx, address, dest, limit, true)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if err := reset(); err != nil {
+			return err
+		}
+	}
+	return downloadOnce(ctx, address, dest, limit, false)
+}
+
+func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int64, proxy bool) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return err
 	}
-	if req.URL.Scheme != "https" || (req.URL.Host != "api.github.com" && req.URL.Host != "github.com") {
+	if req.URL.User != nil || req.URL.Scheme != "https" || (req.URL.Host != "api.github.com" && req.URL.Host != "github.com") {
 		return errors.New(tr("非官方发布地址"))
+	}
+	if proxy {
+		req.URL, err = url.Parse(githubProxy + address)
+		if err != nil {
+			return err
+		}
+		req.Host = req.URL.Host
 	}
 	req.Header.Set("User-Agent", "Cocktail-install/1")
 	client := http.Client{Timeout: 15 * time.Minute, CheckRedirect: func(r *http.Request, via []*http.Request) error {
@@ -140,7 +170,7 @@ func resolve(ctx context.Context, o options) (source, error) {
 		address = endpoint + "/tags/" + url.PathEscape(o.version)
 	}
 	var buf strings.Builder
-	if err := download(ctx, address, &buf, 16<<20); err != nil {
+	if err := download(ctx, address, &buf, 16<<20, nil); err != nil {
 		return source{}, err
 	}
 	var r release
@@ -169,7 +199,11 @@ func resolve(ctx context.Context, o options) (source, error) {
 	digest, _ := strings.CutPrefix(pkg.Digest, "sha256:")
 	if sums.Name != "" {
 		buf.Reset()
-		if err = download(ctx, sums.URL, &buf, 1<<20); err != nil {
+		var reset func() error
+		if validHash(digest) {
+			reset = func() error { buf.Reset(); return nil }
+		}
+		if err = download(ctx, sums.URL, &buf, 1<<20, reset); err != nil {
 			return source{}, err
 		}
 		h, err := checksum(buf.String(), pkg.Name)
@@ -210,7 +244,17 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 	h := sha256.New()
 	w := io.MultiWriter(f, h)
 	if s.online {
-		err = download(ctx, s.location, io.MultiWriter(w, &meter{log: log}), maxPackage)
+		progress := &meter{log: log}
+		err = download(ctx, s.location, io.MultiWriter(w, progress), maxPackage, func() error {
+			log("gh-proxy.com → GitHub")
+			h.Reset()
+			progress.total, progress.reported = 0, 0
+			if err := f.Truncate(0); err != nil {
+				return err
+			}
+			_, err := f.Seek(0, io.SeekStart)
+			return err
+		})
 	} else {
 		var input *os.File
 		input, err = os.Open(s.location)
@@ -238,7 +282,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 
 func catalog(ctx context.Context, stable bool) ([]release, error) {
 	var buf strings.Builder
-	if err := download(ctx, "https://api.github.com/repos/"+repository+"/releases?per_page=100", &buf, 16<<20); err != nil {
+	if err := download(ctx, "https://api.github.com/repos/"+repository+"/releases?per_page=100", &buf, 16<<20, nil); err != nil {
 		return nil, err
 	}
 	var list []release

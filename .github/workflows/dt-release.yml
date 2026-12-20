@@ -113,9 +113,21 @@ jobs:
     name: Linux packages
     needs: plan
     if: needs.plan.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: Cocktail-install/go.mod
+          cache-dependency-path: Cocktail-install/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
@@ -138,16 +150,17 @@ jobs:
           COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         run: |
           set -eu
-          python3 scripts/package_linux.py --version "$VERSION"
+          python3 scripts/package_linux.py --arch "${{ matrix.arch }}" --version "$VERSION"
           tar -C dist/stage -czf dist/linux.tar.gz .
           python3 scripts/release/cocktail_release.py rename-dist \
             --version "$VERSION" \
             --build "${{ needs.plan.outputs.build }}" \
             --dist dist \
-            --require deb,rpm,tar.gz
+            --require deb,rpm,tar.gz --arch "${{ matrix.arch }}"
+          python3 scripts/release/build_installer.py --arch "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-packages
+          name: linux-${{ matrix.arch }}-packages
           path: dist/Cocktail.*
           if-no-files-found: error
 
@@ -155,9 +168,21 @@ jobs:
     name: Windows zip
     needs: plan
     if: needs.plan.outputs.release == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: windows-latest
+          - arch: aarch64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: Cocktail-install/go.mod
+          cache-dependency-path: Cocktail-install/go.sum
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
@@ -180,15 +205,17 @@ jobs:
           COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         shell: pwsh
         run: |
-          ./scripts/package-windows.ps1 -Version "${{ needs.plan.outputs.version }}"
+          ./scripts/package-windows.ps1 -Arch "${{ matrix.arch }}" -Version "${{ needs.plan.outputs.version }}"
           python scripts/release/cocktail_release.py rename-dist `
             --version "${{ needs.plan.outputs.version }}" `
             --build "${{ needs.plan.outputs.build }}" `
             --dist dist `
-            --require zip
+            --require zip --arch "${{ matrix.arch }}"
+          if ($LASTEXITCODE) { throw "Packaging failed" }
+          python scripts/release/build_installer.py --arch "${{ matrix.arch }}"
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-packages
+          name: windows-${{ matrix.arch }}-packages
           path: dist/Cocktail.*
           if-no-files-found: error
 
@@ -222,7 +249,19 @@ jobs:
             echo "tag $TAG already exists; refusing to replace it"
             exit 1
           fi
+          for arch in x86_64 aarch64; do
+            for ext in deb rpm tar.gz; do
+              test -s dist/Cocktail.*.Linux."$arch"."$ext"
+            done
+            test -s dist/Cocktail.*.Windows."$arch".zip
+            test -s "dist/Cocktail.install.Linux.$arch"
+            test -s "dist/Cocktail.install.Windows.$arch.exe"
+          done
           (cd dist && sha256sum Cocktail.* > SHA256SUMS)
+          if [ "$GITHUB_REPOSITORY" = "CocktailMC/Cocktail" ]; then
+            printf '\n\n' >> dist/notes.md
+            python3 scripts/release/download_links.py "$TAG" >> dist/notes.md
+          fi
           args=(release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file dist/notes.md)
           if [ "$PRERELEASE" = "true" ]; then
             args+=(--prerelease)

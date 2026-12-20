@@ -735,6 +735,7 @@ mod tests {
             every_secs: 60,
             command: None,
             enabled: true,
+            consecutive_failures: 0,
             next_run_at: chrono::Utc::now(),
         };
         crate::db::store_schedules(&conn, &[schedule]).unwrap();

@@ -38,6 +38,18 @@ $env:COCKTAIL_WEB_ROOT = (Resolve-Path .\stage\web).Path
 
 GitHub Actions 发布需要配置变量 `COCKTAIL_SIGNING_PUBLIC_KEY` 和机密 `COCKTAIL_SIGNING_KEY_PEM`。限制机密只供受信发布流程访问。轮换时需同时更新公钥、重新编译全部组件和安装器并重新签名。旧公钥的安装器无法安装新密钥签发的包。
 
+## 多架构发布和部署
+
+`dt-release.yml` 在 Linux 和 Windows 上分别运行 x86_64 和 AArch64 构建。Linux 生成 deb、rpm、tar.gz，Windows 生成 ZIP。可选的 WiX MSI 模板仅适用于 x64。每组在签名前检查四个程序的 ELF 或 PE 架构，随后构建同密钥安装器，用该安装器在临时目录离线安装归档并执行四个入口的 `--verify-components`。发布作业检查两套文件齐全后生成统一的 `SHA256SUMS`。架构名称和下载方式见[快速开始](../README.md#快速开始)。
+
+本机构建时使用对应架构的原生 Rust 工具链。Linux 可用 `python3 scripts/package_linux.py --arch aarch64`，Windows 可用 `./scripts/package-windows.ps1 -Arch aarch64`。架构参数只用于检查和标记产物。`Cocktail-install/build.ps1` 使用 Go 交叉构建两个平台的四个签名安装器，文件名带 `-aarch64` 的是 ARM64 版本。
+
+离线安装只向安装器传入归档路径和独立核对过的摘要。Python 便携安装还需同目录的 `sign-components.mjs` 及可信公钥。Linux 系统包交给系统包管理器安装，安装前另行核对包来源与摘要。服务启动时仍会验证组件。新旧架构或签名密钥切换时请先停止服务，独立备份数据库和数据目录，在新目录验证全套程序后再迁移。
+
+## 代理下载和校验
+
+[代理下载](../README.md#下载加速)只改变公开发行文件的传输路径。安装器的预期 SHA-256 由使用者从可信渠道取得。在线安装时，如果 GitHub API 给出应用包摘要，安装器会比对它与同版 `SHA256SUMS` 中的值。若 API 没有应用包摘要，安装器直接从 GitHub 读取校验清单。校验和签名均须通过。自建环境可以设置 `COCKTAIL_GH_PROXY=0` 禁用代理。请勿通过代理分发私钥或用代理提供的文件替换可信公钥。
+
 ## 验证与边界
 
 - `node scripts/test-signed.mjs` 用独立临时密钥构建测试包，执行完整性测试及 Rust 测试。普通未签名的 `cargo test` 只验证子进程拒绝启动。要覆盖真实 IPC 流程，请使用该脚本。

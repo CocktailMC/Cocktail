@@ -74,12 +74,12 @@ func TestSwapFailureRecovers(t *testing.T) {
 }
 
 func TestActions(t *testing.T) {
-	for _, args := range []string{"uninstall --start", "install --mode source --archive file", "install --source-dir . --version v1", "install --backup x", "install --mode archive", "rollback --version v1", "uninstall --upgrade", "install --mode unknown", "install --version ../other"} {
+	for _, args := range []string{"install --mode source --version main", "install --source-dir .", "uninstall --start", "install --mode source --archive file", "install --source-dir . --version v1", "install --backup x", "install --mode archive", "rollback --version v1", "uninstall --upgrade", "install --mode unknown", "install --version ../other"} {
 		if _, err := parse(strings.Fields(args)); err == nil {
 			t.Error(args)
 		}
 	}
-	for _, args := range []string{"install --mode source --version main", "install --source-dir .", "--tui", "upgrade --stable", "rollback", "list --stable", "doctor", "uninstall --dry-run", "start", "--upgrade --yes"} {
+	for _, args := range []string{"--tui", "upgrade --stable", "rollback", "list --stable", "doctor", "uninstall --dry-run", "start", "--upgrade --yes"} {
 		_, err := parse(strings.Fields(args))
 		must(t, err)
 	}
@@ -95,7 +95,7 @@ func TestUIFlow(t *testing.T) {
 	}
 	key(tea.KeyDown)
 	key(tea.KeyEnter)
-	if m.opts.mode != "source" || m.page != "channel" {
+	if m.opts.mode != "archive" || m.page != "archive" {
 		t.Fatal(m.page)
 	}
 	key(tea.KeyEsc)
@@ -144,7 +144,9 @@ func TestUIMaintenanceOptions(t *testing.T) {
 func TestPermissionRetry(t *testing.T) {
 	t.Setenv("COCKTAIL_DATA_DIR", "")
 	dir := t.TempDir()
-	m := newUI(options{action: "install", dir: dir, mode: "source", version: "v1"})
+	archive := filepath.Join(dir, "fixture.zip")
+	must(t, os.WriteFile(archive, []byte("fixture"), 0600))
+	m := newUI(options{action: "install", dir: dir, mode: "archive", archive: archive, hash: strings.Repeat("a", 64)})
 	m.busy("execute")
 	err := directoryError(&os.PathError{Op: "mkdir", Path: dir, Err: os.ErrPermission})
 	if !strings.Contains(err.Error(), "--install-dir") {
@@ -157,7 +159,7 @@ func TestPermissionRetry(t *testing.T) {
 	next := filepath.Join(dir, "retry")
 	m.prompt.SetValue(next)
 	m.submit()
-	if m.page != "busy" || m.opts.dir != next || m.opts.version != "v1" {
+	if m.page != "busy" || m.opts.dir != next || m.opts.archive != archive {
 		t.Fatal(m.page, m.opts)
 	}
 	src, e := plan(context.Background(), m.opts)

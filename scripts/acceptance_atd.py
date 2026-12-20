@@ -123,7 +123,7 @@ CASE_TITLES = {
     "ACC-INSTALL-03": "Upgrade/rollback - manual runbook, not run by script",
     "ACC-INSTALL-04": "Data migration - whole data/ dir, not run by script",
     "ACC-INSTALL-05": "MSI - optional, not validated",
-    "ACC-DOCKER-01": "Container instance/Unit - no Docker/Podman in this environment",
+    "ACC-DOCKER-01": "Container instance/Unit - separate real-engine acceptance",
     "ACC-DOCKER-02": "Docker status endpoint degrades cleanly when engine unavailable",
     "ACC-LINUX-01": "Linux local acceptance - not available in this environment",
     "ACC-LINUX-02": "Linux detached/systemd/e2e - not run locally",
@@ -462,6 +462,8 @@ class Client:
 
 DROP_ENV = {
     "COCKTAIL_BIND",
+    "COCKTAIL_SIGNING_KEY_FILE",
+    "COCKTAIL_SIGNING_KEY_PEM",
     "COCKTAIL_WEB_ROOT",
     "COCKTAIL_API_TOKEN",
     "COCKTAIL_PLUGIN_TOKEN",
@@ -1615,7 +1617,7 @@ def main(argv=None):
                           ),
                           {"status": 400, "error": "stop required before restore or file modification"},
                           {"status": r_running.status, "body": short(r_running.text, 200)})
-                reset_running = admin2.post(f"/api/v1/instances/{main_inst_id}/worlds/world/reset")
+                reset_running = admin2.post(f"/api/v1/instances/{main_inst_id}/worlds/world/reset", {"confirm": "world"})
                 rec.check("ACC-DATA-03", "world reset while Running -> 400 (stop required)",
                           reset_running.status == 400, 400, {"status": reset_running.status, "body": short(reset_running.text, 160)})
             # stop and wait
@@ -2001,54 +2003,60 @@ def main(argv=None):
             # ------------------------------------------------------------------
             # ACC-UNIT-05 container engine unavailable negative path
             # ------------------------------------------------------------------
-            c_port = ports.fresh()
-            cbody = {"name": "atd-container-unit", "kind": "container", "driver": "container", "desired": "inactive",
-                     "spec": {"image": "nginx:alpine", "engine": "docker", "port": c_port, "container_port": 80,
-                              "workdir": str(work_dir / "units" / "atd-container")}}
-            c_resp = admin2.post("/api/v1/system/units", body=cbody)
-            c_j = c_resp.json() or {}
-            c_id = c_j.get("id")
-            rec.eq("ACC-UNIT-05", "create container Unit (engine docker) -> 201 without Docker", 201, c_resp.status)
-            if c_id:
-                c_act = admin2.post(f"/api/v1/system/units/{c_id}/activate")
-                c_after = admin2.get(f"/api/v1/system/units/{c_id}").json() or {}
-                c_state = {"active_state": jget(c_after, "state", "active_state"), "healthy": jget(c_after, "state", "healthy"),
-                           "last_error": jget(c_after, "state", "last_error")}
-                rec.note("ACC-UNIT-05", f"container activate without engine: http={c_act.status} state={short(c_state, 400)} body={short(c_act.text, 260)}")
-                rec.check("ACC-UNIT-05", "container activate fails honestly when engine is unavailable (not active/healthy)",
-                          c_act.status not in (200, 201) and c_state["active_state"] != "active" and c_state["healthy"] is not True,
-                          {"http": "non-2xx", "active_state": "!= active"},
-                          {"http": c_act.status, "state": c_state})
-                c_del = admin2.delete(f"/api/v1/system/units/{c_id}")
-                rec.note("ACC-UNIT-05", f"delete container Unit after failed activate: http={c_del.status} body={short(c_del.text, 260)}")
-                if c_del.status == 204:
-                    rec.note("ACC-UNIT-05", "container delete succeeded without engine (no container existed); container stop failure "
-                                            "propagation remains unit-test / real-Docker territory")
-                else:
-                    rec.check("ACC-UNIT-05", "failed container stop blocks DELETE (non-2xx) and does not pretend success",
-                              c_del.status in (409, 502), "409/502", {"status": c_del.status, "body": short(c_del.text, 180)})
-                    c_del_force = admin2.delete(f"/api/v1/system/units/{c_id}?force=true")
-                    rec.check("ACC-UNIT-05", "DELETE ?force=true removes the record and audits the force delete -> 204",
-                              c_del_force.status == 204, 204, c_del_force.status)
-                    audit_force = admin2.get("/api/v1/audit?limit=50")
-                    rec.contains("ACC-UNIT-05", "force delete is audited (unit.delete.force)", "unit.delete.force", audit_force.text)
-                if c_del.status == 204:
-                    rec.check("ACC-UNIT-05", "unit record gone after delete", True, True,
-                              admin2.get(f"/api/v1/system/units/{c_id}").status)
-            rec.note("ACC-UNIT-05", "real container stop/delete/attach/logs semantics are NOT verified (no Docker/Podman); deferred to BT-D per LIM-01/LIM-18.")
-            rec.skip("ACC-DOCKER-01", "no Docker/Podman available; container instance/Unit end-to-end not validated (deferred to BT-D)")
-
-            # ------------------------------------------------------------------
-            # ACC-DOCKER-02 docker status degrades cleanly
-            # ------------------------------------------------------------------
             ds = admin2.get("/api/v1/docker/status")
             ds_j = ds.json() or {}
-            rec.check("ACC-DOCKER-02", "GET /docker/status -> 200 with available=false when engine absent",
-                      ds.status == 200 and isinstance(ds_j, dict) and "available" in ds_j and ds_j.get("available") is False,
-                      {"status": 200, "available": False}, {"status": ds.status, "body": short(ds_j, 240)})
-            di = admin2.get("/api/v1/docker/images")
-            rec.check("ACC-DOCKER-02", "GET /docker/images degrades without crashing (2xx or 400 error body)",
-                      di.status in (200, 400), "200/400", {"status": di.status, "body": short(di.text, 160)})
+            if docker_available or podman_available or ds_j.get("available"):
+                # Never pull nginx or start a published service in the offline suite.
+                rec.skip("ACC-UNIT-05", "engine present, requires an unavailable engine")
+                rec.skip("ACC-DOCKER-02", "engine present, requires an unavailable engine")
+                rec.skip("ACC-DOCKER-01", "run scripts/acceptance_docker_windows.py separately")
+            else:
+                c_port = ports.fresh()
+                cbody = {"name": "atd-container-unit", "kind": "container", "driver": "container", "desired": "inactive",
+                         "spec": {"image": "nginx:alpine", "engine": "docker", "port": c_port, "container_port": 80,
+                                  "workdir": str(work_dir / "units" / "atd-container")}}
+                c_resp = admin2.post("/api/v1/system/units", body=cbody)
+                c_j = c_resp.json() or {}
+                c_id = c_j.get("id")
+                rec.eq("ACC-UNIT-05", "create container Unit (engine docker) -> 201 without Docker", 201, c_resp.status)
+                if c_id:
+                    c_act = admin2.post(f"/api/v1/system/units/{c_id}/activate")
+                    c_after = admin2.get(f"/api/v1/system/units/{c_id}").json() or {}
+                    c_state = {"active_state": jget(c_after, "state", "active_state"), "healthy": jget(c_after, "state", "healthy"),
+                               "last_error": jget(c_after, "state", "last_error")}
+                    rec.note("ACC-UNIT-05", f"container activate without engine: http={c_act.status} state={short(c_state, 400)} body={short(c_act.text, 260)}")
+                    rec.check("ACC-UNIT-05", "container activate fails honestly when engine is unavailable (not active/healthy)",
+                              c_act.status not in (200, 201) and c_state["active_state"] != "active" and c_state["healthy"] is not True,
+                              {"http": "non-2xx", "active_state": "!= active"},
+                              {"http": c_act.status, "state": c_state})
+                    c_del = admin2.delete(f"/api/v1/system/units/{c_id}")
+                    rec.note("ACC-UNIT-05", f"delete container Unit after failed activate: http={c_del.status} body={short(c_del.text, 260)}")
+                    if c_del.status == 204:
+                        rec.note("ACC-UNIT-05", "container delete succeeded without engine (no container existed); container stop failure "
+                                                "propagation remains unit-test / real-Docker territory")
+                    else:
+                        rec.check("ACC-UNIT-05", "failed container stop blocks DELETE (non-2xx) and does not pretend success",
+                                  c_del.status in (409, 502), "409/502", {"status": c_del.status, "body": short(c_del.text, 180)})
+                        c_del_force = admin2.delete(f"/api/v1/system/units/{c_id}?force=true")
+                        rec.check("ACC-UNIT-05", "DELETE ?force=true removes the record and audits the force delete -> 204",
+                                  c_del_force.status == 204, 204, c_del_force.status)
+                        audit_force = admin2.get("/api/v1/audit?limit=50")
+                        rec.contains("ACC-UNIT-05", "force delete is audited (unit.delete.force)", "unit.delete.force", audit_force.text)
+                    if c_del.status == 204:
+                        rec.check("ACC-UNIT-05", "unit record gone after delete", True, True,
+                                  admin2.get(f"/api/v1/system/units/{c_id}").status)
+                rec.note("ACC-UNIT-05", "real container stop/delete/attach/logs semantics are NOT verified (no Docker/Podman); deferred to BT-D per LIM-01/LIM-18.")
+                rec.skip("ACC-DOCKER-01", "no Docker/Podman available; container instance/Unit end-to-end not validated (deferred to BT-D)")
+
+                # ------------------------------------------------------------------
+                # ACC-DOCKER-02 docker status degrades cleanly
+                # ------------------------------------------------------------------
+                rec.check("ACC-DOCKER-02", "GET /docker/status -> 200 with available=false when engine absent",
+                          ds.status == 200 and isinstance(ds_j, dict) and "available" in ds_j and ds_j.get("available") is False,
+                          {"status": 200, "available": False}, {"status": ds.status, "body": short(ds_j, 240)})
+                di = admin2.get("/api/v1/docker/images")
+                rec.check("ACC-DOCKER-02", "GET /docker/images degrades without crashing (2xx or 400 error body)",
+                          di.status in (200, 400), "200/400", {"status": di.status, "body": short(di.text, 160)})
 
             # ------------------------------------------------------------------
             # ACC-UPD-01 update status/assets

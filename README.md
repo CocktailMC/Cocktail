@@ -13,105 +13,54 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ## 快速开始
 
-> 本分支的四个程序启动前均强制验证完整发布包。请先阅读[签名与部署说明](docs/signing.md)。以下 r3 安装向导适用于旧版本，不能用于验证本分支的新包。
+本分支要求[完整的签名发行包](docs/signing.md)。从下一版起，[发布页](https://github.com/CocktailMC/Cocktail/releases)将提供下表中的安装器和应用包。选择同一发布下匹配系统和处理器的两个文件，按可信的 `SHA256SUMS` 分别核对摘要。旧版 r3、r4 安装器和未签名包不适用于本分支。
 
-### 一键启动安装向导
+| 主机 | 安装器 | 应用包后缀 |
+|---|---|---|
+| Windows x64 | `Cocktail.install.Windows.x86_64.exe` | `.Windows.x86_64.zip` |
+| Windows ARM64 | `Cocktail.install.Windows.aarch64.exe` | `.Windows.aarch64.zip` |
+| Linux x86_64 | `Cocktail.install.Linux.x86_64` | `.Linux.x86_64.tar.gz` |
+| Linux ARM64 | `Cocktail.install.Linux.aarch64` | `.Linux.aarch64.tar.gz` |
 
-Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktail-install r3](Cocktail-install/README.md)，校验 SHA-256 后打开终端向导。安装预编译包无需 Python、Go、Rust 或 Node.js。也可以[手动下载安装器](Cocktail-install/README.md#手动下载)。
+### 下载加速
 
-**Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
+`Cocktail-install/get.ps1`、`get.sh` 以及 Go 和 Python 安装器默认优先通过 [GH-Proxy](https://gh-proxy.com/) 下载官方 GitHub Release 文件，传输失败时重试 GitHub 直连。设置 `COCKTAIL_GH_PROXY=0` 可关闭加速。版本查询仍需直连 GitHub API。使用离线包无需联网。[下载方式和校验说明](Cocktail-install/README.md#下载加速)
 
-```powershell
-& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
-```
-
-**Linux x86_64** 需要 curl 和 sha256sum，默认安装到 `~/.local/opt/cocktail`。
-
-```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
-```
-
-**首次安装** 用 ↑ ↓ 选择，Enter 确定，Esc 返回。选择“安装 Cocktail → 预编译安装 → 最新版本”，核对安装目录和版本。想在当前终端运行，可在确认页按空格开启“完成后启动”。想关闭终端后继续运行，保持该选项关闭，安装后返回主菜单按 `S`，选择“后台启动”。
-
-**修改 IP、端口或自启方式** 再次运行相同命令，按 `S` 进入[网络与服务](Cocktail-install/README.md#网络与服务)。默认仅监听 `127.0.0.1:11011`。保存地址后重启生效。可选注册 Windows 自动服务或 Linux systemd 用户服务，详见[自动启动](Cocktail-install/README.md#自动启动)。
-
-主菜单按 `L` 切换简体中文、繁體中文、English、Русский、Deutsch、日本語、Español、한국어 或 Français。默认识别系统语言，也可以在命令末尾加 `--lang ja` 等[语言参数](Cocktail-install/README.md#语言)。
-
-还可选择[离线安装](Cocktail-install/README.md#离线安装)或[从源码编译](Cocktail-install/README.md#源码编译安装)。再次打开向导即可升级、回滚或卸载。
-
-**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.09.BT-D.01` 指定版本。只检查计划可用 `install --dry-run`。
-
-使用默认地址时，启动后打开 <http://127.0.0.1:11011> [初始化数据库和管理员](#首次部署数据库)。如已更改监听地址，请同步调整访问地址和隧道端口。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
-
-<details>
-<summary>其他安装方式：macOS、Linux deb/rpm 和自动准备编译依赖（Python 3.11+）</summary>
-
-
-以下命令和参数仅适用于 Python 安装脚本。需要 Python 3.11+，Linux 和 macOS 还需要 curl。下面的命令从 GitHub 的 `main` 分支下载入口脚本，入口再获取 `scripts/install.py`。下方命令指定回环地址，便携版在当前终端前台运行。
-
-**Linux / macOS**
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.sh | COCKTAIL_BIND=127.0.0.1:11011 sh -s -- --mode auto --start
-```
+发布说明的“下载”表会同时提供 **代理下载** 和 **GitHub 直连**。已取得本版源码的用户也可以在仓库根目录运行下列命令。输入带 `v` 的发布标签，以及可信 `SHA256SUMS` 中本机**安装器**对应的 64 位摘要。脚本自动选择 x86_64 或 AArch64。
 
 **Windows PowerShell**
 
 ```powershell
-$env:COCKTAIL_BIND = '127.0.0.1:11011'
-& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/main/scripts/install.ps1' -ErrorAction Stop))) --mode auto --start
+$env:COCKTAIL_RELEASE_TAG = Read-Host '发布标签'
+$env:COCKTAIL_INSTALLER_SHA256 = Read-Host 'Windows 安装器 SHA-256'
+.\Cocktail-install\get.ps1 --tui
 ```
 
-#### Python 脚本安装方式
+**Linux 终端**
 
-**交互式安装**可将上方命令末尾的 `--mode auto --start` 换成 `--tui`。已下载仓库时，在终端运行 `sh scripts/install.sh --tui` 或 `.\scripts\install.ps1 --tui`。交互终端中省略全部参数也会打开向导。
-
-按数字并回车修改安装方式、版本或本地文件、安装目录和启动选项。Linux 还可选择系统包。回到主菜单后按回车，再输入 `y` 开始安装。输入 `q` 退出。数据库和管理员在首次启动后的网页中配置。
-
-**无人值守安装**使用以下参数，直接跳过交互菜单。
-
-使用 `--help` 查看参数。Python 便携安装还需 Node.js 和来自可信渠道的 `COCKTAIL_SIGNING_PUBLIC_KEY`。
-
-默认的 `auto` 下载匹配的发布包并校验 SHA-256，找不到可用制品时停止。编译本地可信源码需要显式设置 `--source-dir .` 并配置签名密钥。
-
-| 需求 | 传给安装脚本的参数 |
-|---|---|
-| 只下载发布包并启动 | `--mode download --start` |
-| 编译当前仓库并启动 | `--source-dir . --start` |
-| 安装指定版本 | `--mode download --version <tag>` |
-| 安装本地制品 | `--archive <文件路径> --sha256 <校验值>` |
-| 指定便携版安装位置 | `--install-dir <目录>` |
-| Linux 通过 deb/rpm 安装系统服务 | `--system --start` |
-
-#### 编译安装时自动准备依赖
-
-显式本地源码构建会检查 Rust、Cargo、Node.js 和 npm，并复用已经满足要求的工具。
-
-| 平台 | Rust | Node.js 与 npm |
-|---|---|---|
-| Windows x64 / ARM64 | 下载对应架构的 MSVC 版 rustup，校验 SHA-256 后安装 stable | 通过 `winget install --id OpenJS.NodeJS.LTS --exact` 安装，系统可能弹出权限确认 |
-| Linux / macOS | 通过 HTTPS 获取 `sh.rustup.rs`，安装 stable | 下载并校验官方 Node.js 22 压缩包，仅供本次编译使用，需 Python 3.11.4+ |
-
-如果已有 rustup 但 Rust 或 Cargo 低于 1.85，安装器会安装 stable 并在本次编译中使用。已有 Node.js 20.19+（20.x）或 22.12+ 且 npm 可运行时，跳过 Node.js 安装。
-
-远程拉取源码需要 Git。请提前准备系统编译工具，Windows 使用 Visual Studio C++ Build Tools 和 Windows SDK，Linux 使用发行版的 C/C++ 构建工具，macOS 使用 Xcode Command Line Tools。Windows 自动安装 Node.js 还需要可用的 winget。详见[开发指南](docs/development.md)。
-
-#### 从本地仓库安装
-
-仓库内的入口会优先使用同目录的 `install.py`。以下命令在仓库根目录执行，适合验证本地修改。
-
-```bash
-COCKTAIL_BIND=127.0.0.1:11011 sh scripts/install.sh --source-dir . --start
+```sh
+printf '发布标签 > '; read -r COCKTAIL_RELEASE_TAG
+printf 'Linux 安装器 SHA-256 > '; read -r COCKTAIL_INSTALLER_SHA256
+export COCKTAIL_RELEASE_TAG COCKTAIL_INSTALLER_SHA256
+sh Cocktail-install/get.sh --tui
 ```
+
+### 签名安装向导
+
+将核对过的安装器重命名为 `Cocktail-install.exe` 或 `Cocktail-install`。使用普通账号，在仅该账号可写的目录安装。Windows PowerShell 和 Linux 终端分别运行下列命令。
 
 ```powershell
-$env:COCKTAIL_BIND = '127.0.0.1:11011'
-.\scripts\install.ps1 --source-dir . --start
+.\Cocktail-install.exe --tui
 ```
 
-离线部署时，将对应平台的入口脚本与 `install.py` 放在同一目录，使用 `--archive` 指向本地安装包并用 `--sha256` 校验。
+```sh
+chmod +x ./Cocktail-install
+./Cocktail-install --tui
+```
 
-</details>
+选择“安装 Cocktail → 本地离线安装”，输入应用包路径及其 SHA-256，核对安装位置后确认。要在当前终端运行，按空格选中“完成后启动”。启动后访问 <http://127.0.0.1:11011>。在线安装可选择同一签名密钥发布的版本。详见[命令行、升级与回滚](Cocktail-install/README.md)。
+
+Linux 两种架构还提供 deb 和 rpm。自行构建请按[签名与部署](docs/signing.md)在可信的构建环境完成打包。使用 Python 安装器时从同一源码版本取得完整 `scripts/` 目录，便携安装依赖 Python 3.11+、Node.js 22+ 和从可信渠道获取的 `COCKTAIL_SIGNING_PUBLIC_KEY`。
 
 ### 首次部署数据库
 
@@ -134,11 +83,10 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 | 便携安装 | 默认启动文件 |
 |---|---|
-| Linux / macOS | `~/.local/opt/cocktail/app/start-cocktail.sh` |
-| Windows 一键向导 | `.\Cocktail-portable\app\Start-Cocktail.cmd` |
+| Linux | `~/.local/opt/cocktail/app/start-cocktail.sh` |
 | Windows 默认路径（未传 `--install-dir`） | `%LOCALAPPDATA%\Cocktail\app\Start-Cocktail.cmd` |
 
-便携版把程序放在 `app/`，默认数据放在同级的 `data/`。r3 将监听设置保存在安装根目录的 `cocktail.bind`。启动进程的 `COCKTAIL_BIND` 优先于该文件。远程访问可通过支持 WebSocket 的 HTTPS 反向代理。详见[安全配置](docs/security.md)。
+便携版把程序放在 `app/`，默认数据放在同级的 `data/`。安装器将监听设置保存在安装根目录的 `cocktail.bind`。启动进程的 `COCKTAIL_BIND` 优先于该文件。远程访问可通过支持 WebSocket 的 HTTPS 反向代理。详见[安全配置](docs/security.md)。
 
 ## 管理服务器
 

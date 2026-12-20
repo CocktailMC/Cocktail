@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Iterator
 
 import cocktail_release as rel
+from download_links import download_table
 
 
 @contextlib.contextmanager
@@ -188,6 +189,30 @@ class DecisionTests(unittest.TestCase):
             rel.asset_name(version, "deb", rules()),
             "Cocktail.26Q4.01.DT.01+B12.Linux.x86_64.deb",
         )
+
+    def test_published_download_links(self):
+        with temp_dir() as dist:
+            names = ["Cocktail.26Q4.01.DT.01+B12.Linux.aarch64.tar.gz",
+                     "Cocktail.install.Windows.x86_64.exe"]
+            for name in names + ["notes.md", "SHA256SUMS"]:
+                (dist / name).touch()
+            table = download_table(dist, "v26Q4.01.DT.01")
+            for name in names:
+                url = "https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.01.DT.01/" + name.replace("+", "%2B")
+                self.assertIn(f"](https://gh-proxy.com/{url})", table)
+                self.assertIn(f"]({url})", table)
+            self.assertNotIn("notes.md", table)
+            with self.assertRaises(ValueError):
+                download_table(dist, "../bad")
+
+    def test_aarch64_release_assets(self) -> None:
+        version = rel.parse_version("26Q4.01.DT.01+B12")
+        for kind in ("deb", "rpm", "tar.gz", "zip"):
+            system = "Windows" if kind == "zip" else "Linux"
+            self.assertEqual(rel.asset_name(version, kind, rules(), "aarch64"),
+                             f"Cocktail.26Q4.01.DT.01+B12.{system}.aarch64.{kind}")
+        with self.assertRaises(ValueError):
+            rel.asset_name(version, "zip", rules(), "unknown")
 
     def test_rename_dist(self) -> None:
         version = rel.Version(26, 4, 1, "DT", 1, "B12")

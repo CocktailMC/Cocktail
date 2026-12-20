@@ -21,7 +21,19 @@ pub const EMBEDDED: Option<(&[u8], &str)> = Some((
     "7zzs",
 ));
 
-#[cfg(not(any(windows, all(target_os = "linux", target_arch = "x86_64"))))]
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub const EMBEDDED: Option<(&[u8], &str)> = Some((
+    include_bytes!("../../cocktail-init/vendor/7z/linux-arm64/7zzs"),
+    "7zzs",
+));
+
+#[cfg(not(any(
+    windows,
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )
+)))]
 pub const EMBEDDED: Option<(&[u8], &str)> = None;
 
 pub fn matches_embedded(path: &std::path::Path, bytes: &[u8]) -> bool {

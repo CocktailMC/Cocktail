@@ -1,6 +1,6 @@
 //! Runtime RPC proxies; child processes and command channels live in init.
 use super::runtime::{self, Connection};
-use cocktail_shared::model::{InstanceEvent, InstanceStatus};
+use cocktail_shared::model::{InstanceEvent, InstanceStatus, RuntimeKind};
 pub use cocktail_shared::runtime::StopMode;
 use cocktail_shared::runtime::*;
 use tokio::sync::{broadcast, watch};
@@ -164,15 +164,17 @@ pub async fn adopt_running(
     expected_start: Option<u64>,
     workdir: String,
     events: broadcast::Sender<InstanceEvent>,
-    container_name: Option<String>,
+    container: Option<(String, RuntimeKind)>,
     reattached: bool,
     port: u16,
 ) -> anyhow::Result<ProcessHandle> {
+    let (container_name, engine) = container.unzip();
     launch(
         instance_id,
         workdir,
         port,
         LaunchKind::Adopt {
+            engine: engine.unwrap_or_default(),
             pid,
             expected_start,
             container_name,
@@ -201,11 +203,25 @@ pub async fn process_matches(
 pub async fn pid_is_alive(pid: u32) -> anyhow::Result<bool> {
     runtime::call("process.alive", PidRequest { pid }).await
 }
-pub async fn docker_container_running(name: &str) -> anyhow::Result<bool> {
-    runtime::call("container.running", NameRequest { name: name.into() }).await
+pub async fn docker_container_running(name: &str, engine: RuntimeKind) -> anyhow::Result<bool> {
+    runtime::call(
+        "container.running",
+        ContainerRequest {
+            engine,
+            name: name.into(),
+        },
+    )
+    .await
 }
-pub async fn docker_container_pid(name: &str) -> anyhow::Result<Option<u32>> {
-    runtime::call("container.pid", NameRequest { name: name.into() }).await
+pub async fn docker_container_pid(name: &str, engine: RuntimeKind) -> anyhow::Result<Option<u32>> {
+    runtime::call(
+        "container.pid",
+        ContainerRequest {
+            engine,
+            name: name.into(),
+        },
+    )
+    .await
 }
 
 pub(crate) async fn lookup(instance_id: &str) -> anyhow::Result<Option<HandleInfo>> {

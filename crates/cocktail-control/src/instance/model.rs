@@ -41,6 +41,10 @@ pub struct Instance {
     pub docker_container: Option<String>,
     #[serde(default)]
     pub generation: u64,
+    #[serde(default)]
+    pub(crate) restart_attempts: u32,
+    #[serde(default)]
+    pub(crate) last_restart_at: Option<chrono::DateTime<Utc>>,
     #[serde(skip)]
     pub(crate) process: Option<crate::instance::ProcessHandle>,
 }
@@ -60,6 +64,8 @@ impl Instance {
             last_start_time: None,
             docker_container: None,
             generation: 1,
+            restart_attempts: 0,
+            last_restart_at: None,
             process: None,
         }
     }
@@ -124,6 +130,8 @@ impl Instance {
             last_start_time: self.last_start_time,
             docker_container: self.docker_container.clone(),
             generation: self.generation,
+            restart_attempts: self.restart_attempts,
+            last_restart_at: self.last_restart_at,
             process: None,
         }
     }

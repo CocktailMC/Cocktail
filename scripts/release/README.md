@@ -155,13 +155,19 @@ python3 scripts/release/cocktail_release.py set-version \
 
 ## 制品
 
-Linux 走 `scripts/package_linux.py`，再打一个 stage 目录的 tar.gz。Windows 走 `scripts/package-windows.ps1` 的 zip。装了 WiX 时脚本仍会顺带打 MSI。文件名由 `rename-dist` 改成：
+Linux 和 Windows 各使用两个原生架构运行器。Linux 生成 deb、rpm 与 tar.gz，Windows 生成 ZIP，x64 具备 WiX 时还可生成 MSI。`asset-name` 与 `rename-dist` 均支持 `--arch x86_64` 和 `--arch aarch64`。每组同时生成对应的签名安装器，在临时目录离线安装并复验四个程序。发布任务确认两个架构的必需文件齐全，再为安装器和应用包生成统一的 `SHA256SUMS`。以下是按新规则命名的示例。
 
 ```text
 Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.deb
 Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.rpm
 Cocktail.26Q4.08.AT-D.01+B1842.Linux.x86_64.tar.gz
 Cocktail.26Q4.08.AT-D.01+B1842.Windows.x86_64.zip
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.aarch64.deb
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.aarch64.rpm
+Cocktail.26Q4.08.AT-D.01+B1842.Linux.aarch64.tar.gz
+Cocktail.26Q4.08.AT-D.01+B1842.Windows.aarch64.zip
 ```
+
+正式仓库发布时，`download_links.py` 根据实际打包的文件在发布说明末尾生成下载表。安装器和应用包各提供 GH-Proxy 加速与 GitHub 直连两个入口，`SHA256SUMS` 指向 GitHub。可在仓库根目录使用 `python3 scripts/release/download_links.py <tag>` 预览。
 
 包内的 deb/rpm 版本不带构建号。MSI 不是门禁：运行器上没有 WiX 时只发布 zip。**本文档不授权发布**；tag / GitHub Release 仍由维护者在 Actions 里手动执行并确认。

@@ -25,6 +25,10 @@ python scripts/acceptance_atd.py --control "$PWD/target/debug/cocktail-control.e
 
 ## BT-D 首轮验证顺序
 
+2026-12-19 更新：[Windows Docker Desktop 实测](acceptance-evidence/btd-docker-windows.md)中 B63 从临时目录运行报 Windows 错误 5，普通目录下实例挂载相对路径失败。本地修复版已通过 Docker 实例与 Unit 各两轮生命周期复测。Windows Podman 仍待验证。
+
+[WSL2 Linux 实测](acceptance-evidence/btd-docker-linux.md)中，本地修复版通过 Docker 和 Podman 引擎归属、指定引擎缺失、Podman 短镜像名离线启动和实例控制台日志检查。下表记录准入时的基线。
+
 沿用[验收计划 §15](acceptance.md)和[上轮延期表](acceptance-report.md)。下表列出建议责任方与复验标准。未取得实测记录的能力继续标为未验证。
 
 | 优先顺序与责任方 | 范围及当前缺口 | 复验标准 |

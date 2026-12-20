@@ -75,3 +75,12 @@ test('archive import encodes the same argv as instance creation', async t => {
   })
   await api.importArchive('test', new File([], 'server.zip'), { command: 'java', args })
 })
+
+test('reset confirms the exact world name independently of URL encoding', async t => {
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    assert.equal(path, '/api/v1/instances/a/worlds/my%20world/reset')
+    assert.deepEqual(JSON.parse(init.body), { confirm: 'my world' })
+    return new Response(null, { status: 204 })
+  })
+  await api.resetWorld('a', 'my world')
+})

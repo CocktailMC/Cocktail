@@ -63,7 +63,7 @@ cd admin && npm ci && npm run build
 - `cocktail-init` 同时提供 `cocktail-init`（JSON-RPC 工作进程）与 `cocktail-runtime`（detached manager）两个可执行目标。
 - `cocktail-agent` 的 bin 目标声明在 `crates/cocktail-control/Cargo.toml`。
 - WASM 插件也可用 `scripts/build-wasm-plugins.ps1` 构建。
-- 辅助脚本：`scripts/run-control.cmd`（`cargo run -p cocktail-control`）、`scripts/run-admin.cmd`（`cd admin && npm run dev`）、`scripts/build-linux.sh`（WSL 辅助脚本：同步源码到 `~/cocktail-linux-build`，在 Linux 侧构建；未实测）。
+- 辅助脚本：`scripts/run-control.cmd`（启动已签名的 `dist/stage-win`）、`scripts/run-admin.cmd`（`cd admin && npm run dev`）、`scripts/build-linux.sh`（WSL 辅助脚本：同步源码到 `~/cocktail-linux-build`，在 Linux 侧构建；未实测）。
 - 本地数据默认写在 `data/`，可用 `COCKTAIL_DATA_DIR` 改根目录；调试时建议 `COCKTAIL_BIND=127.0.0.1:11011`。
 
 ## 测试

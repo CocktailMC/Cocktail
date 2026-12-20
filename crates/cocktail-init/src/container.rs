@@ -17,10 +17,10 @@ pub async fn docker_status() -> DockerStatus {
                 message: s.message,
             }
         }
-        Err(_) => DockerStatus {
+        Err(e) => DockerStatus {
             available: false,
             version: None,
-            message: "容器运行时未初始化(未检测到 Docker 或 Podman)".into(),
+            message: format!("容器运行时不可用: {e}"),
         },
     }
 }
@@ -31,6 +31,7 @@ pub fn container_name(instance_id: &str) -> String {
 }
 
 pub async fn spawn_docker_instance(
+    rt: std::sync::Arc<runtime::ContainerRuntime>,
     instance_id: String,
     workdir: String,
     command: Option<String>,
@@ -41,8 +42,6 @@ pub async fn spawn_docker_instance(
     image: &str,
     events: broadcast::Sender<InstanceEvent>,
 ) -> anyhow::Result<ProcessHandle> {
-    let rt = runtime::require_runtime().await?;
-
     std::fs::create_dir_all(&workdir)?;
     let name = container_name(&instance_id);
 
@@ -55,6 +54,7 @@ pub async fn spawn_docker_instance(
     }
 
     let spec = ContainerSpawnSpec {
+        engine_restart: false,
         name: name.clone(),
         image: image.to_string(),
         workdir: workdir.clone(),
@@ -74,7 +74,7 @@ pub async fn spawn_docker_instance(
         handle.pid,
         workdir,
         events,
-        Some(name),
+        Some((name, rt)),
         false,
         port,
     )
@@ -128,15 +128,7 @@ pub async fn spawn_unit_container(
     std::fs::create_dir_all(&workdir)?;
     let name = cocktail_shared::runtime::unit_container_name(&unit_id);
 
-    // 直接创建容器时自动拉取镜像；已有镜像不阻塞。
-    let images = rt.list_images().await.unwrap_or_default();
-    let image_present = images.iter().any(|info| {
-        info.repo_tag == image
-            || (!image.contains(':') && info.repo_tag.starts_with(&format!("{image}:")))
-    });
-    if !image_present {
-        rt.pull_image(&image).await?;
-    }
+    rt.ensure_image(&image).await?;
 
     match rt.inspect_unit(&name).await? {
         Some((_, true)) => return status_unit_container(&engine, name).await,
@@ -145,6 +137,7 @@ pub async fn spawn_unit_container(
     }
 
     rt.spawn(ContainerSpawnSpec {
+        engine_restart: true,
         name: name.clone(),
         image,
         workdir,

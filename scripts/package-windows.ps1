@@ -2,7 +2,9 @@
 # Requires: cargo, npm
 # Optional: WiX Toolset v3 (candle.exe + light.exe) for MSI
 param(
-  [string]$Version = ""
+  [string]$Version = "",
+  [ValidateSet("x86_64", "aarch64")]
+  [string]$Arch = $(if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { 'aarch64' } else { 'x86_64' })
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,7 +24,7 @@ $env:COCKTAIL_SIGNING_KEY_PEM = $null
 $env:COCKTAIL_SIGNING_KEY_FILE = $null
 try {
 Write-Host "==> cargo build --release"
-cargo build -p cocktail-control -p cocktail-init --release --bins
+cargo build --locked -p cocktail-control -p cocktail-init --release --bins
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host "==> admin npm build"
@@ -82,14 +84,28 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
   $env:COCKTAIL_SIGNING_KEY_PEM = $signingPem
   $env:COCKTAIL_SIGNING_KEY_FILE = $signingFile
 }
+foreach ($binary in Get-ChildItem -LiteralPath $Stage -Filter 'cocktail-*.exe') {
+  $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($binary.FullName))
+  try {
+    $reader.BaseStream.Position = 0x3c
+    $reader.BaseStream.Position = $reader.ReadUInt32()
+    $machine = if ($Arch -eq 'aarch64') { 0xaa64 } else { 0x8664 }
+    if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+      throw "Expected $Arch PE file: $binary"
+    }
+  } finally { $reader.Dispose() }
+}
 node scripts/sign-components.mjs bundle $Stage
 if ($LASTEXITCODE) { throw 'Bundle signing failed' }
 
 # Portable zip always
-$Zip = Join-Path $Out "cocktail-$Version-windows-x64.zip"
+$zipArch = if ($Arch -eq 'aarch64') { 'arm64' } else { 'x64' }
+$Zip = Join-Path $Out "cocktail-$Version-windows-$zipArch.zip"
 if (Test-Path $Zip) { Remove-Item $Zip }
 Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Zip -Force
 Write-Host "==> zip: $Zip"
+
+if ($Arch -eq "aarch64") { return } # WiX template is x64 only
 
 # MSI via WiX if available
 $candle = Get-Command candle.exe -ErrorAction SilentlyContinue

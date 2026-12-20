@@ -50,6 +50,7 @@ struct UnitContainerExec {
 }
 
 struct Entry {
+    engine: cocktail_shared::model::RuntimeKind,
     info: HandleInfo,
     handle: Option<process::ProcessHandle>,
     done: watch::Sender<bool>,
@@ -127,6 +128,7 @@ impl Registry {
         let entries = self.entries.lock().await;
         if let Some(entry) = entries.get(&instance_id) {
             if let LaunchKind::Adopt {
+                engine,
                 pid,
                 expected_start,
                 container_name,
@@ -135,7 +137,9 @@ impl Registry {
             {
                 anyhow::ensure!(entry.handle.is_some(), "instance is stopping");
                 anyhow::ensure!(
-                    entry.info.child_id == *pid && entry.info.container_name == *container_name,
+                    entry.engine == *engine
+                        && entry.info.child_id == *pid
+                        && entry.info.container_name == *container_name,
                     "managed instance identity mismatch"
                 );
                 anyhow::ensure!(
@@ -169,6 +173,11 @@ impl Registry {
         drop(entries);
         // Subscribe before launch: even an immediately exiting child must be observed.
         let (events, mut rx) = broadcast::channel(4096);
+        let engine = match &kind {
+            LaunchKind::Container { engine, .. } | LaunchKind::Adopt { engine, .. } => *engine,
+            LaunchKind::Process { .. } => Default::default(),
+        };
+        let mut container_runtime = None;
         let handle = match kind {
             LaunchKind::Process {
                 command,
@@ -187,13 +196,17 @@ impl Registry {
                 .await?
             }
             LaunchKind::Container {
+                engine,
                 command,
                 args,
                 memory_mib,
                 cpu_limit,
                 image,
             } => {
+                let rt = crate::runtime::instance_engine(engine).await?;
+                container_runtime = Some(rt.clone());
                 container::spawn_docker_instance(
+                    rt,
                     instance_id.clone(),
                     workdir,
                     command,
@@ -207,26 +220,30 @@ impl Registry {
                 .await?
             }
             LaunchKind::Adopt {
+                engine,
                 pid,
                 expected_start,
                 container_name,
                 reattached,
             } => {
-                if let Some(name) = &container_name {
-                    let rt = crate::runtime::require_runtime().await?;
-                    anyhow::ensure!(rt.running(name).await, "container is not running");
+                let container = if let Some(name) = container_name {
+                    let rt = crate::runtime::instance_engine(engine).await?;
+                    anyhow::ensure!(rt.running(&name).await, "container is not running");
+                    container_runtime = Some(rt.clone());
+                    Some((name, rt))
                 } else {
                     anyhow::ensure!(
                         process::process_matches(pid, expected_start, &workdir),
                         "process identity changed"
                     );
-                }
+                    None
+                };
                 process::adopt_running(
                     instance_id.clone(),
                     pid,
                     workdir,
                     events,
-                    container_name,
+                    container,
                     reattached,
                     port,
                 )
@@ -245,6 +262,7 @@ impl Registry {
         entries.insert(
             instance_id.clone(),
             Entry {
+                engine,
                 info: info.clone(),
                 handle: Some(handle),
                 done,
@@ -276,14 +294,19 @@ impl Registry {
                         .is_some_and(|e| e.info.token == token)
                     {
                         let entry = entries.remove(&instance_id).unwrap();
-                        // Container removal is deferred until the monitor confirms exit.
-                        if entry.handle.is_none() {
-                            if let Some(name) = &entry.info.container_name {
-                                if let Some(rt) = crate::runtime::runtime() {
-                                    if let Err(e) = rt.remove(name).await {
-                                        tracing::warn!(error = %e, name, "container cleanup failed");
-                                    }
-                                }
+                        // Release a stopped container's name before forwarding the terminal
+                        // event. Never force-remove a running or newly replaced container.
+                        if let (Some(name), Some(rt)) =
+                            (&entry.info.container_name, &container_runtime)
+                        {
+                            rt.forget_stdin_attach(name).await;
+                            let cleanup = match rt.inspect_unit(name).await {
+                                Ok(Some((id, false))) => rt.remove_stopped_unit(&id).await,
+                                Ok(_) => Ok(()),
+                                Err(error) => Err(error),
+                            };
+                            if let Err(error) = cleanup {
+                                tracing::warn!(%error, name, "container cleanup failed");
                             }
                         }
                         let _ = entry.done.send(true);
@@ -460,15 +483,15 @@ pub fn register(server: &mut Server) {
         encode(container::pull_image(&p.name).await)
     });
     server.register("container.pid", |p| async move {
-        let p: NameRequest = parse_params(p)?;
-        encode(match crate::runtime::require_runtime().await {
+        let p: ContainerRequest = parse_params(p)?;
+        encode(match crate::runtime::instance_engine(p.engine).await {
             Ok(rt) => Ok(rt.pid_of(&p.name).await),
             Err(e) => Err(e),
         })
     });
     server.register("container.running", |p| async move {
-        let p: NameRequest = parse_params(p)?;
-        encode(match crate::runtime::require_runtime().await {
+        let p: ContainerRequest = parse_params(p)?;
+        encode(match crate::runtime::instance_engine(p.engine).await {
             Ok(rt) => Ok(rt.running(&p.name).await),
             Err(e) => Err(e),
         })
@@ -614,15 +637,26 @@ mod tests {
         request.kind = LaunchKind::Adopt {
             pid: first.child_id,
             expected_start: first.start_time,
+            engine: Default::default(),
             container_name: None,
             reattached: true,
         };
         let adopted = registry.launch(request).await.unwrap();
         assert_eq!(adopted.token, first.token);
+        let mut wrong_engine = demo("adopt", dir.path());
+        wrong_engine.kind = LaunchKind::Adopt {
+            pid: first.child_id,
+            expected_start: first.start_time,
+            engine: cocktail_shared::model::RuntimeKind::Podman,
+            container_name: None,
+            reattached: true,
+        };
+        assert!(registry.launch(wrong_engine).await.is_err());
         let mut wrong = demo("adopt", dir.path());
         wrong.kind = LaunchKind::Adopt {
             pid: 42,
             expected_start: None,
+            engine: Default::default(),
             container_name: None,
             reattached: true,
         };
@@ -644,6 +678,7 @@ mod tests {
         request.kind = LaunchKind::Adopt {
             pid: 0,
             expected_start: None,
+            engine: Default::default(),
             container_name: None,
             reattached: true,
         };

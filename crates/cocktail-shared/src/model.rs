@@ -443,6 +443,8 @@ pub struct Schedule {
     pub command: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub consecutive_failures: u32,
     pub next_run_at: DateTime<Utc>,
 }
 

@@ -192,6 +192,23 @@ func TestReleaseSelection(t *testing.T) {
 	}
 }
 
+func TestMixedArchitectureReleases(t *testing.T) {
+	r := release{Assets: []asset{
+		{Name: "Cocktail.v1.Windows.aarch64.zip"}, {Name: "Cocktail.v1.Linux.aarch64.tar.gz"},
+		{Name: "Cocktail.v1.Windows.x86_64.zip"}, {Name: "Cocktail.v1.Linux.x86_64.tar.gz"},
+		{Name: "Cocktail.install.Windows.aarch64.exe"}, {Name: "SHA256SUMS"},
+	}}
+	for _, os := range []string{"windows", "linux"} {
+		for _, arch := range []string{"x86_64", "aarch64"} {
+			pkg, _, err := r.match(os, arch)
+			must(t, err)
+			if !strings.Contains(strings.ToLower(pkg.Name), "."+os+"."+arch+".") {
+				t.Fatal(pkg.Name)
+			}
+		}
+	}
+}
+
 func TestChecksums(t *testing.T) {
 	line := strings.Repeat("a", 64) + "  archive\n"
 	_, err := checksum(line, "archive")

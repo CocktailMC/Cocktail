@@ -59,7 +59,7 @@ def package_architecture(raw_arch: str) -> tuple[str, str, str]:
     normalized = raw_arch.lower()
     if normalized in ARCHES:
         return ARCHES[normalized]
-    return normalized, normalized, normalized
+    raise ValueError(f"unsupported Linux architecture: {raw_arch}")
 
 
 def executable(name: str) -> str | None:
@@ -135,7 +135,7 @@ def clean_stage_and_packages() -> None:
 BINARIES = ("cocktail-control", "cocktail-init", "cocktail-runtime", "cocktail-agent")
 
 
-def stage_files(skip_web: bool) -> None:
+def stage_files(skip_web: bool, architecture: str) -> None:
     bin_dir = STAGE / "usr" / "bin"
     web_dir = STAGE / "usr" / "share" / "cocktail" / "web"
     bin_dir.mkdir(parents=True)
@@ -143,6 +143,11 @@ def stage_files(skip_web: bool) -> None:
         binary = ROOT / "target" / "release" / name
         if not binary.is_file():
             raise RuntimeError(f"release binary is missing: {binary}")
+        with binary.open("rb") as f:
+            header = f.read(20)
+        machine = {"x86_64": 62, "aarch64": 183}[architecture]
+        if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+            raise RuntimeError(f"Expected {architecture} ELF file: {binary}")
         target = bin_dir / binary.name
         shutil.copy2(binary, target)
         target.chmod(0o755)
@@ -180,6 +185,7 @@ def main() -> int:
                 "cargo",
                 "build",
                 "--release",
+                "--locked",
                 "-p",
                 "cocktail-control",
                 "-p",
@@ -192,7 +198,7 @@ def main() -> int:
         run(["npm", "run", "build"], cwd=ROOT / "admin")
 
     clean_stage_and_packages()
-    stage_files(args.skip_web)
+    stage_files(args.skip_web, rpm_arch)
     subprocess.run(["node", "scripts/sign-components.mjs", "bundle", str(STAGE / "usr/bin"),
                     str(STAGE / "usr/share/cocktail")], cwd=ROOT, check=True, env={**os.environ, **signing})
     nfpm = ensure_nfpm(args.nfpm, nfpm_arch)

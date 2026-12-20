@@ -611,25 +611,23 @@ pub async fn adopt_running(
     pid: u32,
     workdir: String,
     events: broadcast::Sender<InstanceEvent>,
-    container_name: Option<String>,
+    container: Option<(String, Arc<super::runtime::ContainerRuntime>)>,
     reattached: bool,
     port: u16,
 ) -> anyhow::Result<ProcessHandle> {
+    let container_name = container.as_ref().map(|(name, _)| name.clone());
     if container_name.is_none() && (pid == 0 || !pid_is_alive(pid)) {
         anyhow::bail!("process {pid} is not running");
     }
 
     // 容器实例 spawn / adopt 两条路径都会经过这里：预建立 stdin attach，
     // 让控制台命令与优雅停止直接复用命令通道（失败不致命，写入时会重试）。
-    if let Some(name) = container_name.as_deref() {
-        if let Some(rt) = super::runtime::runtime() {
-            let name = name.to_string();
-            tokio::spawn(async move {
-                if let Err(e) = rt.attach_stdin(&name).await {
-                    warn!(error = %e, name, "container stdin attach prewarm failed");
-                }
-            });
-        }
+    if let Some((name, rt)) = container.clone() {
+        tokio::spawn(async move {
+            if let Err(e) = rt.attach_stdin(&name).await {
+                warn!(error = %e, name, "container stdin attach prewarm failed");
+            }
+        });
     }
 
     let (stop_tx, mut stop_rx) = mpsc::channel::<StopMode>(1);
@@ -644,7 +642,7 @@ pub async fn adopt_running(
     let fifo_file = open_cmd_fifo(&workdir)
         .ok()
         .map(|f| Arc::new(Mutex::new(f)));
-    let docker_name = container_name.clone();
+    let cmd_container = container.clone();
     let id_for_cmd = instance_id.clone();
     let events_for_cmd = events.clone();
     let fifo_for_cmd = fifo_file.clone();
@@ -658,8 +656,8 @@ pub async fn adopt_running(
                     line: format!("> {cmd}"),
                 },
             });
-            if let Some(name) = docker_name.as_ref() {
-                let _ = docker_write_stdin(name, &cmd).await;
+            if let Some((name, rt)) = &cmd_container {
+                let _ = write_engine_stdin(rt, name, &cmd).await;
                 continue;
             }
             if let Some(fifo) = fifo_for_cmd.as_ref() {
@@ -671,16 +669,15 @@ pub async fn adopt_running(
         }
     });
 
-    if container_name.is_some() {
-        if let Some(name) = container_name.clone() {
-            tokio::spawn(follow_docker_logs(
-                name,
-                instance_id.clone(),
-                events.clone(),
-                Arc::clone(&live),
-                stop_logs_rx,
-            ));
-        }
+    if let Some((name, rt)) = container.clone() {
+        tokio::spawn(follow_docker_logs(
+            rt,
+            name,
+            instance_id.clone(),
+            events.clone(),
+            Arc::clone(&live),
+            stop_logs_rx,
+        ));
     } else {
         tokio::spawn(follow_file(
             console_log_path(&instance_id),
@@ -708,7 +705,6 @@ pub async fn adopt_running(
 
     let events_sup = events.clone();
     let id_sup = instance_id.clone();
-    let container_sup = container_name.clone();
     tokio::spawn(async move {
         let _ = events_sup.send(InstanceEvent::StatusChanged {
             instance_id: id_sup.clone(),
@@ -728,30 +724,47 @@ pub async fn adopt_running(
         loop {
             tokio::select! {
                 Some(mode) = stop_rx.recv() => {
-                    match mode {
-                        StopMode::Graceful => {
-                            request_graceful_stop(None, fifo_file.as_ref(), container_sup.as_deref()).await;
-                            if !wait_pid_exit(pid, Duration::from_secs(30)).await {
-                                warn!(%id_sup, pid, "graceful stop timed out; force killing");
-                                let _ = events_sup.send(InstanceEvent::Log {
-                                    instance_id: id_sup.clone(),
-                                    line: LogLine {
-                                        ts: Utc::now(),
-                                        stream: "system".into(),
-                                        line: "优雅停止超时（30s），已强制停止进程".into(),
-                                    },
-                                });
-                                force_kill(pid, container_sup.as_deref()).await;
+                    if let Some((name, rt)) = &container {
+                        if matches!(mode, StopMode::Graceful) {
+                            match tokio::time::timeout(Duration::from_secs(32), rt.stop_instance(name)).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    warn!(%name, error = %e, "could not confirm container stop");
+                                    continue;
+                                }
+                                Err(_) => { let _ = rt.stop(name, 2).await; }
+                            }
+                        } else {
+                            let _ = rt.stop(name, 2).await;
+                        }
+                        if !matches!(rt.inspect_unit(name).await, Ok(None | Some((_, false)))) {
+                            warn!(%name, "container stop not confirmed");
+                            continue;
+                        }
+                        rt.forget_stdin_attach(name).await;
+                    } else {
+                        match mode {
+                            StopMode::Graceful => {
+                                request_graceful_stop(None, fifo_file.as_ref(), None).await;
+                                if !wait_pid_exit(pid, Duration::from_secs(30)).await {
+                                    warn!(%id_sup, pid, "graceful stop timed out; force killing");
+                                    let _ = events_sup.send(InstanceEvent::Log {
+                                        instance_id: id_sup.clone(),
+                                        line: LogLine {
+                                            ts: Utc::now(),
+                                            stream: "system".into(),
+                                            line: "优雅停止超时（30s），已强制停止进程".into(),
+                                        },
+                                    });
+                                    force_kill(pid, None).await;
+                                    let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
+                                }
+                            }
+                            StopMode::Force => {
+                                force_kill(pid, None).await;
                                 let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
                             }
                         }
-                        StopMode::Force => {
-                            force_kill(pid, container_sup.as_deref()).await;
-                            let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
-                        }
-                    }
-                    if let Some(name) = container_sup.as_deref() {
-                        docker_forget_stdin_attach(name).await;
                     }
                     let _ = stop_metrics_tx.send(()).await;
                     let _ = stop_logs_tx.send(()).await;
@@ -764,8 +777,12 @@ pub async fn adopt_running(
                     break;
                 }
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
-                    let alive = if let Some(name) = container_sup.as_deref() {
-                        docker_container_running(name).await
+                    let alive = if let Some((name, rt)) = &container {
+                        match rt.inspect_unit(name).await {
+                            Ok(Some((_, running))) => running,
+                            Ok(None) => false,
+                            Err(_) => continue,
+                        }
                     } else {
                         pid_is_alive(pid)
                     };
@@ -775,7 +792,8 @@ pub async fn adopt_running(
                         let _ = stop_latest_tx.send(()).await;
                         let _ = events_sup.send(InstanceEvent::StatusChanged {
                             instance_id: id_sup,
-                            status: InstanceStatus::Stopped,
+                            // A requested stop returns through the stop_rx branch above.
+                            status: if container.is_some() { InstanceStatus::Crashed } else { InstanceStatus::Stopped },
                             at: Utc::now(),
                         });
                         break;
@@ -980,13 +998,6 @@ async fn force_kill(pid: u32, container_name: Option<&str>) {
     }
 }
 
-pub(crate) async fn docker_container_running(name: &str) -> bool {
-    match super::runtime::runtime() {
-        Some(rt) => rt.running(name).await,
-        None => false,
-    }
-}
-
 async fn docker_forget_stdin_attach(name: &str) {
     if let Some(rt) = super::runtime::runtime() {
         rt.forget_stdin_attach(name).await;
@@ -1000,6 +1011,14 @@ pub async fn docker_container_pid(name: &str) -> Option<u32> {
 
 async fn docker_write_stdin(name: &str, command: &str) -> anyhow::Result<()> {
     let rt = super::runtime::require_runtime().await?;
+    write_engine_stdin(&rt, name, command).await
+}
+
+async fn write_engine_stdin(
+    rt: &super::runtime::ContainerRuntime,
+    name: &str,
+    command: &str,
+) -> anyhow::Result<()> {
     let line = format!("{command}\n");
     if rt
         .write_container_stdin(name, line.as_bytes())
@@ -1013,6 +1032,7 @@ async fn docker_write_stdin(name: &str, command: &str) -> anyhow::Result<()> {
 }
 
 async fn follow_docker_logs(
+    rt: Arc<super::runtime::ContainerRuntime>,
     name: String,
     instance_id: String,
     events: broadcast::Sender<InstanceEvent>,
@@ -1020,9 +1040,6 @@ async fn follow_docker_logs(
     mut stop_rx: mpsc::Receiver<()>,
 ) {
     use futures_util::StreamExt;
-    let Some(rt) = super::runtime::runtime() else {
-        return;
-    };
     let mut stream = rt.logs_stream(&name, 20);
     loop {
         tokio::select! {

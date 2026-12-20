@@ -18,7 +18,15 @@ permissions:
 jobs:
   package:
     name: Build DEB and RPM
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -38,7 +46,7 @@ jobs:
           COCKTAIL_SIGNING_KEY_PEM: ${{ secrets.COCKTAIL_SIGNING_KEY_PEM }}
         run: |
           set -eu
-          args=(python3 scripts/package_linux.py)
+          args=(python3 scripts/package_linux.py --arch "${{ matrix.arch }}")
           if [ -n "$PACKAGE_VERSION" ]; then
             args+=(--version "$PACKAGE_VERSION")
           fi
@@ -46,7 +54,7 @@ jobs:
           tar -C dist/stage -czf dist/cocktail-linux-stage.tar.gz .
       - uses: actions/upload-artifact@v4
         with:
-          name: cocktail-linux-packages
+          name: cocktail-linux-${{ matrix.arch }}-packages
           path: |
             dist/*.deb
             dist/*.rpm

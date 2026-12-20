@@ -196,20 +196,38 @@ pub fn pick_asset(release: &ReleaseInfo, platform: &str) -> PlatformPick {
         platform: platform.to_string(),
         ..Default::default()
     };
-    let want: Vec<&str> = match platform {
-        "linux-x64-deb" => vec![".deb", "amd64"],
-        "linux-x64-rpm" => vec![".rpm", "x86_64"],
-        "linux-arm64-deb" => vec![".deb", "arm64"],
-        "windows-x64-zip" => vec!["windows", ".zip"],
-        "windows-x64-msi" => vec!["windows", ".msi"],
-        _ => vec![],
-    };
-    if want.is_empty() {
+    let Some((os, rest)) = platform.split_once('-') else {
         return pick;
-    }
+    };
+    let Some((arch, kind)) = rest.split_once('-') else {
+        return pick;
+    };
+    let aliases = match arch {
+        "x64" | "x86_64" => &["x86_64", "amd64", "x64"][..],
+        "arm64" | "aarch64" => &["aarch64", "arm64"][..],
+        _ => return pick,
+    };
+    let extension = match (os, kind) {
+        ("linux", "deb") => ".deb",
+        ("linux", "rpm") => ".rpm",
+        ("linux", "tar.gz") => ".tar.gz",
+        ("windows", "zip") => ".zip",
+        ("windows", "msi") => ".msi",
+        _ => return pick,
+    };
     for asset in &release.assets {
         let lower = asset.name.to_ascii_lowercase();
-        if want.iter().all(|w| lower.contains(w)) {
+        let Some(stem) = lower.strip_suffix(extension) else {
+            continue;
+        };
+        let platform_ok =
+            stem.contains(os) || (os == "linux" && !stem.contains("windows") && kind != "tar.gz");
+        if platform_ok
+            && aliases.iter().any(|alias| {
+                stem.strip_suffix(alias)
+                    .is_some_and(|prefix| prefix.ends_with(['.', '-', '_']))
+            })
+        {
             pick.asset_name = Some(asset.name.clone());
             pick.download_url = Some(asset.download_url.clone());
             pick.size = asset.size;
@@ -655,6 +673,11 @@ mod tests {
             html_url: String::new(),
             assets: vec![
                 ReleaseAsset {
+                    name: "Cocktail.v1.Windows.aarch64.zip".into(),
+                    size: 40,
+                    download_url: "https://x/arm".into(),
+                },
+                ReleaseAsset {
                     name: "cocktail_26Q4.11_amd64.deb".into(),
                     size: 10,
                     download_url: "https://x/deb".into(),
@@ -676,6 +699,8 @@ mod tests {
             Some("https://x/deb")
         );
         assert_eq!(pick_asset(&rel, "windows-x64-msi").size, 30);
+        assert_eq!(pick_asset(&rel, "windows-x64-zip").size, 20);
+        assert_eq!(pick_asset(&rel, "windows-arm64-zip").size, 40);
         assert!(pick_asset(&rel, "linux-arm64-deb").asset_name.is_none());
     }
 

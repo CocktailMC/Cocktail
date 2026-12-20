@@ -33,6 +33,7 @@ pub async fn spawn_docker_instance(
     memory_mib: u32,
     port: u16,
     cpu_limit: Option<f32>,
+    engine: cocktail_shared::model::RuntimeKind,
     image: &str,
     events: broadcast::Sender<InstanceEvent>,
 ) -> anyhow::Result<ProcessHandle> {
@@ -41,6 +42,7 @@ pub async fn spawn_docker_instance(
         workdir,
         port,
         LaunchKind::Container {
+            engine,
             command,
             args,
             memory_mib,

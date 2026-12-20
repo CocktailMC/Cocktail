@@ -120,6 +120,36 @@ class InstallerTests(unittest.TestCase):
         with patch.object(install, "request", return_value=io.BytesIO(json.dumps(published).encode())):
             self.assertEqual(install.get_release(install.REPOSITORY, None)["tag_name"], "vnew")
 
+    def test_public_asset_proxy_and_partial_retry(self):
+        url = "https://github.com/CocktailMC/Cocktail/releases/download/v1/app%2BB1.zip"
+        with patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "1"}):
+            self.assertEqual(install.asset_urls(url), ["https://gh-proxy.com/" + url, url])
+            for direct in [url + "?query=1", url.replace("CocktailMC", "other"),
+                           "https://api.github.com/repos/CocktailMC/Cocktail/releases"]:
+                self.assertEqual(install.asset_urls(direct), [direct])
+            responses = [io.BytesIO(b"partial-long"), io.BytesIO(b"ok")]
+            with tempfile.TemporaryDirectory() as folder, patch.object(install, "request", side_effect=responses) as fetch:
+                dest = Path(folder) / "app.zip"
+                install.download_asset({"browser_download_url": url, "size": 2, "name": "app.zip"}, dest)
+                self.assertEqual(dest.read_bytes(), b"ok")
+                self.assertEqual([c.args[0] for c in fetch.call_args_list], install.asset_urls(url))
+        with patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "0"}):
+            self.assertEqual(install.asset_urls(url), [url])
+
+    def test_reject_disagreeing_github_and_proxy_digests(self):
+        release = release_fixture()
+        asset = release["assets"][0]
+        asset["digest"] = "sha256:" + "0" * 64
+
+        def download(item, target):
+            self.assertEqual(item["name"], "SHA256SUMS")
+            self.assertTrue(item["allow_proxy"])
+            target.write_text("1" * 64 + "  " + asset["name"])
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(install, "download_asset", side_effect=download):
+            with self.assertRaisesRegex(install.InstallError, "disagree"):
+                install.download_release(release, asset, Path(temp))
+
     def test_download_rejects_checksum_mismatch(self):
         release = release_fixture()
         asset = release["assets"][0]

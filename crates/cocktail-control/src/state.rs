@@ -49,6 +49,7 @@ pub struct AppState {
     pub(crate) persist_lock: Arc<Mutex<()>>,
     pub(crate) setup_lock: Arc<Mutex<()>>,
     state_path: PathBuf,
+    pub(crate) scheduler_tick: Mutex<()>,
     pub schedules: RwLock<Vec<Schedule>>,
     pub events: broadcast::Sender<InstanceEvent>,
     pub log_buffers: RwLock<HashMap<String, VecDeque<LogLine>>>,
@@ -125,6 +126,7 @@ impl AppState {
             persist_lock: Arc::default(),
             setup_lock: Arc::default(),
             state_path: state_path(),
+            scheduler_tick: Mutex::default(),
             schedules: RwLock::new(schedules),
             events,
             log_buffers: RwLock::new(HashMap::new()),
@@ -315,13 +317,62 @@ impl AppState {
         let instances: Vec<Instance> = guard.values().map(|i| i.persist_snapshot()).collect();
         drop(guard);
         let schedules = self.schedules.read().await.clone();
+        self.commit_snapshot(instances, &schedules)
+    }
 
+    // Hold both locks through the commit. No await between COMMIT and publishing the new list.
+    pub(crate) async fn update_schedules<T>(
+        &self,
+        edit: impl FnOnce(&mut Vec<Schedule>) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let _persist = self.persist_lock.lock().await;
+        let instances = self
+            .instances
+            .read()
+            .await
+            .values()
+            .map(Instance::persist_snapshot)
+            .collect();
+        let mut current = self.schedules.write().await;
+        let mut next = current.clone();
+        let result = edit(&mut next)?;
+        self.commit_snapshot(instances, &next)?;
+        *current = next;
+        Ok(result)
+    }
+
+    pub(crate) async fn remove_instance_and_schedules(&self, id: &str) -> anyhow::Result<()> {
+        let _persist = self.persist_lock.lock().await;
+        let mut instances = self.instances.write().await;
+        anyhow::ensure!(instances.contains_key(id), "instance not found");
+        let mut schedules = self.schedules.write().await;
+        let remaining = instances
+            .values()
+            .filter(|i| i.id != id)
+            .map(Instance::persist_snapshot)
+            .collect();
+        let next: Vec<_> = schedules
+            .iter()
+            .filter(|s| s.instance_id != id)
+            .cloned()
+            .collect();
+        self.commit_snapshot(remaining, &next)?;
+        instances.remove(id);
+        *schedules = next;
+        Ok(())
+    }
+
+    fn commit_snapshot(
+        &self,
+        instances: Vec<Instance>,
+        schedules: &[Schedule],
+    ) -> anyhow::Result<()> {
         {
             let conn = self.db.try_conn().map_err(anyhow::Error::from)?;
             let tx = conn.unchecked_transaction()?;
             db::replace_instances_in(&tx, &instances)?;
-            crate::units::sync_snapshot_in(&tx, &instances, &schedules)?;
-            db::store_schedules(&tx, &schedules)?;
+            crate::units::sync_snapshot_in(&tx, &instances, schedules)?;
+            db::store_schedules(&tx, schedules)?;
             tx.commit()?;
         }
 
@@ -329,16 +380,23 @@ impl AppState {
             return Ok(());
         }
 
+        // The database is authoritative after migration. A stale mirror must never
+        // cause a committed mutation to be reported as failed or rolled back.
+        if let Err(error) = self.write_state_mirror(PersistedState {
+            instances,
+            schedules: schedules.to_vec(),
+        }) {
+            tracing::warn!(%error, "database committed, failed to refresh state.json");
+        }
+        Ok(())
+    }
+
+    fn write_state_mirror(&self, snapshot: PersistedState) -> anyhow::Result<()> {
         let path = &self.state_path;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let raw = serde_json::to_string_pretty(&PersistedState {
-            instances,
-            schedules,
-        })?;
-        // state.json 仍是计划任务的唯一持久化来源。先写同目录临时文件再原子替换，
-        // 避免写入过程中断电 / 崩溃留下截断 JSON 导致全部计划任务丢失。
+        let raw = serde_json::to_string_pretty(&snapshot)?;
         let tmp = path.with_extension(format!("json.tmp-{}", uuid::Uuid::new_v4().simple()));
         fs::write(&tmp, raw)?;
         restrict_state_file(&tmp);
@@ -397,6 +455,7 @@ pub(crate) async fn test_state_with_tokens(
         persist_lock: Arc::default(),
         setup_lock: Arc::default(),
         state_path: db_path.with_file_name("state.json"),
+        scheduler_tick: Mutex::default(),
         schedules: RwLock::new(Vec::new()),
         events,
         log_buffers: RwLock::new(HashMap::new()),

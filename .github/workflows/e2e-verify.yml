@@ -53,6 +53,30 @@ jobs:
       - name: Run rbac matrix
         run: bash scripts/rbac_matrix.sh
 
+      - name: Verify Docker and Podman instance and Unit lifecycles
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -eu
+          docker pull busybox:1.37.0
+          if ! command -v podman >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y podman
+          fi
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/containers"
+          mkdir -p "$XDG_RUNTIME_DIR/podman"
+          chmod 700 "$XDG_RUNTIME_DIR"
+          podman pull docker.io/library/busybox:1.37.0
+          podman system service --time=0 "unix://$XDG_RUNTIME_DIR/podman/podman.sock" &
+          service_pid=$!
+          trap 'kill "$service_pid" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            if test -S "$XDG_RUNTIME_DIR/podman/podman.sock"; then break; fi
+            sleep 1
+          done
+          for engine in docker podman; do
+            python3 scripts/acceptance_docker_windows.py --engine "$engine" --bin-dir "$COCKTAIL_TEST_BUNDLE"
+          done
+
       - name: Collect logs
         if: always()
         run: |

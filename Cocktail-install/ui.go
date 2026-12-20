@@ -108,7 +108,7 @@ func (m *ui) open(page string) tea.Cmd {
 			m.note = err.Error()
 		}
 		m.rows = []row{
-			{"install", tr("安装 Cocktail"), tr("选择发布包、源码或本地文件")},
+			{"install", tr("安装 Cocktail"), tr("预编译安装") + " / " + tr("本地离线安装")},
 			{"upgrade", tr("升级 / 重装"), tr("备份现有程序后替换")},
 			{"start", tr("启动管理面板"), tr("在当前终端前台运行")},
 			{"info", tr("查看安装详情"), tr("版本、来源和历史程序备份")},
@@ -141,8 +141,6 @@ func (m *ui) open(page string) tea.Cmd {
 	case "method":
 		m.rows = []row{
 			{"download", tr("预编译安装"), tr("下载匹配系统和架构的官方发布包")},
-			{"source", tr("从 GitHub 编译"), tr("选择发行标签或 main 分支")},
-			{"local", tr("编译本地源码"), tr("使用现有 Cocktail 工作区")},
 			{"archive", tr("本地离线安装"), "ZIP / tar.gz + SHA-256"},
 		}
 	case "channel":
@@ -151,9 +149,6 @@ func (m *ui) open(page string) tea.Cmd {
 			{"versions", tr("选择发行版本"), tr("浏览版本列表、日期和可用包")},
 			{"stable", tr("最新正式版"), tr("排除预发布版")},
 			{"tag", tr("手动输入标签"), "v26Q4.08.AT.01"},
-		}
-		if o.mode == "source" {
-			m.rows = append(m.rows, row{"main", tr("main 开发分支"), tr("构建最新开发代码")})
 		}
 	case "versions":
 		for _, r := range m.versions {
@@ -169,13 +164,13 @@ func (m *ui) open(page string) tea.Cmd {
 		if len(m.rows) == 0 {
 			m.note = tr("没有可用的程序备份。按 Esc 返回。")
 		}
-	case "network", "dir", "tag", "local", "archive", "hash":
+	case "network", "dir", "tag", "archive", "hash":
 		m.prompt = textinput.New()
 		m.prompt.Prompt = "› "
 		m.prompt.CharLimit = 1024
 		m.prompt.SetWidth(max(12, min(78, m.width-12)))
-		m.prompt.Placeholder = map[string]string{"network": defaultBind, "dir": tr("请输入安装根目录"), "tag": "v26Q4.08.AT.01", "local": tr("包含 Cargo.toml 和 admin 的目录"), "archive": tr("安装包完整路径"), "hash": tr("64 位 SHA-256")}[page]
-		m.prompt.SetValue(map[string]string{"network": o.bind, "dir": o.dir, "tag": o.version, "local": o.sourceDir, "archive": o.archive, "hash": o.hash}[page])
+		m.prompt.Placeholder = map[string]string{"network": defaultBind, "dir": tr("请输入安装根目录"), "tag": "v26Q4.08.AT.01", "archive": tr("安装包完整路径"), "hash": tr("64 位 SHA-256")}[page]
+		m.prompt.SetValue(map[string]string{"network": o.bind, "dir": o.dir, "tag": o.version, "archive": o.archive, "hash": o.hash}[page])
 		m.prompt.CursorEnd()
 		return m.prompt.Focus()
 	case "confirm":
@@ -208,7 +203,7 @@ func (m *ui) submit() tea.Cmd {
 		m.note = tr("内容不能为空")
 		return nil
 	}
-	if m.page == "dir" || m.page == "local" || m.page == "archive" {
+	if m.page == "dir" || m.page == "archive" {
 		if strings.HasPrefix(v, "~/") {
 			if home, err := os.UserHomeDir(); err == nil {
 				v = filepath.Join(home, v[2:])
@@ -235,8 +230,6 @@ func (m *ui) submit() tea.Cmd {
 			return m.busy("plan")
 		}
 		return m.home()
-	case "local":
-		m.opts.sourceDir = v
 	case "archive":
 		m.opts.archive = v
 		return m.push("hash")
@@ -375,16 +368,11 @@ func (m *ui) choose() tea.Cmd {
 		language = m.pos
 		return m.home()
 	case "method":
-		o.sourceDir = ""
 		o.version = ""
 		o.archive = ""
 		o.hash = ""
 		o.stable = false
 		o.mode = k
-		if k == "local" {
-			o.mode = "source"
-			return m.push(k)
-		}
 		if k == "archive" {
 			return m.push(k)
 		}
@@ -397,9 +385,6 @@ func (m *ui) choose() tea.Cmd {
 		}
 		if k == "tag" {
 			return m.push("tag")
-		}
-		if k == "main" {
-			o.version = k
 		}
 		return m.busy("plan")
 	case "versions":
@@ -449,7 +434,7 @@ func (m *ui) toggle() tea.Cmd {
 }
 func (m *ui) editing() bool {
 	switch m.page {
-	case "network", "dir", "tag", "archive", "hash", "local":
+	case "network", "dir", "tag", "archive", "hash":
 		return true
 	}
 	return false
@@ -578,7 +563,6 @@ func (m *ui) View() tea.View {
 		"tag":      tr("版本标签"),
 		"archive":  tr("本地安装包"),
 		"hash":     tr("输入 SHA-256"),
-		"local":    tr("本地源码目录"),
 		"confirm":  tr("确认 ·") + " " + actionName(m.opts.action),
 		"rollback": tr("选择程序备份"),
 		"busy":     tr("正在处理"),
@@ -625,16 +609,10 @@ func (m *ui) View() tea.View {
 		if m.opts.upgrade {
 			warning(tr("先停服并备份。保留 data 和数据库，不回滚业务数据。"))
 		}
-		if m.opts.mode == "source" {
-			warning(tr("编译将运行源码中的构建脚本，请确认来源可信。"))
-		}
 	}
 	if m.editing() {
 		line("")
 		line(m.prompt.View())
-	}
-	if m.page == "method" {
-		line(muted.Render(crop(tr("源码编译需要 Rust、Node.js、npm 及系统编译工具。"))))
 	}
 	if m.page == "busy" {
 		line(mint.Render(fmt.Sprintf("%s  %s", string([]rune("⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏")[m.frame%10]), time.Since(m.since).Round(time.Second))))

@@ -401,6 +401,14 @@ pub(crate) async fn start_instance_locked(
     state: &AppState,
     id: &str,
 ) -> anyhow::Result<InstanceView> {
+    start_instance_inner(state, id, false).await
+}
+
+async fn start_instance_inner(
+    state: &AppState,
+    id: &str,
+    automatic: bool,
+) -> anyhow::Result<InstanceView> {
     crate::jobs::ensure_not_interrupted()?;
     let current = get_instance(state, id)
         .await
@@ -408,7 +416,7 @@ pub(crate) async fn start_instance_locked(
     if is_local_node(&current.spec.node_id) {
         ensure_exclusive_workdir(state, &current.spec.workdir, Some(id)).await?;
     }
-    let (port, needs_eula, eula_ok, node_id, stopping, pid, container) = {
+    let (port, needs_eula, eula_ok, node_id, stopping, pid, container, engine) = {
         let guard = state.instances.read().await;
         let instance = guard
             .get(id)
@@ -442,11 +450,12 @@ pub(crate) async fn start_instance_locked(
             instance.status == InstanceStatus::Stopping,
             pid,
             container,
+            instance.spec.runtime,
         )
     };
 
     if stopping {
-        let alive = runtime_is_alive(pid, container.as_deref()).await?;
+        let alive = runtime_is_alive(pid, container.as_deref(), engine).await?;
         if alive {
             anyhow::bail!("instance is stopping");
         }
@@ -461,6 +470,16 @@ pub(crate) async fn start_instance_locked(
     let instance = guard
         .get_mut(id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+
+    if !automatic
+        && !matches!(
+            instance.status,
+            InstanceStatus::Running | InstanceStatus::Starting
+        )
+    {
+        instance.restart_attempts = 0;
+        instance.last_restart_at = None;
+    }
 
     // A-05：远端节点必须先 send_down 成功，才提交内存状态与 desired；
     // 发送失败直接返回错误且不改状态（避免"控制面显示 Starting、节点没收到"的假状态）。
@@ -704,6 +723,7 @@ pub(crate) async fn start_instance_locked(
                 memory_mib,
                 port,
                 cpu_limit,
+                runtime,
                 &docker_image,
                 events,
             )
@@ -837,7 +857,7 @@ pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
             start = info.start_time;
             container = info.container_name.clone();
         }
-        let alive = match runtime_is_alive(last_pid, container.as_deref()).await {
+        let alive = match runtime_is_alive(last_pid, container.as_deref(), runtime).await {
             Ok(alive) => alive,
             Err(e) => {
                 tracing::warn!(%id, error = %e, "reattach postponed until init is available");
@@ -847,14 +867,17 @@ pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
         let adopted = match runtime {
             RuntimeKind::Docker | RuntimeKind::Podman => {
                 if let Some(name) = container.clone() {
-                    if let Some(pid) = process::docker_container_pid(&name).await.unwrap_or(None) {
+                    if let Some(pid) = process::docker_container_pid(&name, runtime)
+                        .await
+                        .unwrap_or(None)
+                    {
                         match process::adopt_running(
                             id.clone(),
                             pid,
                             start,
                             workdir,
                             state.events.clone(),
-                            Some(name),
+                            Some((name, runtime)),
                             true,
                             port,
                         )
@@ -1066,9 +1089,10 @@ pub(crate) async fn stop_instance_locked(
 
     let last_pid = instance.last_pid;
     let container = instance.docker_container.clone();
+    let runtime = instance.spec.runtime;
     drop(guard);
     if process::lookup(id).await?.is_some()
-        || runtime_is_alive(last_pid, container.as_deref()).await?
+        || runtime_is_alive(last_pid, container.as_deref(), runtime).await?
     {
         anyhow::bail!(
             "instance is still running; runtime handle must be reattached before stopping"
@@ -1114,11 +1138,7 @@ pub async fn delete_instance(state: &AppState, id: &str) -> anyhow::Result<()> {
     let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
     stop_instance_locked(state, id).await?;
     let _placement = state.placement_lock.lock().await;
-    let removed = state.instances.write().await.remove(id);
-    if removed.is_none() {
-        anyhow::bail!("instance not found");
-    }
-    state.persist().await?;
+    state.remove_instance_and_schedules(id).await?;
     util::audit("instance.delete", Some(id), json!({}), "api");
     Ok(())
 }
@@ -1225,6 +1245,51 @@ pub async fn reconcile_local(state: &std::sync::Arc<AppState>) {
     crate::jobs::converge_unknown(state).await;
 }
 
+const MAX_INSTANCE_RESTARTS: u32 = 5;
+const RESTART_WINDOW: Duration = Duration::minutes(10);
+
+// Both the event handler and reconciliation must pass this gate under the lifecycle lock.
+fn restart_delay(attempts: u32) -> Duration {
+    Duration::seconds(2 << attempts.min(MAX_INSTANCE_RESTARTS - 1))
+}
+
+fn reserve_restart(inst: &mut Instance, now: chrono::DateTime<Utc>) -> bool {
+    if !inst.spec.desired_running
+        || !matches!(
+            inst.status,
+            InstanceStatus::Crashed | InstanceStatus::Stopped | InstanceStatus::Created
+        )
+        || (inst.status == InstanceStatus::Crashed && !inst.spec.auto_restart)
+    {
+        return false;
+    }
+    if inst.restart_attempts >= MAX_INSTANCE_RESTARTS {
+        return false;
+    }
+    let delay = restart_delay(inst.restart_attempts);
+    if inst.last_restart_at.is_some_and(|last| now - last < delay)
+        || (inst.status == InstanceStatus::Crashed && now - inst.updated_at < delay)
+    {
+        return false;
+    }
+    inst.restart_attempts += 1;
+    inst.last_restart_at = Some(now);
+    true
+}
+
+async fn try_restart_locked(state: &AppState, id: &str) -> anyhow::Result<()> {
+    let mut guard = state.instances.write().await;
+    let Some(inst) = guard.get_mut(id) else {
+        return Ok(());
+    };
+    if !reserve_restart(inst, Utc::now()) {
+        return Ok(());
+    }
+    drop(guard);
+    state.persist().await?;
+    start_instance_inner(state, id, true).await.map(|_| ())
+}
+
 async fn reconcile_one(state: &std::sync::Arc<AppState>, id: &str) {
     let Ok(_lifecycle) = state.instance_lifecycle_lock(id).try_lock_owned() else {
         return;
@@ -1253,7 +1318,7 @@ async fn reconcile_one(state: &std::sync::Arc<AppState>, id: &str) {
             InstanceStatus::Created | InstanceStatus::Stopped | InstanceStatus::Crashed
         )
     {
-        if let Err(e) = start_instance_locked(state, id).await {
+        if let Err(e) = try_restart_locked(state, id).await {
             tracing::warn!(error = %e, %id, "reconcile start failed");
         }
     } else if !desired && matches!(status, InstanceStatus::Running | InstanceStatus::Starting) {
@@ -1303,7 +1368,7 @@ async fn recover_stale_starting(state: &AppState) {
         let Ok(_lifecycle) = state.instance_lifecycle_lock(&id).try_lock_owned() else {
             continue;
         };
-        let (pid, container, desired) = {
+        let (pid, container, desired, engine) = {
             let guard = state.instances.read().await;
             let Some(inst) = guard.get(&id) else { continue };
             if inst.status != InstanceStatus::Starting
@@ -1316,9 +1381,10 @@ async fn recover_stale_starting(state: &AppState) {
                 inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid),
                 inst.docker_container.clone(),
                 inst.spec.desired_running,
+                inst.spec.runtime,
             )
         };
-        match runtime_is_alive(pid, container.as_deref()).await {
+        match runtime_is_alive(pid, container.as_deref(), engine).await {
             Ok(false) => {}
             Ok(true) => continue,
             Err(e) => {
@@ -1468,9 +1534,13 @@ async fn recover_remote_offline(state: &AppState) {
     }
 }
 
-async fn runtime_is_alive(pid: Option<u32>, container: Option<&str>) -> anyhow::Result<bool> {
+async fn runtime_is_alive(
+    pid: Option<u32>,
+    container: Option<&str>,
+    engine: RuntimeKind,
+) -> anyhow::Result<bool> {
     if let Some(name) = container.filter(|s| !s.is_empty()) {
-        return process::docker_container_running(name).await;
+        return process::docker_container_running(name, engine).await;
     }
     match pid.filter(|p| *p > 0) {
         Some(pid) => process::pid_is_alive(pid).await,
@@ -1479,7 +1549,7 @@ async fn runtime_is_alive(pid: Option<u32>, container: Option<&str>) -> anyhow::
 }
 
 async fn recover_stuck_stopping_locked(state: &AppState, id: &str) {
-    let (pid, container) = {
+    let (pid, container, engine) = {
         let guard = state.instances.read().await;
         let Some(inst) = guard.get(id) else { return };
         if inst.status != InstanceStatus::Stopping {
@@ -1490,9 +1560,9 @@ async fn recover_stuck_stopping_locked(state: &AppState, id: &str) {
             .clone()
             .or_else(|| inst.process.as_ref().and_then(|h| h.container_name.clone()));
         let pid = inst.process.as_ref().map(|h| h.child_id).or(inst.last_pid);
-        (pid, container)
+        (pid, container, inst.spec.runtime)
     };
-    match runtime_is_alive(pid, container.as_deref()).await {
+    match runtime_is_alive(pid, container.as_deref(), engine).await {
         Ok(false) => {}
         Ok(true) => return,
         Err(e) => {
@@ -2188,6 +2258,10 @@ pub async fn create_schedule(
     state: &AppState,
     req: CreateScheduleRequest,
 ) -> anyhow::Result<Schedule> {
+    let _lifecycle = state
+        .instance_lifecycle_lock(&req.instance_id)
+        .lock_owned()
+        .await;
     if get_instance(state, &req.instance_id).await.is_none() {
         anyhow::bail!("instance not found");
     }
@@ -2212,25 +2286,28 @@ pub async fn create_schedule(
         every_secs: req.every_secs,
         command: req.command,
         enabled: req.enabled,
+        consecutive_failures: 0,
         next_run_at: Utc::now()
             .checked_add_signed(Duration::seconds(req.every_secs as i64))
             .ok_or_else(|| anyhow::anyhow!("schedule time out of range"))?,
     };
-    state.schedules.write().await.push(schedule.clone());
-    state.persist().await?;
-    Ok(schedule)
+    state
+        .update_schedules(|next| {
+            next.push(schedule.clone());
+            Ok(schedule)
+        })
+        .await
 }
 
 pub async fn delete_schedule(state: &AppState, id: &str) -> anyhow::Result<()> {
-    let mut guard = state.schedules.write().await;
-    let before = guard.len();
-    guard.retain(|s| s.id != id);
-    if guard.len() == before {
-        anyhow::bail!("schedule not found");
-    }
-    drop(guard);
-    state.persist().await?;
-    Ok(())
+    state
+        .update_schedules(|next| {
+            let before = next.len();
+            next.retain(|s| s.id != id);
+            anyhow::ensure!(next.len() != before, "schedule not found");
+            Ok(())
+        })
+        .await
 }
 
 /// 判断一条 `StatusChanged` 事件是否仍应作用到实例上。
@@ -2254,7 +2331,8 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
             status,
             at,
         } => {
-            let mut should_restart = false;
+            let mut restart = None;
+            let mut exhausted = false;
             let mut webhook: Option<(Option<String>, String, String)> = None;
             {
                 let mut guard = state.instances.write().await;
@@ -2262,13 +2340,28 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
                     if !status_event_applies(inst, *at, *status) {
                         return;
                     }
+                    if matches!(status, InstanceStatus::Crashed | InstanceStatus::Stopped)
+                        && inst.status == InstanceStatus::Running
+                        && inst
+                            .last_restart_at
+                            .is_some_and(|last| *at - last >= RESTART_WINDOW)
+                    {
+                        inst.restart_attempts = 0;
+                        inst.last_restart_at = None;
+                    }
                     inst.status = *status;
                     inst.updated_at = *at;
-                    if *status == InstanceStatus::Crashed
-                        && inst.spec.auto_restart
+                    if matches!(status, InstanceStatus::Crashed | InstanceStatus::Stopped)
                         && inst.spec.desired_running
                     {
-                        should_restart = true;
+                        exhausted = inst.restart_attempts >= MAX_INSTANCE_RESTARTS;
+                        if exhausted
+                            || (*status == InstanceStatus::Crashed && !inst.spec.auto_restart)
+                        {
+                            inst.spec.desired_running = false;
+                        } else if *status == InstanceStatus::Crashed {
+                            restart = Some((inst.generation, restart_delay(inst.restart_attempts)));
+                        }
                     }
                     if matches!(*status, InstanceStatus::Stopped | InstanceStatus::Crashed) {
                         inst.process = None;
@@ -2313,22 +2406,41 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
                     crate::automations::on_crash(&state, &sid, &sname).await;
                 });
             }
-            if should_restart {
+            if exhausted {
+                util::audit(
+                    "instance.restart_limit",
+                    Some(instance_id),
+                    json!({"limit":MAX_INSTANCE_RESTARTS}),
+                    "controller",
+                );
+                state.publish(InstanceEvent::Log {
+                    instance_id: instance_id.clone(),
+                    line: LogLine {
+                        ts: Utc::now(),
+                        stream: "system".into(),
+                        line: format!(
+                            "已达到自动重启上限（{MAX_INSTANCE_RESTARTS} 次），请检查日志后手动启动"
+                        ),
+                    },
+                });
+            }
+            if let Some((generation, delay)) = restart {
                 let id = instance_id.clone();
                 let state = std::sync::Arc::clone(state);
                 tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    tokio::time::sleep(delay.to_std().unwrap_or_default()).await;
                     let _lifecycle = state.instance_lifecycle_lock(&id).lock_owned().await;
                     let Some(view) = get_instance(&state, &id).await else {
                         return;
                     };
-                    if !view.desired_running
+                    if view.generation != generation
+                        || !view.desired_running
                         || !view.spec.auto_restart
                         || view.status != InstanceStatus::Crashed
                     {
                         return;
                     }
-                    if let Err(e) = start_instance_locked(&state, &id).await {
+                    if let Err(e) = try_restart_locked(&state, &id).await {
                         tracing::warn!(error = %e, %id, "auto-restart failed");
                     }
                 });
@@ -2600,7 +2712,8 @@ pub(crate) async fn stopped_local_instance(
         "stop the instance before modifying its files"
     );
     anyhow::ensure!(
-        !runtime_is_alive(pid, container.as_deref()).await? && process::lookup(id).await?.is_none(),
+        !runtime_is_alive(pid, container.as_deref(), view.spec.runtime).await?
+            && process::lookup(id).await?.is_none(),
         "instance is still managed by runtime; stop the instance first"
     );
     Ok(view)
@@ -2742,27 +2855,6 @@ async fn ensure_exclusive_workdir(
     Ok(())
 }
 
-#[derive(Debug, Default, Clone)]
-#[allow(dead_code)]
-struct ScheduleHealth {
-    consecutive_failures: u32,
-    last_status: Option<String>,
-    last_error: Option<String>,
-    last_run_at: Option<chrono::DateTime<Utc>>,
-}
-
-/// A-04：计划任务连续失败计数与最近一次结果。
-/// `Schedule` 本身在 shared 模型中（加字段需要跨 crate 改协议且影响 state.json），
-/// 这里用进程内表记录失败语义；`next_run_at` / `enabled` 的调整仍持久化到 state.json。
-static SCHEDULE_HEALTH: std::sync::OnceLock<
-    std::sync::Mutex<std::collections::HashMap<String, ScheduleHealth>>,
-> = std::sync::OnceLock::new();
-
-fn schedule_health() -> &'static std::sync::Mutex<std::collections::HashMap<String, ScheduleHealth>>
-{
-    SCHEDULE_HEALTH.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
-}
-
 /// 连续失败达到该次数后停止计划任务并发出面板事件。
 const MAX_SCHEDULE_FAILURES: u32 = 5;
 /// 单次失败后的短重试间隔（秒）。
@@ -2770,6 +2862,9 @@ const SCHEDULE_RETRY_SECS: i64 = 60;
 
 #[allow(dead_code)]
 pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
+    let Ok(_tick) = state.scheduler_tick.try_lock() else {
+        return;
+    };
     let now = Utc::now();
     let due: Vec<Schedule> = {
         let guard = state.schedules.read().await;
@@ -2780,6 +2875,24 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
             .collect()
     };
     for sched in due {
+        // Reserve this occurrence durably before dispatch. If the controller
+        // exits before completion we skip this occurrence instead of replaying a command.
+        let interval = Duration::seconds(sched.every_secs.clamp(30, MAX_SCHEDULE_SECS) as i64);
+        let reserved = Utc::now() + interval;
+        if let Err(error) = state
+            .update_schedules(|next| {
+                let entry = next
+                    .iter_mut()
+                    .find(|s| s.id == sched.id && s.enabled && s.next_run_at == sched.next_run_at)
+                    .ok_or_else(|| anyhow::anyhow!("schedule changed before dispatch"))?;
+                entry.next_run_at = reserved;
+                Ok(())
+            })
+            .await
+        {
+            tracing::warn!(%error, schedule_id = %sched.id, "skipped schedule");
+            continue;
+        }
         let outcome: anyhow::Result<()> = match sched.kind {
             ScheduleKind::Backup => {
                 match crate::jobs::create_backup(
@@ -2827,38 +2940,34 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
         };
 
         let now = Utc::now();
-        let mut disable = false;
-        let mut failures = 0u32;
-        let next_run_at = {
-            let mut health = schedule_health()
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let entry = health.entry(sched.id.clone()).or_default();
-            entry.last_run_at = Some(now);
-            match &outcome {
-                Ok(()) => {
-                    entry.consecutive_failures = 0;
-                    entry.last_status = Some("success".into());
-                    entry.last_error = None;
-                    now + Duration::seconds(sched.every_secs as i64)
-                }
-                Err(e) => {
-                    entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-                    failures = entry.consecutive_failures;
-                    entry.last_status = Some("failed".into());
-                    entry.last_error = Some(format!("{e:#}"));
-                    // 不静默推进：失败后短重试，连续失败达到阈值后停止任务。
-                    if failures >= MAX_SCHEDULE_FAILURES {
-                        disable = true;
-                        // 停用后不会再被调度；仍按正常周期保留 next_run_at，
-                        // 以便未来提供"重新启用"时能按原节奏继续（当前 API 只能删除重建）。
-                        now + Duration::seconds(sched.every_secs as i64)
-                    } else {
-                        now + Duration::seconds(SCHEDULE_RETRY_SECS)
-                    }
-                }
-            }
+        let failures = if outcome.is_err() {
+            sched.consecutive_failures.saturating_add(1)
+        } else {
+            0
         };
+        let disable = failures >= MAX_SCHEDULE_FAILURES;
+        let next_run_at = now
+            + if failures > 0 && !disable {
+                Duration::seconds(SCHEDULE_RETRY_SECS)
+            } else {
+                interval
+            };
+        if let Err(error) = state
+            .update_schedules(|next| {
+                let entry = next
+                    .iter_mut()
+                    .find(|s| s.id == sched.id && s.next_run_at == reserved)
+                    .ok_or_else(|| anyhow::anyhow!("schedule removed during execution"))?;
+                entry.next_run_at = next_run_at;
+                entry.consecutive_failures = failures;
+                entry.enabled = !disable;
+                Ok(())
+            })
+            .await
+        {
+            tracing::error!(%error, schedule_id = %sched.id, "cannot record schedule outcome");
+            continue;
+        }
 
         if let Err(e) = &outcome {
             util::audit(
@@ -2886,15 +2995,6 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
             });
         }
 
-        let mut guard = state.schedules.write().await;
-        if let Some(s) = guard.iter_mut().find(|s| s.id == sched.id) {
-            s.next_run_at = next_run_at;
-            if disable {
-                s.enabled = false;
-            }
-        }
-        drop(guard);
-
         if disable {
             util::audit(
                 "schedule.disabled",
@@ -2914,7 +3014,6 @@ pub async fn run_due_schedules(state: &std::sync::Arc<AppState>) {
             )
             .await;
         }
-        let _ = state.persist().await;
     }
 }
 
@@ -3761,6 +3860,85 @@ mod tests {
         );
         assert!(root.join("tmp/rpc-files").is_dir());
         assert!(!std::path::Path::new("data").exists());
+    }
+
+    #[test]
+    fn restart_budget_is_shared_and_survives_reload() {
+        let mut inst = Instance::with_id("budget".into(), spec("budget", 26665, "local"));
+        inst.status = InstanceStatus::Crashed;
+        inst.spec.desired_running = true;
+        let mut at = inst.updated_at;
+        assert!(!super::reserve_restart(
+            &mut inst,
+            at + chrono::Duration::seconds(60)
+        ));
+        inst.spec.auto_restart = true;
+        for secs in [2, 4, 8, 16, 32] {
+            at += chrono::Duration::seconds(secs);
+            assert!(!super::reserve_restart(
+                &mut inst,
+                at - chrono::Duration::seconds(1)
+            ));
+            assert!(super::reserve_restart(&mut inst, at));
+            inst = serde_json::from_value(serde_json::to_value(inst.persist_snapshot()).unwrap())
+                .unwrap();
+            assert!(!super::reserve_restart(&mut inst, at));
+        }
+        assert!(!super::reserve_restart(
+            &mut inst,
+            at + chrono::Duration::minutes(1)
+        ));
+    }
+
+    #[tokio::test]
+    async fn failed_schedule_changes_never_become_visible() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        insert(&state, "job", 26660, InstanceStatus::Stopped).await;
+        std::fs::create_dir(tmp.path().join("state.json")).unwrap();
+        let create = || super::CreateScheduleRequest {
+            instance_id: "job".into(),
+            kind: super::ScheduleKind::Command,
+            every_secs: 60,
+            command: Some("list".into()),
+            enabled: true,
+        };
+        let saved = super::create_schedule(&state, create()).await.unwrap();
+        state.db.get().unwrap().execute_batch("CREATE TRIGGER reject_schedules BEFORE INSERT ON control_state BEGIN SELECT RAISE(ABORT, 'schedule write failed'); END;").unwrap();
+        assert!(super::create_schedule(&state, create()).await.is_err());
+        assert!(super::delete_schedule(&state, &saved.id).await.is_err());
+        assert!(state.remove_instance_and_schedules("job").await.is_err());
+        assert!(state.instances.read().await.contains_key("job"));
+        assert_eq!(super::list_schedules(&state).await.len(), 1);
+        let conn = state.db.get().unwrap();
+        assert_eq!(
+            crate::db::load_schedules(&conn).unwrap().unwrap()[0].id,
+            saved.id
+        );
+        conn.execute_batch("DROP TRIGGER reject_schedules").unwrap();
+        drop(conn);
+        state
+            .update_schedules(|entries| {
+                entries[0].next_run_at = Utc::now() - chrono::Duration::seconds(1);
+                entries[0].consecutive_failures = 4;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        super::run_due_schedules(&state).await;
+        let saved = crate::db::load_schedules(&state.db.get().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved[0].consecutive_failures, 5);
+        assert!(!saved[0].enabled);
+        state.remove_instance_and_schedules("job").await.unwrap();
+        assert!(super::list_schedules(&state).await.is_empty());
+        assert!(
+            crate::db::load_schedules(&state.db.get().unwrap())
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

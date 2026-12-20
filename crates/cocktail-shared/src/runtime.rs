@@ -74,6 +74,7 @@ pub enum LaunchKind {
         memory_mib: u32,
     },
     Container {
+        engine: crate::model::RuntimeKind,
         command: Option<String>,
         args: Vec<String>,
         memory_mib: u32,
@@ -81,6 +82,8 @@ pub enum LaunchKind {
         image: String,
     },
     Adopt {
+        #[serde(default)]
+        engine: crate::model::RuntimeKind,
         pid: u32,
         expected_start: Option<u64>,
         container_name: Option<String>,
@@ -111,6 +114,11 @@ pub struct MatchRequest {
     pub pid: u32,
     pub expected_start: Option<u64>,
     pub workdir: String,
+}
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ContainerRequest {
+    pub engine: crate::model::RuntimeKind,
+    pub name: String,
 }
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NameRequest {

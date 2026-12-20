@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -77,6 +78,9 @@ def request(url: str):
     if urllib.parse.urlparse(response.geturl()).scheme != "https":
         response.close()
         raise InstallError(f"Refusing non-HTTPS redirect: {url}")
+    if response.status != 200:
+        response.close()
+        raise InstallError(f"Unexpected HTTP status: {response.status}")
     return response
 
 
@@ -132,11 +136,30 @@ def verify_sha256(path: Path, expected: str) -> None:
         raise InstallError(f"SHA-256 verification failed: {path.name}")
 
 
+def asset_urls(url: str, *, proxy: bool = True) -> list[str]:
+    prefix = f"https://github.com/{REPOSITORY}/releases/download/"
+    if (proxy and os.environ.get("COCKTAIL_GH_PROXY") != "0"
+            and url.startswith(prefix) and "?" not in url and "#" not in url):
+        return ["https://gh-proxy.com/" + url, url]
+    return [url]
+
+
 def download_asset(asset: dict, destination: Path) -> None:
-    with request(asset["browser_download_url"]) as response, destination.open("xb") as output:
-        shutil.copyfileobj(response, output)
-    if "size" in asset and destination.stat().st_size != asset["size"]:
-        raise InstallError(f"Incomplete download: {asset['name']}")
+    urls = asset_urls(asset["browser_download_url"], proxy=asset.get("allow_proxy", True))
+    with destination.open("xb") as output:
+        for url in urls:
+            try:
+                with request(url) as response:
+                    shutil.copyfileobj(response, output)
+                if "size" in asset and output.tell() != asset["size"]:
+                    raise InstallError(f"Incomplete download: {asset['name']}")
+                return
+            except (OSError, http.client.HTTPException, InstallError) as error:
+                if url == urls[-1]:
+                    raise InstallError(f"Download failed: {error}") from error
+                print("gh-proxy.com unavailable, retrying GitHub directly.", file=sys.stderr)
+                output.seek(0)
+                output.truncate()
 
 
 def download_release(release: dict, asset: dict, directory: Path) -> Path:
@@ -144,9 +167,12 @@ def download_release(release: dict, asset: dict, directory: Path) -> Path:
     if Path(name).name != name or any(char in name for char in "/\\:"):
         raise InstallError("Invalid release asset name")
     checksum_asset = next((item for item in release["assets"] if item["name"] == "SHA256SUMS"), None)
+    digest = asset.get("digest") or ""
     if checksum_asset:
         sums = directory / "SHA256SUMS"
-        download_asset(checksum_asset, sums)
+        # Without an independent digest from the GitHub API, fetch the checksum directly.
+        verified_digest = re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) is not None
+        download_asset({**checksum_asset, "allow_proxy": verified_digest}, sums)
         matching = []
         for line in sums.read_text(encoding="utf-8").splitlines():
             match = re.fullmatch(r"([0-9a-fA-F]{64})[ \t]+\*?(.+)", line)
@@ -155,9 +181,10 @@ def download_release(release: dict, asset: dict, directory: Path) -> Path:
         if len(matching) != 1:
             raise InstallError(f"SHA256SUMS must contain exactly one checksum for {name}")
         expected = matching[0]
+        if digest and digest.lower() != "sha256:" + expected.lower():
+            raise InstallError("GitHub digest and SHA256SUMS disagree")
     else:
         # Recent GitHub release assets also expose a server-generated SHA-256 digest.
-        digest = asset.get("digest") or ""
         if not digest.startswith("sha256:"):
             raise InstallError(f"No published SHA-256 checksum for {name}")
         expected = digest.removeprefix("sha256:")

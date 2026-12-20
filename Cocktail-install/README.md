@@ -1,21 +1,57 @@
 # Cocktail-install
 
-> 当前源码已启用[强制组件签名](../docs/signing.md)。下文 r3 下载链接仅适用于旧发布。请用同一密钥构建安装器及应用包，安装时选择已签名的预编译包或离线包。
-
-Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
-
-[一键启动命令](../README.md#一键启动安装向导)适用于 Windows x64 和 Linux x86_64。可将命令中的 `--tui` 换为下方子命令及参数。
+Windows 和 Linux 终端安装器支持 x86_64 与 AArch64。预编译包和离线包安装无需 Python、Go、Rust 或 Node.js。
 
 ## 手动下载
 
-安装器修订号 `r3` 与面板版本分别管理。在 [AT.01 发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.08.AT.01) 选择带 `-r3` 的文件。旧版安装器没有“网络与服务”菜单。
+按[平台对照表](../README.md#快速开始)选择同一发布的安装器、应用包和 `SHA256SUMS`。使用 `Get-FileHash -Algorithm SHA256` 或 `sha256sum` 对照可信摘要，再将安装器重命名为 `Cocktail-install.exe` 或 `Cocktail-install`。安装器签名和应用清单签名必须使用相同密钥。详见[签名与部署](../docs/signing.md)。
 
-| 平台 | 下载 | 校验后的本地文件名 |
-|---|---|---|
-| Windows x64 | [Cocktail-install-r3.exe](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.exe) | `Cocktail-install.exe` |
-| Linux x86_64 | [Cocktail-install-r3](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3) | `Cocktail-install` |
+自动下载脚本 `get.ps1` 和 `get.sh` 读取 `COCKTAIL_RELEASE_TAG` 及 `COCKTAIL_INSTALLER_SHA256`，按本机架构下载并校验安装器。请使用所选版本对应的安装器摘要。下方命令以手动下载并重命名后的文件为例。
 
-下载[安装器专用校验清单](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.SHA256SUMS)。Windows 用 `Get-FileHash .\Cocktail-install-r3.exe -Algorithm SHA256`，Linux 用 `sha256sum Cocktail-install-r3`。逐字符比对对应行的摘要，匹配后按表格重命名，再运行下方命令。面板 ZIP 或 tar.gz 的校验值仅用于面板安装包。
+## 下载加速
+
+默认使用 `https://gh-proxy.com/` 加速官方公开的 Release 文件。代理服务能看到请求的文件地址和客户端 IP。遇到传输失败，安装器会重新从 GitHub 下载。SHA-256 或签名不匹配时停止安装。版本列表和发布摘要通过 GitHub API 直连。没有独立的 GitHub 文件摘要时，校验清单也走直连。源码引导脚本、第三方依赖和本地归档不经过此代理。
+
+[仓库根目录的下载命令](../README.md#下载加速)会自动识别架构并验证安装器。在本目录运行时，Windows 使用 `.\get.ps1 --tui`，Linux 使用 `sh ./get.sh --tui`，都需要先设置上面的两个环境变量。首次启动后选择在线预编译包，安装器仍会优先使用代理。
+
+### 手动下载应用包
+
+在同一版的发布说明中找到本机平台和架构，点击“代理下载”，或复制原始 GitHub Release 文件地址，保留完整的版本号、构建号和文件名。以下命令只保存文件，不执行安装。
+
+```powershell
+$url = Read-Host 'GitHub Release 文件直链'
+if (-not $url.StartsWith('https://github.com/CocktailMC/Cocktail/releases/download/')) { throw '请使用官方文件直链' }
+$file = [Uri]::UnescapeDataString(([Uri]$url).Segments[-1])
+if ($file -notmatch '^Cocktail\.[a-zA-Z0-9.+_-]+$' -or (Test-Path -LiteralPath $file)) { throw '请检查文件名或已有文件' }
+Invoke-WebRequest -UseBasicParsing -Uri "https://gh-proxy.com/$url" -OutFile $file
+Get-FileHash -LiteralPath $file -Algorithm SHA256
+```
+
+```sh
+printf 'GitHub Release 文件直链 > '; read -r url
+case "$url" in
+  https://github.com/CocktailMC/Cocktail/releases/download/*/Cocktail.*.Linux.*.tar.gz)
+    (set -C; curl --proto '=https' --proto-redir '=https' -fsSL "https://gh-proxy.com/$url" > cocktail-download.tar.gz &&
+      sha256sum cocktail-download.tar.gz) ;;
+  *) echo '请使用官方 Linux tar.gz 文件直链' >&2 ;;
+esac
+```
+
+以上 Linux 示例用于 tar.gz 便携包。将显示的摘要与该版可信清单逐字核对，匹配后按[离线安装](#离线安装)操作。校验失败时删除本次下载的文件，切勿运行。
+
+### 切换到直连
+
+在运行安装器或下载脚本前设置以下环境变量。删除变量后恢复默认设置。
+
+```powershell
+$env:COCKTAIL_GH_PROXY = '0'
+```
+
+```sh
+export COCKTAIL_GH_PROXY=0
+```
+
+无法访问 GitHub API 时，可以将浏览器中的公开 Release 文件链接加上 `https://gh-proxy.com/` 前缀下载。请通过独立可信渠道核对安装器和应用包的 SHA-256，再按[离线安装](#离线安装)操作。
 
 ## 语言
 
@@ -39,15 +75,15 @@ Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可
 
 Windows PowerShell 运行 `.\Cocktail-install.exe`。Linux 首次运行先执行 `chmod +x ./Cocktail-install`，再执行 `./Cocktail-install`。也可以用 `--tui --install-dir <路径>` 指定初始位置。建议使用普通用户和仅本账号可写的目录。
 
-Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页手动下载后，在相同工作目录执行 `.\Cocktail-install.exe --tui --install-dir "$PWD\Cocktail-portable"` 可管理这套安装。未指定目录时 Windows 使用 `%LOCALAPPDATA%\Cocktail`。遇到写入错误可在向导中改用固定的可写目录，避免在临时下载目录保存数据。
+未指定目录时 Windows 使用 `%LOCALAPPDATA%\Cocktail`。遇到写入错误可在向导中改用固定的可写目录，避免在临时下载目录保存数据。
 
 从源码运行 `build.ps1` 还会生成 `Cocktail-portable.cmd`，双击可管理脚本旁的 `Cocktail-portable`。清理构建目录前请先移走整个便携目录。
 
-用 ↑ ↓ 或 J K 选择，Enter 确定，Esc 返回。数字键 1–9 定位菜单项，版本列表支持 PgUp / PgDn。安装确认页按空格切换完成后启动。编译时可查看进度与最近日志，Esc 请求取消。已开始切换目录时会先完成切换或恢复。
+用 ↑ ↓ 或 J K 选择，Enter 确定，Esc 返回。数字键 1–9 定位菜单项，版本列表支持 PgUp / PgDn。安装确认页按空格切换完成后启动。已开始切换目录时会先完成切换或恢复。
 
 1. **更改安装目录**可切换管理位置。首次使用建议保留默认目录。
-2. **安装 Cocktail** 提供预编译、从 GitHub 编译、编译本地源码、本地离线安装四种方式。
-3. 在线安装可选最新版本、正式版、历史版本或手动标签。列表显示发布日期、预发布状态及本机是否有预编译包。源码模式还可选 main。
+2. **安装 Cocktail** 提供在线预编译包和本地离线包两种方式。
+3. 在线安装可选最新版本、正式版、历史版本或手动标签。列表显示发布日期、预发布状态及本机是否有预编译包。
 4. 核对路径、来源、版本和校验值。完成后可立即启动，打开 <http://127.0.0.1:11011> 初始化管理员和数据库。
 5. 已安装时，可查看详情、启动服务、升级、回滚或卸载。回滚和卸载的默认选项均为取消。
 
@@ -60,24 +96,23 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 | 最新公开版本，含预发布 | `./Cocktail-install install --start` |
 | 列出最近 100 个发布记录 | `./Cocktail-install list` |
 | 仅最新正式版 | `./Cocktail-install install --stable` |
-| 指定预编译包 | `./Cocktail-install install --mode download --version v26Q4.08.AT.01 --yes` |
+| 指定预编译包 | `./Cocktail-install install --mode download --version <tag> --yes` |
 | 检查编译工具路径 | `./Cocktail-install doctor` |
 | 查看当前版本及备份 | `./Cocktail-install status` |
 | 前台运行 | `./Cocktail-install start` |
-| 升级到指定版本 | `./Cocktail-install upgrade --version v26Q4.08.AT.01` |
+| 升级到指定版本 | `./Cocktail-install upgrade --version <tag>` |
 | 回滚到最近程序备份 | `./Cocktail-install rollback` |
 | 选择程序备份 | `./Cocktail-install rollback --backup <status中列出的目录名>` |
 | 卸载当前程序 | `./Cocktail-install uninstall` |
 
-如非默认位置，每次操作均须传入相同的 `--install-dir`。旧命令 `--upgrade` 仍可用。在线模式读取 [官方发布页](https://github.com/CocktailMC/Cocktail/releases)，核对 SHA256SUMS 或 GitHub 资产摘要。两者均存在时必须一致。无匹配制品时请明确选择源码编译。
+如非默认位置，每次操作均须传入相同的 `--install-dir`。旧命令 `--upgrade` 仍可用。在线模式读取 [官方发布页](https://github.com/CocktailMC/Cocktail/releases)，核对 SHA256SUMS 或 GitHub 资产摘要。两者均存在时必须一致。无匹配制品时请选择其他已签名版本或本地签名包。
 
 ### 离线安装
 
-下载对应系统和架构的 ZIP 或 tar.gz 以及可信校验清单。以下校验值只适用于 Linux x86_64 的 AT.01+B48。
+使用本机平台对应的已签名 ZIP 或 tar.gz。将下方两个变量替换成实际文件路径和发布方提供的应用包校验值。
 
 ```sh
-./Cocktail-install install --archive ./Cocktail.26Q4.08.AT.01+B48.Linux.x86_64.tar.gz \
-  --sha256 0adb7b54e4f648f1cb93819c4ddca54c8cbbe9e07fda7e68a9358bcf94b32ff8
+./Cocktail-install install --archive "$ARCHIVE" --sha256 "$SHA256"
 ```
 
 ### 源码编译安装
@@ -88,7 +123,7 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 
 主菜单按 `S`。在“监听地址”中填写 IP 和端口，例如 `127.0.0.1:11011`、`192.168.1.20:18080` 或 `[::1]:11011`。端口为 1–65535。选择“后台启动”即可关闭终端，后续可在同一菜单停止或重启。安装后默认不注册服务。
 
-命令行示例中每次操作都指向同一个安装根目录。Windows 将 `./Cocktail-install` 替换为 `.\Cocktail-install.exe`。写入和启停操作默认要求确认，自动化可追加 `--yes`。Linux 一键安装若沿用默认目录，请删去示例中所有的 `--install-dir ./Cocktail-portable`。
+命令行示例中每次操作都指向同一个安装根目录。Windows 将 `./Cocktail-install` 替换为 `.\Cocktail-install.exe`。写入和启停操作默认要求确认，自动化可追加 `--yes`。Linux 若沿用默认目录，请删去示例中所有的 `--install-dir ./Cocktail-portable`。
 
 ```sh
 ./Cocktail-install network --install-dir ./Cocktail-portable --bind 127.0.0.1:18080
@@ -135,7 +170,7 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 
 ## 构建安装器
 
-在本目录使用 Go 1.26+。Windows PowerShell 可执行 `.\build.ps1` 测试并生成两个 x86_64 程序与 SHA256SUMS。
+在本目录使用 Go 1.26+。Windows PowerShell 可执行 `.\build.ps1` 测试并生成 Windows 和 Linux 的 x86_64、AArch64 四个程序及 SHA256SUMS。请先按[构建与密钥](../docs/signing.md#构建与密钥)配置签名环境。
 
 ```sh
 go test ./...

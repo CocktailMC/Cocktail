@@ -45,6 +45,7 @@ impl ContainerEngine {
 
 #[derive(Debug, Clone)]
 pub struct ContainerSpawnSpec {
+    pub engine_restart: bool,
     pub name: String,
     pub image: String,
     pub workdir: String,
@@ -102,16 +103,81 @@ fn spawn_failed(instance: &str, err: &anyhow::Error) {
     );
 }
 
+// Docker requires an absolute host path. canonicalize() would introduce
+// a Windows verbatim prefix which Docker Desktop cannot translate.
+fn mount_source(workdir: &str) -> Result<String> {
+    std::path::absolute(workdir)?
+        .into_os_string()
+        .into_string()
+        .map_err(|_| anyhow!("container mount path is not valid Unicode"))
+}
+
+#[test]
+fn mount_source_resolves_relative_paths_with_spaces() {
+    let resolved = mount_source("data/instances/test world").unwrap();
+    let path = std::path::Path::new(&resolved);
+    assert!(path.is_absolute());
+    assert!(path.ends_with("data/instances/test world"));
+    assert_eq!(mount_source(&resolved).unwrap(), resolved);
+}
+
+fn verify_engine<'a>(
+    expected: ContainerEngine,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let mut actual = None;
+    for name in names {
+        if name.eq_ignore_ascii_case("Podman Engine") {
+            actual = Some(ContainerEngine::Podman);
+            break;
+        }
+        if name.eq_ignore_ascii_case("Engine") {
+            actual = Some(ContainerEngine::Docker);
+        }
+    }
+    let actual = actual.ok_or_else(|| anyhow!("cannot identify {} endpoint", expected.as_str()))?;
+    anyhow::ensure!(
+        actual == expected,
+        "requested {} but endpoint serves {}",
+        expected.as_str(),
+        actual.as_str()
+    );
+    Ok(())
+}
+
+#[test]
+fn check_engine_identity_before_use() {
+    use ContainerEngine::{Docker, Podman};
+    for (names, expected) in [
+        (vec!["Engine", "containerd"], Docker),
+        (vec!["Engine", "Podman Engine"], Podman),
+        (vec!["podman engine"], Podman),
+    ] {
+        for engine in [Docker, Podman] {
+            assert_eq!(
+                verify_engine(engine, names.iter().copied()).is_ok(),
+                engine == expected
+            );
+        }
+    }
+    assert!(verify_engine(Docker, ["unknown"].into_iter()).is_err());
+    assert!(verify_engine(Podman, std::iter::empty()).is_err());
+}
+
 impl ContainerRuntime {
     pub async fn connect(engine: ContainerEngine) -> Result<Self> {
         let docker = match engine {
             ContainerEngine::Docker => connect_docker_default()?,
             ContainerEngine::Podman => connect_podman_default()?,
         };
-        docker
-            .ping()
+        // Both APIs answer ping. Podman's client defaults can even fall back
+        // to the Docker socket, so check the server before caching a client.
+        let version = docker
+            .version()
             .await
-            .with_context(|| format!("ping {}", engine.as_str()))?;
+            .with_context(|| format!("query {} version", engine.as_str()))?;
+        let components = version.components.unwrap_or_default();
+        verify_engine(engine, components.iter().map(|c| c.name.as_str()))?;
         Ok(Self {
             docker: Arc::new(docker),
             engine,
@@ -119,25 +185,14 @@ impl ContainerRuntime {
     }
 
     pub async fn detect() -> Result<Self> {
-        if let Ok(docker) = connect_docker_default() {
-            if docker.ping().await.is_ok() {
-                return Ok(Self {
-                    docker: Arc::new(docker),
-                    engine: ContainerEngine::Docker,
-                });
-            }
+        match Self::connect(ContainerEngine::Docker).await {
+            Ok(rt) => Ok(rt),
+            Err(docker) => Self::connect(ContainerEngine::Podman)
+                .await
+                .map_err(|podman| {
+                    anyhow!("no container engine detected (docker: {docker:#}, podman: {podman:#})")
+                }),
         }
-        if let Ok(docker) = connect_podman_default() {
-            if docker.ping().await.is_ok() {
-                return Ok(Self {
-                    docker: Arc::new(docker),
-                    engine: ContainerEngine::Podman,
-                });
-            }
-        }
-        Err(anyhow!(
-            "no container engine detected (tried docker and podman)"
-        ))
     }
 
     pub async fn status(&self) -> RuntimeStatus {
@@ -177,14 +232,18 @@ impl ContainerRuntime {
 
         let mounts = vec![Mount {
             target: Some("/work".to_string()),
-            source: Some(spec.workdir.clone()),
+            source: Some(mount_source(&spec.workdir)?),
             typ: Some(MountType::BIND),
             read_only: Some(false),
             ..Default::default()
         }];
 
         let restart_policy = Some(RestartPolicy {
-            name: Some(RestartPolicyNameEnum::UNLESS_STOPPED),
+            name: Some(if spec.engine_restart {
+                RestartPolicyNameEnum::UNLESS_STOPPED
+            } else {
+                RestartPolicyNameEnum::NO
+            }),
             maximum_retry_count: None,
         });
 
@@ -192,6 +251,14 @@ impl ContainerRuntime {
             port_bindings: (!port_bindings.is_empty()).then_some(port_bindings),
             mounts: Some(mounts),
             network_mode: Some("bridge".into()),
+            // Podman cannot follow journald logs with the file events backend.
+            // Scope the compatible driver to containers created here.
+            log_config: (self.engine == ContainerEngine::Podman).then(|| {
+                bollard::models::HostConfigLogConfig {
+                    typ: Some("k8s-file".into()),
+                    ..Default::default()
+                }
+            }),
             restart_policy,
             auto_remove: Some(false),
             privileged: Some(false),
@@ -237,27 +304,56 @@ impl ContainerRuntime {
             ..Default::default()
         };
 
-        if let Err(e) = self
+        let created = self
             .docker
             .create_container(Some(options), config)
             .await
             .with_context(|| format!("create container {}", spec.name))
-        {
-            spawn_failed(&spec.name, &e);
-            return Err(e);
-        }
+            .inspect_err(|e| spawn_failed(&spec.name, e))?;
 
         if let Err(e) = self
             .docker
-            .start_container(&spec.name, None::<StartContainerOptions>)
+            .start_container(&created.id, None::<StartContainerOptions>)
             .await
             .with_context(|| format!("start container {}", spec.name))
         {
+            // A port conflict can fail after create. Do not strand a named
+            // container or remove a running one if the start reply was lost.
+            if let Err(err) = self.remove_stopped_unit(&created.id).await {
+                tracing::warn!(error = %err, id = %created.id, "failed start cleanup");
+            }
             spawn_failed(&spec.name, &e);
             return Err(e);
         }
 
         Ok(SpawnedContainer { pid: 0 })
+    }
+
+    /// Container PIDs belong to the engine, not the Windows host. Disable the
+    /// restart policy before sending stop so Docker cannot restart a saved world.
+    pub async fn stop_instance(&self, name: &str) -> Result<()> {
+        let Some((id, true)) = self.inspect_unit(name).await? else {
+            return Ok(());
+        };
+        let config = bollard::models::ContainerUpdateBody {
+            restart_policy: Some(RestartPolicy {
+                name: Some(RestartPolicyNameEnum::NO),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        if let Err(e) = self.docker.update_container(&id, config).await {
+            tracing::warn!(%name, error = %e, "cannot disable restart policy, using engine stop");
+            return self.stop(&id, 30).await;
+        }
+        if let Err(e) = self.write_container_stdin(name, b"stop\n").await {
+            tracing::warn!(%name, error = %e, "stdin unavailable, using engine stop");
+            return self.stop(&id, 30).await;
+        }
+        while matches!(self.inspect_unit(&id).await?, Some((_, true))) {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        Ok(())
     }
 
     pub async fn stop(&self, name: &str, timeout_secs: u64) -> Result<()> {
@@ -400,6 +496,17 @@ impl ContainerRuntime {
                 size: format_size(i.size),
             })
             .collect())
+    }
+
+    pub async fn ensure_image(&self, image: &str) -> Result<()> {
+        // Let the engine resolve short names, additional tags and digests.
+        match self.docker.inspect_image(image).await {
+            Ok(_) => Ok(()),
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => self.pull_image(image).await,
+            Err(e) => Err(e).with_context(|| format!("inspect local image {image}")),
+        }
     }
 
     pub async fn pull_image(&self, image: &str) -> Result<()> {
@@ -712,47 +819,41 @@ fn connect_podman_default() -> Result<Docker> {
     Err(anyhow!("no podman socket found"))
 }
 
-static GLOBAL_RUNTIME: std::sync::OnceLock<Result<Arc<ContainerRuntime>, String>> =
-    std::sync::OnceLock::new();
+static GLOBAL_RUNTIME: tokio::sync::OnceCell<Arc<ContainerRuntime>> =
+    tokio::sync::OnceCell::const_new();
 
 static ENGINE_RUNTIMES: std::sync::OnceLock<
     Mutex<HashMap<ContainerEngine, Arc<ContainerRuntime>>>,
 > = std::sync::OnceLock::new();
 
 pub fn set_runtime(rt: ContainerRuntime) {
-    let _ = GLOBAL_RUNTIME.set(Ok(Arc::new(rt)));
+    let _ = GLOBAL_RUNTIME.set(Arc::new(rt));
 }
 
 pub fn runtime() -> Option<Arc<ContainerRuntime>> {
-    GLOBAL_RUNTIME
-        .get()
-        .and_then(|r| r.as_ref().ok())
-        .map(Arc::clone)
+    GLOBAL_RUNTIME.get().cloned()
 }
 
 pub async fn require_runtime() -> Result<Arc<ContainerRuntime>> {
-    if let Some(existing) = GLOBAL_RUNTIME.get() {
-        return existing
-            .as_ref()
-            .map(Arc::clone)
-            .map_err(|e| anyhow!(e.clone()));
-    }
-    let rt = ContainerRuntime::detect().await;
-    let result = match rt {
-        Ok(r) => Ok(Arc::new(r)),
-        Err(e) => Err(e.to_string()),
-    };
-    let stored = GLOBAL_RUNTIME.get_or_init(|| match &result {
-        Ok(r) => Ok(Arc::clone(r)),
-        Err(e) => Err(e.clone()),
-    });
-    stored
-        .as_ref()
-        .map(Arc::clone)
-        .map_err(|e| anyhow!(e.clone()))
+    // Docker Desktop can start after init. Only cache successful connections.
+    GLOBAL_RUNTIME
+        .get_or_try_init(|| async { ContainerRuntime::detect().await.map(Arc::new) })
+        .await
+        .cloned()
 }
 
 /// 按用户选择的引擎连接（docker/podman），每个引擎独立缓存。
+pub async fn instance_engine(
+    kind: cocktail_shared::model::RuntimeKind,
+) -> Result<Arc<ContainerRuntime>> {
+    use cocktail_shared::model::RuntimeKind;
+    match kind {
+        RuntimeKind::Docker => require_engine("docker").await,
+        RuntimeKind::Podman => require_engine("podman").await,
+        RuntimeKind::Process => anyhow::bail!("container engine required"),
+    }
+}
+
 pub async fn require_engine(raw: &str) -> Result<Arc<ContainerRuntime>> {
     let engine =
         ContainerEngine::parse(raw).ok_or_else(|| anyhow!("unknown container engine: {raw}"))?;

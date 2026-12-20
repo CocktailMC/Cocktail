@@ -212,7 +212,7 @@ async fn apply_one(
         if let Some(handle) = entry.handle.as_ref() {
             if !handle.available().await {
                 let alive = if let Some(name) = &handle.container_name {
-                    process::docker_container_running(name).await
+                    process::docker_container_running(name, entry.spec.runtime).await
                 } else {
                     process::pid_is_alive(handle.child_id).await
                 };
@@ -224,7 +224,10 @@ async fn apply_one(
                             handle.start_time,
                             entry.spec.workdir.clone(),
                             events.clone(),
-                            handle.container_name.clone(),
+                            handle
+                                .container_name
+                                .clone()
+                                .map(|name| (name, entry.spec.runtime)),
                             true,
                             entry.spec.port,
                         )
@@ -340,6 +343,7 @@ async fn spawn_live(
                 spec.memory_mib,
                 spec.port,
                 spec.cpu_limit,
+                spec.runtime,
                 &docker_image,
                 events,
             )

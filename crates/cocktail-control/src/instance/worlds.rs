@@ -25,13 +25,15 @@ pub fn list_worlds(workdir: &str) -> anyhow::Result<Vec<WorldInfo>> {
         if !ent.file_type()?.is_dir() {
             continue;
         }
-        let name = ent.file_name().to_string_lossy().into_owned();
+        let Ok(name) = ent.file_name().into_string() else {
+            continue;
+        };
 
         if validate_world_name(&name).is_err() {
             continue;
         }
         let path = ent.path();
-        if !is_world_directory(&path, &name) {
+        if !plain_directory(&ent.metadata()?) || !has_world_data(&path) {
             continue;
         }
         out.push(WorldInfo {
@@ -104,15 +106,26 @@ fn validate_world_name(world: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn has_world_data(path: &Path) -> bool {
-    path.join("level.dat").is_file()
-        || path.join("region").is_dir()
-        || path.join("DIM-1").is_dir()
-        || path.join("DIM1").is_dir()
+fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    meta.file_type().is_symlink()
 }
 
-fn is_world_directory(path: &Path, name: &str) -> bool {
-    has_world_data(path) || name == "world" || name.starts_with("world_")
+fn plain_directory(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !is_link(meta)
+}
+
+fn has_world_data(path: &Path) -> bool {
+    fs::symlink_metadata(path.join("level.dat")).is_ok_and(|m| m.is_file() && !is_link(&m))
+        || ["region", "DIM-1", "DIM1"]
+            .iter()
+            .any(|dir| fs::symlink_metadata(path.join(dir)).is_ok_and(|m| plain_directory(&m)))
 }
 
 /// A world endpoint may only modify a world directory, never another instance folder.
@@ -126,7 +139,7 @@ pub(crate) fn validate_world_target(
     match fs::symlink_metadata(&path) {
         Ok(meta) => {
             anyhow::ensure!(
-                meta.is_dir() && !meta.file_type().is_symlink() && is_world_directory(&path, world),
+                plain_directory(&meta) && has_world_data(&path),
                 "not a world directory"
             );
             let root = fs::canonicalize(workdir)?;
@@ -146,9 +159,12 @@ pub(crate) fn validate_world_target(
 pub fn reset_world(workdir: &str, world: &str) -> anyhow::Result<()> {
     validate_world_target(workdir, world, true)?;
     let path = PathBuf::from(workdir).join(world);
-    if !path.exists() {
-        anyhow::bail!("world not found");
-    }
+    // A directory name or empty region folder alone is insufficient for deletion.
+    anyhow::ensure!(
+        fs::symlink_metadata(path.join("level.dat"))
+            .is_ok_and(|m| m.is_file() && !is_link(&m) && m.len() > 0),
+        "reset requires a non-empty, regular level.dat"
+    );
     fs::remove_dir_all(&path)?;
     Ok(())
 }
@@ -293,17 +309,17 @@ pub async fn import_world(workdir: &str, world: &str, zip_bytes: &[u8]) -> anyho
 
 fn dir_size(path: &Path) -> anyhow::Result<u64> {
     let mut total = 0u64;
-    if path.is_file() {
-        return Ok(fs::metadata(path)?.len());
-    }
-    for ent in fs::read_dir(path)? {
-        let ent = ent?;
-        let p = ent.path();
-        total += if p.is_dir() {
-            dir_size(&p)?
-        } else {
-            ent.metadata()?.len()
-        };
+    let mut pending = vec![path.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for ent in fs::read_dir(dir)? {
+            let ent = ent?;
+            let meta = ent.metadata()?;
+            if plain_directory(&meta) {
+                pending.push(ent.path());
+            } else if meta.is_file() && !is_link(&meta) {
+                total = total.saturating_add(meta.len());
+            }
+        }
     }
     Ok(total)
 }
@@ -327,6 +343,40 @@ mod tests {
             validate_world_target(tmp.path().to_str().unwrap(), "new-custom-world", false).is_ok()
         );
     }
+    #[test]
+    fn reset_requires_real_world_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().to_str().unwrap();
+        for name in ["world", "world_archive", "custom"] {
+            let dir = tmp.path().join(name);
+            fs::create_dir_all(dir.join("region")).unwrap();
+            fs::write(dir.join("keep.txt"), "keep").unwrap();
+            assert!(reset_world(work, name).is_err());
+            fs::write(dir.join("level.dat"), "").unwrap();
+            assert!(reset_world(work, name).is_err());
+            assert!(dir.join("keep.txt").exists());
+            fs::write(dir.join("level.dat"), "save").unwrap();
+            reset_world(work, name).unwrap();
+            assert!(!dir.exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_world_markers_are_not_followed() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().to_str().unwrap();
+        let dir = tmp.path().join("world");
+        fs::create_dir(&dir).unwrap();
+        fs::write(tmp.path().join("keep"), "keep").unwrap();
+        symlink("../keep", dir.join("level.dat")).unwrap();
+        symlink(".", dir.join("region")).unwrap();
+        assert!(list_worlds(work).unwrap().is_empty());
+        assert!(reset_world(work, "world").is_err());
+        assert_eq!(dir_size(&dir).unwrap(), 0);
+    }
+
     use std::io::Write;
 
     fn zip_of(entries: &[(&str, &str)]) -> Vec<u8> {

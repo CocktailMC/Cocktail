@@ -6,18 +6,22 @@
 
 | 平台 | 产物 | 运行时形态 |
 |---|---|---|
-| Windows x64 / Linux x86_64 | Cocktail-install r3 管理的便携安装 | 前台、普通后台、Windows SCM 自动服务或 Linux systemd 用户服务 |
-| Linux x86_64 | `.deb` / `.rpm` | detached：`cocktail-runtime.service` 常驻，`cocktail-control.service` 提供 API |
+| Windows / Linux 的 x86_64 和 AArch64 | 签名安装器管理的便携安装 | 前台、普通后台、Windows SCM 自动服务或 Linux systemd 用户服务 |
+| Linux x86_64 / AArch64 | `.deb` / `.rpm` | detached：`cocktail-runtime.service` 常驻，`cocktail-control.service` 提供 API |
 | Windows | zip 便携包；MSI（可选产物） | embedded：control 以子进程方式拉起 `cocktail-init` |
 | 容器 | 无官方镜像（实例可用 Docker/Podman 运行，控制面本身不提供镜像） | — |
 
 - 打包入口：Linux `python3 scripts/package_linux.py`（deb/rpm，缺 `nfpm` 自动下载）；Windows `scripts/package-windows.ps1`（zip）、`scripts/package-windows-msi.ps1` + `packaging/windows/Cocktail.wxs`（WiX v3，CI 视为 optional）。
-- Linux 安装包 payload 至少包含 `cocktail-control`、`cocktail-init`、`cocktail-runtime` 三个二进制与管理端静态站点（`install-smoke.yml` 断言）。
+- Linux 安装包 payload 至少包含 `cocktail-control`、`cocktail-init`、`cocktail-runtime`、`cocktail-agent` 四个二进制与管理端静态站点（`install-smoke.yml` 断言）。
 - 用 `GET /api/v1/health` 的 `version` 和 `release` 核对运行版本。下载前在[发布页](https://github.com/CocktailMC/Cocktail/releases)核对标签、系统和架构。
+
+### 下载与网络排查
+
+官方公开发行文件优先经过 [GH-Proxy](https://gh-proxy.com/)。代理连接失败后安装器会尝试直连。若环境要求只直连，启动下载脚本前设置 `COCKTAIL_GH_PROXY=0`。若版本查询失败，请检查 `api.github.com` 的连通性，或从同一发布的“下载”表选择代理链接，在可信渠道核对摘要后[离线安装](../Cocktail-install/README.md#离线安装)。不要把带令牌或签名查询参数的私有链接交给代理。
 
 ### 便携安装的服务管理
 
-通过[一键命令](../README.md#一键启动安装向导)安装后，在同一目录重新打开向导，按 `S`。安装根目录下的 `app/` 存放程序，`cocktail.bind` 保存监听地址，`cocktail.log` 记录后台输出。以下命令均传入原来的 `--install-dir`，或在默认目录下省略该参数。
+通过[代理下载命令](../README.md#下载加速)安装后，在同一目录重新打开向导，按 `S`。安装根目录下的 `app/` 存放程序，`cocktail.bind` 保存监听地址，`cocktail.log` 记录后台输出。以下命令均传入原来的 `--install-dir`，或在默认目录下省略该参数。
 
 | 操作 | 安装器子命令 | 生效方式 |
 |---|---|---|
@@ -330,3 +334,9 @@ Arclight 目录请求按完整 URL 缓存成功结果 60 秒。连接、超时�
 ### 早期 SQLite 升级检查
 
 若 instances 仅含 id、name、kind、created_at 四列，空表会保留为 instances_legacy_metadata 并创建当前表。非空表不能还原启动参数，服务会拒绝启动。保持旧库离线副本，使用旧版核对完整实例配置后再迁移，不要手工删除记录。迁移旧版逐事件登录记录时保留 login_attempts_legacy_events。升级失败时恢复整套旧版离线备份。
+
+## 任务、重启与世界重置
+
+- 数据库中的 `control_state` 保存计划任务、下次运行时间和连续失败次数。SQLite 的 `state.json` 用于兼容迁移。数据库已提交后，镜像写入异常只记录告警。调度器在执行前先写入下次运行时间。若控制端在预留后异常退出，该次执行可能跳过，恢复后不会立即重复下发。失败后 60 秒重试，连续 5 次失败后停用。删除实例同时删除它的任务。
+- 实例崩溃且启用自动重启时，依次等待至少 2、4、8、16、32 秒。连续 5 次重启后再次退出将停止自动启动。手动启动重置计数，上次自动重启后运行满 10 分钟再次退出也重置计数。新建实例容器由面板控制重启。旧容器需停止并重建后才能应用该策略和 Podman 日志设置。
+- 重置前先备份并停止本地实例。`POST /api/v1/instances/{id}/worlds/{world}/reset` 要求 JSON 请求体 `{"confirm":"世界原名"}`，名称须与 URL 解码后的世界名完全一致。仅允许重置具有非空普通 `level.dat` 的世界目录。无此文件的独立维度目录需要人工核对。操作会删除整个世界目录。

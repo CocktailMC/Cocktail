@@ -61,8 +61,8 @@ windows_required = ["zip"]
 windows_optional = ["msi"]
 
 [assets.suffix]
-deb = "Linux.x86_64.deb"
-rpm = "Linux.x86_64.rpm"
-"tar.gz" = "Linux.x86_64.tar.gz"
-zip = "Windows.x86_64.zip"
-msi = "Windows.x86_64.msi"
+deb = "Linux.{arch}.deb"
+rpm = "Linux.{arch}.rpm"
+"tar.gz" = "Linux.{arch}.tar.gz"
+zip = "Windows.{arch}.zip"
+msi = "Windows.{arch}.msi"

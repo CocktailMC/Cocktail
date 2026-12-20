@@ -302,15 +302,17 @@ def decide_manual(
     return Decision(True, f"人工发布 {version.base(rules)}", version)
 
 
-def asset_name(version: Version, kind: str, rules: Rules) -> str:
+def asset_name(version: Version, kind: str, rules: Rules, arch: str = "x86_64") -> str:
+    if arch not in ("x86_64", "aarch64"):
+        raise ValueError(f"unsupported architecture: {arch}")
     if kind not in rules.suffix:
         raise ValueError(f"未知制品类型 {kind}")
     if not version.build:
         raise ValueError("制品名需要构建号")
-    return f"{rules.name_prefix}.{version.base(rules)}+{version.build}.{rules.suffix[kind]}"
+    return f"{rules.name_prefix}.{version.base(rules)}+{version.build}.{rules.suffix[kind].format(arch=arch)}"
 
 
-def rename_dist(dist: Path, version: Version, rules: Rules, required: list[str]) -> list[Path]:
+def rename_dist(dist: Path, version: Version, rules: Rules, required: list[str], arch: str = "x86_64") -> list[Path]:
     patterns = {
         "deb": "*.deb",
         "rpm": "*.rpm",
@@ -331,7 +333,7 @@ def rename_dist(dist: Path, version: Version, rules: Rules, required: list[str])
         if kind not in found:
             raise ValueError(f"缺少 {kind} 制品")
     for kind, source in found.items():
-        target = dist / asset_name(version, kind, rules)
+        target = dist / asset_name(version, kind, rules, arch)
         if source != target:
             source.replace(target)
         renamed.append(target)
@@ -625,11 +627,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     asset = sub.add_parser("asset-name", help="打印规范制品文件名")
+    asset.add_argument("--arch", choices=["x86_64", "aarch64"], default="x86_64")
     asset.add_argument("--version", required=True)
     asset.add_argument("--build", required=True)
     asset.add_argument("--kind", required=True)
 
     rename = sub.add_parser("rename-dist", help="把 dist 里的包改成规范文件名")
+    rename.add_argument("--arch", choices=["x86_64", "aarch64"], default="x86_64")
     rename.add_argument("--version", required=True)
     rename.add_argument("--build", required=True)
     rename.add_argument("--dist", type=Path, required=True)
@@ -760,7 +764,7 @@ def main(argv: list[str] | None = None) -> int:
                 version.minor,
                 normalize_build(args.build),
             )
-            print(asset_name(version, args.kind, rules))
+            print(asset_name(version, args.kind, rules, args.arch))
             return 0
         if args.command == "rename-dist":
             version = parse_version(args.version)
@@ -773,7 +777,7 @@ def main(argv: list[str] | None = None) -> int:
                 normalize_build(args.build),
             )
             required = [item.strip() for item in args.require.split(",") if item.strip()]
-            paths = rename_dist(args.dist, version, rules, required)
+            paths = rename_dist(args.dist, version, rules, required, args.arch)
             for path in paths:
                 print(path)
             return 0

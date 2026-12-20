@@ -323,6 +323,26 @@ fn ensure_port_free(port: u16) -> anyhow::Result<()> {
     }
 }
 
+// Docker Desktop publishes a wildcard port. Windows may reject a loopback
+// bind after a probe closes even though the Docker listener is already gone.
+async fn ensure_container_port_free(port: u16) -> anyhow::Result<()> {
+    #[cfg(windows)]
+    if port != 0 {
+        // Desktop can retain a listener briefly after container removal.
+        // TIME_WAIT and other closing states no longer own a listening port.
+        for _ in 0..10 {
+            if !cocktail_shared::winnet::sockets_on_port(port)
+                .iter()
+                .any(|s| s.listen)
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(READY_INTERVAL).await;
+        }
+    }
+    ensure_port_free(port)
+}
+
 /// 最小 readiness 探针：TCP connect 成功即认为就绪（最多 5s，200ms 间隔）。
 async fn wait_port_ready(port: u16) -> anyhow::Result<()> {
     if port == 0 {
@@ -507,7 +527,7 @@ async fn adopt_existing(
             info.start_time,
             workdir.to_string(),
             discard_events(),
-            info.container_name,
+            None,
             true,
             cfg.port,
         )
@@ -736,7 +756,7 @@ async fn activate_container(
     let env: Vec<String> = cfg.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
 
     // B-04：host 端口预检；容器端口映射冲突应在 docker 侧之前暴露。
-    if let Err(e) = ensure_port_free(cfg.port) {
+    if let Err(e) = ensure_container_port_free(cfg.port).await {
         observe(
             state,
             unit,
@@ -1712,6 +1732,14 @@ mod tests {
             ))
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn container_preflight_rejects_a_live_listener() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(ensure_container_port_free(port).await.is_err());
+        assert!(ensure_container_port_free(0).await.is_ok());
     }
 
     #[test]
