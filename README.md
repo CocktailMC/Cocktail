@@ -13,22 +13,22 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ## 快速开始
 
-> 本分支的四个程序启动前均强制验证完整发布包。请先阅读[签名与部署说明](docs/signing.md)。以下 r3 安装向导适用于旧版本，不能用于验证本分支的新包。
+> 本分支的四个程序启动前均强制验证完整发布包。请先阅读[签名与部署说明](docs/signing.md)。以下 r4 安装器仅接受由同一发布密钥签名的完整软件包。
 
 ### 一键启动安装向导
 
-Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktail-install r3](Cocktail-install/README.md)，校验 SHA-256 后打开终端向导。安装预编译包无需 Python、Go、Rust 或 Node.js。也可以[手动下载安装器](Cocktail-install/README.md#手动下载)。
+Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktail-install r4](Cocktail-install/README.md)，校验 SHA-256 后打开终端向导。安装预编译包无需 Python、Go、Rust 或 Node.js。也可以[手动下载安装器](Cocktail-install/README.md#手动下载)。
 
 **Windows PowerShell** 请在可写的固定目录执行。程序和数据保存在当前目录下的 `Cocktail-portable`，维护时请回到同一目录。
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
+& ([scriptblock]::Create((Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/CocktailMC/Cocktail/e46dfdf9c34234017af9c704316eba60b4f16238/Cocktail-install/get.ps1' -ErrorAction Stop))) --tui --install-dir "$PWD\Cocktail-portable"
 ```
 
 **Linux x86_64** 需要 curl 和 sha256sum，默认安装到 `~/.local/opt/cocktail`。
 
 ```sh
-script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483dd0c00c4800019e1da2db220983f5c8bac0/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
+script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/e46dfdf9c34234017af9c704316eba60b4f16238/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
 ```
 
 **首次安装** 用 ↑ ↓ 选择，Enter 确定，Esc 返回。选择“安装 Cocktail → 预编译安装 → 最新版本”，核对安装目录和版本。想在当前终端运行，可在确认页按空格开启“完成后启动”。想关闭终端后继续运行，保持该选项关闭，安装后返回主菜单按 `S`，选择“后台启动”。

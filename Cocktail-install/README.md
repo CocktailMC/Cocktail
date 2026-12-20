@@ -1,6 +1,6 @@
 # Cocktail-install
 
-> 当前源码已启用[强制组件签名](../docs/signing.md)。下文 r3 下载链接仅适用于旧发布。请用同一密钥构建安装器及应用包，安装时选择已签名的预编译包或离线包。
+> 当前源码已启用[强制组件签名](../docs/signing.md)。r4 安装器与 BT-D.02 配套，旧版 r3 及未签名软件包不能混用。
 
 Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可用参数执行无人值守任务。预编译包和离线包安装不需要 Python、Go、Rust 或 Node.js。
 
@@ -8,14 +8,14 @@ Windows / Linux 独立终端安装器。直接运行打开多语言 TUI，也可
 
 ## 手动下载
 
-安装器修订号 `r3` 与面板版本分别管理。在 [AT.01 发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.08.AT.01) 选择带 `-r3` 的文件。旧版安装器没有“网络与服务”菜单。
+安装器修订号 `r4` 与面板版本分别管理。在 [BT-D.02 发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.09.BT-D.02) 选择带 `-r4` 的文件。请按所用系统选择文件。
 
 | 平台 | 下载 | 校验后的本地文件名 |
 |---|---|---|
-| Windows x64 | [Cocktail-install-r3.exe](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.exe) | `Cocktail-install.exe` |
-| Linux x86_64 | [Cocktail-install-r3](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3) | `Cocktail-install` |
+| Windows x64 | [Cocktail-install-r4.exe](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.09.BT-D.02/Cocktail-install-r4.exe) | `Cocktail-install.exe` |
+| Linux x86_64 | [Cocktail-install-r4](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.09.BT-D.02/Cocktail-install-r4) | `Cocktail-install` |
 
-下载[安装器专用校验清单](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.SHA256SUMS)。Windows 用 `Get-FileHash .\Cocktail-install-r3.exe -Algorithm SHA256`，Linux 用 `sha256sum Cocktail-install-r3`。逐字符比对对应行的摘要，匹配后按表格重命名，再运行下方命令。面板 ZIP 或 tar.gz 的校验值仅用于面板安装包。
+下载[安装器专用校验清单](https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.09.BT-D.02/Cocktail-install-r4.SHA256SUMS)。Windows 用 `Get-FileHash .\Cocktail-install-r4.exe -Algorithm SHA256`，Linux 用 `sha256sum Cocktail-install-r4`。逐字符比对对应行的摘要，匹配后按表格重命名，再运行下方命令。面板 ZIP 或 tar.gz 的校验值仅用于面板安装包。
 
 ## 语言
 
@@ -60,11 +60,11 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 | 最新公开版本，含预发布 | `./Cocktail-install install --start` |
 | 列出最近 100 个发布记录 | `./Cocktail-install list` |
 | 仅最新正式版 | `./Cocktail-install install --stable` |
-| 指定预编译包 | `./Cocktail-install install --mode download --version v26Q4.08.AT.01 --yes` |
+| 指定预编译包 | `./Cocktail-install install --mode download --version v26Q4.09.BT-D.02 --yes` |
 | 检查编译工具路径 | `./Cocktail-install doctor` |
 | 查看当前版本及备份 | `./Cocktail-install status` |
 | 前台运行 | `./Cocktail-install start` |
-| 升级到指定版本 | `./Cocktail-install upgrade --version v26Q4.08.AT.01` |
+| 升级到指定版本 | `./Cocktail-install upgrade --version v26Q4.09.BT-D.02` |
 | 回滚到最近程序备份 | `./Cocktail-install rollback` |
 | 选择程序备份 | `./Cocktail-install rollback --backup <status中列出的目录名>` |
 | 卸载当前程序 | `./Cocktail-install uninstall` |
@@ -73,11 +73,11 @@ Windows 一键命令使用当前目录下的 `Cocktail-portable`。从发布页�
 
 ### 离线安装
 
-下载对应系统和架构的 ZIP 或 tar.gz 以及可信校验清单。以下校验值只适用于 Linux x86_64 的 AT.01+B48。
+下载对应系统和架构的 ZIP 或 tar.gz 以及可信校验清单。以下校验值只适用于 Linux x86_64 的 BT-D.02+B66。
 
 ```sh
-./Cocktail-install install --archive ./Cocktail.26Q4.08.AT.01+B48.Linux.x86_64.tar.gz \
-  --sha256 0adb7b54e4f648f1cb93819c4ddca54c8cbbe9e07fda7e68a9358bcf94b32ff8
+./Cocktail-install install --archive ./Cocktail.26Q4.09.BT-D.02+B66.Linux.x86_64.tar.gz \
+  --sha256 f3ff631eae65b707f4576784f3820b3628f7a8b2c9575935256ab7de7e47bbdd
 ```
 
 ### 源码编译安装
