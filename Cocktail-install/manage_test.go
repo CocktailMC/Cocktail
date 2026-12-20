@@ -125,7 +125,7 @@ func TestUIFlow(t *testing.T) {
 
 func TestUIMaintenanceOptions(t *testing.T) {
 	for pos, action := range map[int]string{4: "rollback", 5: "uninstall"} {
-		m := newUI(options{dir: t.TempDir(), mode: "archive", archive: "previous.zip"})
+		m := newUI(options{dir: t.TempDir(), mode: "archive", archive: "previous.zip", start: true})
 		m.pos = pos
 		m.choose()
 		if m.cancel != nil {
@@ -137,6 +137,30 @@ func TestUIMaintenanceOptions(t *testing.T) {
 		m.open("confirm")
 		if m.rows[m.pos].key != "back" {
 			t.Fatalf("%s must default to cancel", action)
+		}
+		m.pos = 0
+		m.choose()
+		m.finish(result{id: m.serial, task: "execute"})
+		if m.opts.start || m.launch || m.page != "done" {
+			t.Fatalf("%s inherited auto-start: page=%s, launch=%t", action, m.page, m.launch)
+		}
+	}
+}
+
+func TestManualVersionTag(t *testing.T) {
+	for input, want := range map[string]string{"1.2": "v1.2", "v1.2": "v1.2", "V1.2": "V1.2"} {
+		o, err := parse([]string{"install", "--version", input})
+		must(t, err)
+		if o.version != want {
+			t.Errorf("CLI tag %q became %q, want %q", input, o.version, want)
+		}
+		m := newUI(options{dir: t.TempDir()})
+		m.open("tag")
+		m.prompt.SetValue(input)
+		m.submit()
+		m.cancel()
+		if m.opts.version != want {
+			t.Errorf("TUI tag %q became %q, want %q", input, m.opts.version, want)
 		}
 	}
 }

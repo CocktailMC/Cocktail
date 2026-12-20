@@ -240,10 +240,7 @@ func (m *ui) submit() tea.Cmd {
 		}
 		m.opts.hash = v
 	case "tag":
-		if !strings.HasPrefix(v, "v") {
-			v = "v" + v
-		}
-		m.opts.version = v
+		m.opts.version = versionTag(v)
 	}
 	return m.busy("plan")
 }
@@ -336,7 +333,7 @@ func (m *ui) choose() tea.Cmd {
 	case "home":
 		switch k {
 		case "install", "upgrade", "rollback", "uninstall":
-			*o = options{dir: o.dir, action: k, mode: "download", upgrade: k != "install", start: o.start && k != "uninstall"}
+			*o = options{dir: o.dir, action: k, mode: "download", upgrade: k != "install", start: o.start && (k == "install" || k == "upgrade")}
 			if k == "rollback" {
 				return m.push("rollback")
 			}
@@ -449,6 +446,10 @@ func (m *ui) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.finish(v)
 	case output:
 		if m.page == "busy" && v.id == m.serial {
+			if last := len(m.lines) - 1; last >= 0 && strings.HasPrefix(v.line, "↓ ") && strings.HasPrefix(m.lines[last], "↓ ") {
+				m.lines[last] = v.line
+				break
+			}
 			m.lines = append(m.lines, v.line)
 			if len(m.lines) > 10 {
 				m.lines = m.lines[1:]

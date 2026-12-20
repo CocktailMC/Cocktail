@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 )
 
 type proxyTransport func(*http.Request) (*http.Response, error)
@@ -43,6 +46,51 @@ func (b brokenBody) Read(p []byte) (int, error) {
 		err = io.ErrUnexpectedEOF
 	}
 	return n, err
+}
+
+type writeFunc func([]byte) (int, error)
+
+func (f writeFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestProxyLocalIO(t *testing.T) {
+	t.Setenv("COCKTAIL_GH_PROXY", "1")
+	diskFull := errors.New("disk full")
+	for _, tc := range []struct {
+		name string
+		dest io.Writer
+		want error
+	}{
+		{"disk full", writeFunc(func([]byte) (int, error) { return 0, diskFull }), diskFull},
+		{"short write", writeFunc(func(p []byte) (int, error) { return len(p) - 1, nil }), io.ErrShortWrite},
+		{"slow disk", writeFunc(func(p []byte) (int, error) {
+			time.Sleep(downloadIdle + time.Second)
+			return len(p), nil
+		}), nil},
+		{"slow log", io.Discard, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := http.DefaultTransport
+				defer func() { http.DefaultTransport = original }()
+				var calls, resets int
+				http.DefaultTransport = proxyTransport(func(r *http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data")), ContentLength: 4}, nil
+				})
+				err := download(t.Context(), assetURL, tc.dest, 4, func() error {
+					resets++
+					return nil
+				}, func(line string) {
+					if tc.name == "slow log" && strings.HasPrefix(line, "↓ ") {
+						time.Sleep(downloadIdle + time.Second)
+					}
+				})
+				if !errors.Is(err, tc.want) || calls != 1 || resets != 0 {
+					t.Fatalf("error = %v, want %v, requests = %d, resets = %d", err, tc.want, calls, resets)
+				}
+			})
+		})
+	}
 }
 
 func TestProxyFetch(t *testing.T) {

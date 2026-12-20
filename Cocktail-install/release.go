@@ -48,23 +48,31 @@ func proxyAsset(address string) bool {
 		!strings.ContainsAny(address, "?#")
 }
 
-func download(ctx context.Context, address string, dest io.Writer, limit int64, reset func() error) error {
+func download(ctx context.Context, address string, dest io.Writer, limit int64, reset func() error, log func(string)) error {
 	if reset != nil && proxyAsset(address) {
 		for _, route := range []string{githubProxyV4, githubProxy} {
-			err := downloadOnce(ctx, address, dest, limit, route)
-			if err == nil || ctx.Err() != nil {
+			out := &meter{dest: dest, log: log}
+			err := downloadOnce(ctx, address, out, limit, route)
+			if err == nil || ctx.Err() != nil || out.writeFailed {
 				return err
+			}
+			if log != nil {
+				log(tr("线路失败，正在切换") + "  " + err.Error())
 			}
 			if err := reset(); err != nil {
 				return err
 			}
 		}
 	}
-	return downloadOnce(ctx, address, dest, limit, "")
+	return downloadOnce(ctx, address, &meter{dest: dest, log: log}, limit, "")
 }
 
-func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int64, route string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
+const downloadIdle = 30 * time.Second
+
+func downloadOnce(ctx context.Context, address string, out *meter, limit int64, route string) error {
+	attempt, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	req, err := http.NewRequestWithContext(attempt, "GET", address, nil)
 	if err != nil {
 		return err
 	}
@@ -85,17 +93,38 @@ func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int
 		}
 		return nil
 	}}
+	if out.log != nil {
+		out.log(tr("正在连接") + "  " + req.URL.Host)
+	}
+	// Bound both the wait for headers and any gap between chunks. Cancelling
+	// this attempt must leave the parent context usable for the next route.
+	stalled := fmt.Errorf(tr("%s 连续 %d 秒未收到数据"), req.URL.Host, int(downloadIdle/time.Second))
+	timer := time.AfterFunc(downloadIdle, func() { cancel(stalled) })
+	defer timer.Stop()
 	resp, err := client.Do(req)
 	if err != nil {
+		if cause := context.Cause(attempt); cause != nil {
+			return cause
+		}
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
 		return fmt.Errorf(tr("GitHub %s (%s)，可改用 --archive 和 --sha256"), resp.Status, address)
 	}
-	n, err := io.Copy(dest, io.LimitReader(resp.Body, limit+1))
+	timer.Reset(downloadIdle)
+	out.timer, out.host = timer, req.URL.Host
+	out.size, out.started = resp.ContentLength, time.Now()
+	n, err := io.Copy(out, io.LimitReader(resp.Body, limit+1))
+	timer.Stop()
+	if cause := context.Cause(attempt); cause != nil {
+		return cause
+	}
 	if n > limit {
 		return errors.New(tr("下载超出大小限制"))
+	}
+	if err == nil && n > 0 && out.reported != n {
+		out.report(time.Now())
 	}
 	return err
 }
@@ -163,7 +192,7 @@ func resolve(ctx context.Context, o options) (source, error) {
 	var r release
 	if o.version != "" {
 		address := "https://api.github.com/repos/" + repository + "/releases/tags/" + url.PathEscape(o.version)
-		if err := download(ctx, address, &buf, 16<<20, nil); err != nil {
+		if err := download(ctx, address, &buf, 16<<20, nil, nil); err != nil {
 			return source{}, err
 		}
 		if err := json.Unmarshal([]byte(buf.String()), &r); err != nil {
@@ -190,7 +219,7 @@ func resolve(ctx context.Context, o options) (source, error) {
 		if validHash(digest) {
 			reset = func() error { buf.Reset(); return nil }
 		}
-		if err = download(ctx, sums.URL, &buf, 1<<20, reset); err != nil {
+		if err = download(ctx, sums.URL, &buf, 1<<20, reset, nil); err != nil {
 			return source{}, err
 		}
 		h, err := checksum(buf.String(), pkg.Name)
@@ -208,21 +237,59 @@ func resolve(ctx context.Context, o options) (source, error) {
 	return source{r.Tag, pkg.Name, pkg.URL, strings.ToLower(digest), true}, nil
 }
 
-// Copy both local and remote inputs into private staging so extraction uses the verified bytes.
 type meter struct {
-	total, reported int64
-	log             func(string)
+	dest                  io.Writer
+	writeFailed           bool
+	timer                 *time.Timer
+	host                  string
+	total, size, reported int64
+	started, last         time.Time
+	log                   func(string)
 }
 
 func (m *meter) Write(p []byte) (int, error) {
-	m.total += int64(len(p))
-	if m.total-m.reported >= 4<<20 {
-		m.reported = m.total
-		m.log(fmt.Sprintf(tr("已下载 %.1f MiB"), float64(m.total)/(1<<20)))
+	if len(p) == 0 {
+		return 0, nil
 	}
-	return len(p), nil
+	// Only time the wait for network data. A slow disk or terminal can
+	// block here, and switching mirrors cannot fix a local write failure.
+	m.timer.Stop()
+	n, err := m.dest.Write(p)
+	if err == nil && n != len(p) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		m.writeFailed = true
+		return n, err
+	}
+	m.total += int64(n)
+	if m.log != nil && time.Since(m.last) >= time.Second {
+		m.report(time.Now())
+	}
+	m.timer.Reset(downloadIdle)
+	return n, nil
 }
 
+func (m *meter) report(now time.Time) {
+	if m.log == nil {
+		return
+	}
+	line := fmt.Sprintf("↓ %s  %.1f KiB", m.host, float64(m.total)/1024)
+	if m.size > 0 {
+		line += fmt.Sprintf(" / %.1f MiB (%.1f%%)", float64(m.size)/(1<<20), 100*float64(m.total)/float64(m.size))
+	}
+	from := m.last
+	if from.IsZero() {
+		from = m.started
+	}
+	if elapsed := now.Sub(from); elapsed >= 100*time.Millisecond {
+		line += fmt.Sprintf("  %.1f KiB/s", float64(m.total-m.reported)/1024/elapsed.Seconds())
+	}
+	m.last, m.reported = now, m.total
+	m.log(line)
+}
+
+// Copy both local and remote inputs into private staging so extraction uses the verified bytes.
 func (s source) fetch(ctx context.Context, dest string, log func(string)) error {
 	f, err := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
@@ -231,17 +298,14 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 	h := sha256.New()
 	w := io.MultiWriter(f, h)
 	if s.online {
-		progress := &meter{log: log}
-		err = download(ctx, s.location, io.MultiWriter(w, progress), maxPackage, func() error {
-			log("v4.gh-proxy.org → gh-proxy.com → GitHub")
+		err = download(ctx, s.location, w, maxPackage, func() error {
 			h.Reset()
-			progress.total, progress.reported = 0, 0
 			if err := f.Truncate(0); err != nil {
 				return err
 			}
 			_, err := f.Seek(0, io.SeekStart)
 			return err
-		})
+		}, log)
 	} else {
 		var input *os.File
 		input, err = os.Open(s.location)
@@ -269,7 +333,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 
 func catalog(ctx context.Context, stable bool) ([]release, error) {
 	var buf strings.Builder
-	if err := download(ctx, "https://api.github.com/repos/"+repository+"/releases?per_page=100", &buf, 16<<20, nil); err != nil {
+	if err := download(ctx, "https://api.github.com/repos/"+repository+"/releases?per_page=100", &buf, 16<<20, nil, nil); err != nil {
 		return nil, err
 	}
 	var list []release

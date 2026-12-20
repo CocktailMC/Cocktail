@@ -116,9 +116,7 @@ func parse(args []string) (options, error) {
 	if o.action == "rollback" || o.action == "uninstall" {
 		o.upgrade = true
 	}
-	if o.version != "" && !strings.HasPrefix(o.version, "v") {
-		o.version = "v" + o.version
-	}
+	o.version = versionTag(o.version)
 	var err error
 	o.dir, err = filepath.Abs(o.dir)
 	if err != nil {
@@ -131,6 +129,13 @@ func parse(args []string) (options, error) {
 		err = o.validate()
 	}
 	return o, err
+}
+
+func versionTag(s string) string {
+	if s == "" || s[0] == 'v' || s[0] == 'V' {
+		return s
+	}
+	return "v" + s
 }
 
 func (o options) validate() error {
@@ -239,10 +244,18 @@ func install(ctx context.Context, o options, s source) error {
 	defer os.RemoveAll(work)
 	stage := filepath.Join(work, "app")
 	file := filepath.Join(work, "bundle")
-	o.log("[1/3] " + tr("读取安装包并核对 SHA-256"))
+	if s.online {
+		o.log("[1/3] " + tr("下载并校验安装包") + "  " + s.name)
+	} else {
+		o.log("[1/3] " + tr("读取安装包并核对 SHA-256"))
+	}
 	if err = s.fetch(ctx, file, o.log); err != nil {
 		return err
 	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	o.log("SHA-256 ✓")
 	o.log("[2/3] " + tr("解包并检查服务程序与管理端"))
 	if err = unpack(file, stage, platform); err != nil {
 		return err
