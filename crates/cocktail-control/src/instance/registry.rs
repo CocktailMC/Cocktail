@@ -3163,6 +3163,12 @@ pub async fn clone_instance(
     Ok(view)
 }
 
+fn clone_port_candidates(from: u16) -> impl Iterator<Item = u16> {
+    const MIN_PORT: u16 = 25566;
+    let start = from.wrapping_add(1).max(MIN_PORT);
+    (start..=u16::MAX).chain(MIN_PORT..start).take(2000)
+}
+
 async fn next_free_port(state: &AppState, node_id: &str, from: u16) -> anyhow::Result<u16> {
     let guard = state.instances.read().await;
     let used: Vec<u16> = guard
@@ -3173,14 +3179,9 @@ async fn next_free_port(state: &AppState, node_id: &str, from: u16) -> anyhow::R
         .map(|i| i.spec.port)
         .collect();
     drop(guard);
-    let mut candidate = from.saturating_add(1).max(25566);
-    for _ in 0..2000 {
+    for candidate in clone_port_candidates(from) {
         if !used.contains(&candidate) && !port_in_use(candidate) {
             return Ok(candidate);
-        }
-        candidate = candidate.saturating_add(1);
-        if candidate == 0 {
-            candidate = 25566;
         }
     }
     anyhow::bail!("找不到可用端口，请手动指定")
@@ -3996,6 +3997,15 @@ mod tests {
         )
         .await
         .unwrap();
+    }
+
+    #[test]
+    fn clone_port_candidates_wrap_after_65535() {
+        let ports: Vec<_> = super::clone_port_candidates(65534).collect();
+        assert_eq!(ports.len(), 2000);
+        assert_eq!(&ports[..3], &[65535, 25566, 25567]);
+        assert_eq!(super::clone_port_candidates(65535).next(), Some(25566));
+        assert_eq!(super::clone_port_candidates(80).next(), Some(25566));
     }
 
     #[tokio::test]
