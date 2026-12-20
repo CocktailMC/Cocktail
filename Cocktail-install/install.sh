@@ -4,9 +4,10 @@ set -eu
 umask 077
 
 case "$#:${1-}" in
-    0:) start=yes ;;
-    1:--no-start) start=no ;;
-    *) echo 'Usage: sh install.sh [--no-start]' >&2; exit 2 ;;
+    0:|1:--tui) mode=tui ;;
+    1:--auto) mode=auto ;;
+    1:--no-start) mode=no-start ;;
+    *) echo 'Usage: sh install.sh [--tui | --auto | --no-start]' >&2; exit 2 ;;
 esac
 
 release=v26Q4.10.DT.01-arm64
@@ -29,12 +30,17 @@ case "$(uname -s)/$(uname -m)" in
     *) echo 'Cocktail requires Linux on ARM64 or x86_64.' >&2; exit 1 ;;
 esac
 case "$dest" in /*) ;; *) echo 'COCKTAIL_INSTALL_DIR must be an absolute path.' >&2; exit 1 ;; esac
-if [ -e "$dest/app" ] || [ -L "$dest/app" ]; then
+if [ "$mode" = tui ]; then
+    if ! [ -t 0 ] || ! [ -t 1 ]; then
+        echo 'The Go installer needs an interactive terminal. Download the script to a file and run sh on it.' >&2
+        exit 1
+    fi
+elif [ -e "$dest/app" ] || [ -L "$dest/app" ]; then
     echo "Existing installation at $dest/app. Nothing was replaced." >&2
     exit 1
 fi
 
-install_bundle() (
+run_installer() (
     tmp=$(mktemp -d)
     trap 'rm -f "$tmp/installer" "$tmp/bundle.tar.gz"; rmdir "$tmp"' EXIT
     trap 'exit 1' HUP INT TERM
@@ -52,11 +58,15 @@ install_bundle() (
         exit 1
     }
     fetch "$installer" installer "$installer_sha"
-    fetch "$package" bundle.tar.gz "$package_sha"
     chmod 700 "$tmp/installer"
+    if [ "$mode" = tui ]; then
+        "$tmp/installer" --tui --install-dir "$dest"
+        exit 0
+    fi
+    fetch "$package" bundle.tar.gz "$package_sha"
     "$tmp/installer" install --yes --install-dir "$dest" --archive "$tmp/bundle.tar.gz" --sha256 "$package_sha"
 )
-install_bundle
-if [ "$start" = yes ]; then
+run_installer
+if [ "$mode" = auto ]; then
     exec sh "$dest/app/start-cocktail.sh"
 fi

@@ -4,12 +4,13 @@ Windows 和 Linux 终端安装器支持 x86_64 与 AArch64。预编译包和离�
 
 ## Linux 一键安装
 
-[复制一键命令](../README.md#linux-一键安装)。该入口固定使用 ARM64 预发布页上的两套 Linux 归档。ARM64 使用测试安装器，x86_64 使用原版 r4 配合原版 BT-D.02 归档。脚本及两个下载文件均核对 SHA-256。安装器随后在本地验签安装，默认在前台启动。
+[复制一键命令](../README.md#linux-一键安装)。[预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64) 的 `tui.sh` 对应本目录的 `install.sh`。默认打开 Go 安装器的交互菜单。请在终端中执行，保留标准输入供菜单读取按键。上下键选择操作，Enter 确认，Esc 返回，Q 退出。打开主菜单不会自动安装或启动服务。发布页原来的 `install.sh` 仍用于旧版自动安装命令。
 
 脚本从 `v4.gh-proxy.org` 下载。文件传输失败时，脚本依次尝试 `gh-proxy.com` 和 GitHub 直连。校验失败立即停止。代理可以看到请求地址和客户端 IP。已取得可信源码时，运行 `sh Cocktail-install/install.sh` 可跳过脚本下载。设置 `COCKTAIL_GH_PROXY=0` 可让该本地脚本仅用 GitHub 直连。
 
-- 自定义安装目录可先运行 `export COCKTAIL_INSTALL_DIR="$HOME/Cocktail-test"`，请使用绝对路径。已有 `app` 时安装停止。
-- 只安装时将命令最后的 `sh "$f"` 改成 `sh "$f" --no-start`。之后运行安装目录下的 `sh app/start-cocktail.sh` 启动。
+- 自定义安装目录可先运行 `export COCKTAIL_INSTALL_DIR="$HOME/Cocktail-test"`，请使用绝对路径。也可在主菜单选择“更改安装目录”。
+- 向导中选择“预编译安装”需要直连 GitHub API。ARM64 测试安装器对应 `v26Q4.10.DT.01-arm64`，x86_64 的 r4 对应 `v26Q4.09.BT-D.02`。无法查询版本时可以选择“本地离线安装”，输入对应的 tar.gz 路径和 SHA-256。
+- 需要跳过向导时，将命令最后的 `sh "$f"` 改成 `sh "$f" --auto`（安装并前台启动）或 `sh "$f" --no-start`（只安装）。两种方式均通过代理下载对应的固定版本，校验后交给 Go 安装器离线安装，已有 `app` 时停止。
 
 ## 手动下载
 

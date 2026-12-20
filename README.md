@@ -15,13 +15,13 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ### Linux 一键安装
 
-在 Linux ARM64 或 x86_64 上用普通用户执行同一条命令。需要 `curl` 和 `sha256sum`。命令从 [预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64) 通过 GH-Proxy 下载并校验脚本，自动选择对应的签名安装器与应用包，安装后在前台启动。无需访问 GitHub API 或 Raw。
+在 Linux ARM64 或 x86_64 的交互式终端用普通用户执行以下命令。需要 `curl` 和 `sha256sum`。脚本通过 GH-Proxy 下载并校验对应架构的 Go 安装器，打开 **Cocktail-install** 主菜单。选择“安装 Cocktail”后按 Enter，按提示选择来源和安装目录，确认后才会安装。再次运行可管理已有安装。
 
 ```sh
-(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://v4.gh-proxy.org/https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.10.DT.01-arm64/install.sh -o "$f"; echo "17dcdd5cc8f08724b7b9669c92482b4d025a26ac09ddd8fa58b84f748448a311  $f" | sha256sum -c -; sh "$f")
+(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://v4.gh-proxy.org/https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.10.DT.01-arm64/tui.sh -o "$f"; echo "f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  $f" | sha256sum -c -; sh "$f")
 ```
 
-本命令固定安装以下版本，已有安装不会被覆盖。默认监听 `127.0.0.1:11011`。参见[安装选项](Cocktail-install/README.md#linux-一键安装)。
+打开菜单无需访问 GitHub API 或 Raw。向导内的在线版本查询需要 GitHub API。若无法连接，可选择“本地离线安装”，或将上面最后的 `sh "$f"` 改成 `sh "$f" --auto`，用代理下载下表中的固定版本、自动安装并在前台启动。默认监听 `127.0.0.1:11011`。参见[安装选项](Cocktail-install/README.md#linux-一键安装)。
 
 | Linux 架构 | 应用版本 | 默认安装目录 |
 |---|---|---|
