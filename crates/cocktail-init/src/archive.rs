@@ -131,12 +131,13 @@ fn extract_pack_inner(
     let outcome: anyhow::Result<ExtractOut> = (|| {
         progress.stage("extract");
         extract_archive(archive, &staging, filename, progress)?;
+        reject_escapes(&staging)?;
         progress.stage("nested");
         unwrap_nested_tarball(&staging)?;
+        reject_escapes(&staging)?;
         progress.stage("validate");
         strip_junk(&staging)?;
         let flattened = maybe_flatten(&staging)?;
-        reject_escapes(&staging)?;
         progress.stage("merge");
         let files = merge_tree(&staging, workdir)?;
         Ok(ExtractOut { flattened, files })
@@ -322,9 +323,12 @@ fn merge_tree(src: &Path, dst: &Path) -> anyhow::Result<u32> {
             continue;
         }
         let from = ent.path();
-        let to = dst.join(&name);
         if from.is_symlink() {
             continue;
+        }
+        let to = dst.join(&name);
+        if fs::symlink_metadata(&to).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            anyhow::bail!("destination contains symbolic link");
         }
         if from.is_dir() {
             files += merge_tree(&from, &to)?;
@@ -597,5 +601,21 @@ mod tests {
         assert_eq!(cmd, "java");
         assert!(args.contains(&"paper-1.21.jar".into()));
         let _ = fs::remove_dir_all(&root);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn merge_tree_rejects_symlink_destination() {
+        let tmp = std::env::temp_dir().join(format!("cocktail-merge-{}", uuid::Uuid::new_v4()));
+        let src = tmp.join("src");
+        let dst = tmp.join("dst");
+        let outside = tmp.join("outside.txt");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("kept.txt"), b"new").unwrap();
+        fs::write(&outside, b"secret").unwrap();
+        std::os::unix::fs::symlink(&outside, dst.join("kept.txt")).unwrap();
+        assert!(merge_tree(&src, &dst).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"secret");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

@@ -844,45 +844,110 @@ host_fn!(cocktail_fs(user_data: HostCtx; req: String) -> String {
     }
 });
 
+fn relative_path(rel: &str) -> anyhow::Result<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in Path::new(rel).components() {
+        match part {
+            std::path::Component::Normal(name) => out.push(name),
+            std::path::Component::CurDir => {}
+            _ => anyhow::bail!("invalid path: {rel}"),
+        }
+    }
+    Ok(out)
+}
+
+fn resolved_path(path: &Path) -> anyhow::Result<PathBuf> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
+    let mut ancestor = absolute.as_path();
+    let mut missing = Vec::new();
+    loop {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(_) => break,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let name = ancestor
+                    .file_name()
+                    .ok_or_else(|| anyhow::anyhow!("invalid path"))?
+                    .to_os_string();
+                missing.push(name);
+                ancestor = ancestor
+                    .parent()
+                    .ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let mut resolved = std::fs::canonicalize(ancestor)?;
+    for name in missing.into_iter().rev() {
+        resolved.push(name);
+    }
+    Ok(resolved)
+}
+
+fn path_under(root: &Path, relative: &str) -> anyhow::Result<PathBuf> {
+    let relative = relative_path(relative)?;
+    let root = resolved_path(root)?;
+    let target = resolved_path(&root.join(relative))?;
+    anyhow::ensure!(
+        target == root || target.starts_with(&root),
+        "path not allowed: {}",
+        target.display()
+    );
+    Ok(target)
+}
+
 fn kv_path(data_dir: &Path, key: &str) -> anyhow::Result<PathBuf> {
-    if key.contains("..") || key.contains('\\') || key.starts_with('/') {
+    let key = key.replace('\\', "/");
+    if key.is_empty() || key.contains(':') {
         anyhow::bail!("invalid kv key");
     }
-    Ok(data_dir.join("kv").join(key))
+    path_under(&data_dir.join("kv"), &key)
 }
 
 fn resolve_fs_path(ctx: &HostCtx, rel: &str) -> anyhow::Result<PathBuf> {
     let rel = rel.replace('\\', "/");
-    let path = if rel.starts_with("/data/") || rel == "/data" {
-        let rest = rel.trim_start_matches("/data").trim_start_matches('/');
-        ctx.data_dir.join(rest)
-    } else if rel.starts_with("data/") || !rel.starts_with('/') {
-        let cleaned = rel.trim_start_matches('/').trim_start_matches("data/");
-        cocktail_shared::paths::data_dir().join(cleaned)
+    if rel == "/data" || rel == "/data/" {
+        return resolved_path(&ctx.data_dir);
+    }
+    if let Some(rest) = rel.strip_prefix("/data/") {
+        return path_under(&ctx.data_dir, rest);
+    }
+    let shared = if let Some(rest) = rel.strip_prefix("data/") {
+        rest.to_string()
+    } else if !rel.starts_with('/') {
+        rel.clone()
     } else {
-        PathBuf::from(rel.trim_start_matches('/'))
+        anyhow::bail!("path not allowed: {rel}");
     };
-    let full = std::fs::canonicalize(path.parent().unwrap_or(&path)).unwrap_or(path.clone());
-    let allowed_data = std::fs::canonicalize(&ctx.data_dir).unwrap_or(ctx.data_dir.clone());
-    let allowed_gameops = cocktail_shared::paths::data_dir().join("gameops");
-    let allowed_instances = cocktail_shared::paths::data_dir().join("instances");
+    let data_root = resolved_path(&cocktail_shared::paths::data_dir())?;
+    let relative = relative_path(&shared)?;
+    let target = resolved_path(&data_root.join(relative))?;
+    anyhow::ensure!(target.starts_with(&data_root), "path not allowed");
     let has_files = ctx
         .permissions
         .iter()
         .any(|p| p == "controlplane.files.write" || p == "controlplane.files.read");
-    let under_data = full.starts_with(&allowed_data) || path.starts_with(&ctx.data_dir);
-    let under_go = has_files && path.starts_with(&allowed_gameops);
-    let under_inst = has_files && path.starts_with(&allowed_instances);
-    if under_data || under_go || under_inst {
-        return Ok(path);
+    let mut allowed = vec![resolved_path(&ctx.data_dir)?];
+    if has_files {
+        allowed.push(data_root.join("gameops"));
+        allowed.push(data_root.join("instances"));
     }
-    anyhow::bail!("path not allowed: {}", path.display())
+    if allowed.iter().any(|root| target.starts_with(root)) {
+        return Ok(target);
+    }
+    anyhow::bail!("path not allowed: {}", target.display())
 }
 
 fn copy_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dest)?;
     for entry in std::fs::read_dir(src)? {
         let entry = entry?;
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         let from = entry.path();
         let to = dest.join(entry.file_name());
         if from.is_dir() {
@@ -904,11 +969,17 @@ fn dir_size(path: &Path) -> u64 {
     };
     let mut stack: Vec<PathBuf> = walk.flatten().map(|e| e.path()).collect();
     while let Some(p) = stack.pop() {
-        if p.is_dir() {
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
             if let Ok(rd) = std::fs::read_dir(&p) {
                 stack.extend(rd.flatten().map(|e| e.path()));
             }
-        } else if let Ok(meta) = p.metadata() {
+        } else if meta.is_file() {
             n += meta.len();
         }
     }
@@ -916,16 +987,25 @@ fn dir_size(path: &Path) -> u64 {
 }
 
 fn deny_url(url: &str) -> anyhow::Result<()> {
-    let lower = url.to_ascii_lowercase();
-    if lower.starts_with("https://api.github.com/")
-        || lower.starts_with("https://github.com/")
-        || lower.starts_with("https://objects.githubusercontent.com/")
-        || lower.starts_with("http://127.0.0.1:")
-        || lower.starts_with("http://localhost:")
-    {
-        return Ok(());
+    let parsed = reqwest::Url::parse(url).map_err(|_| anyhow::anyhow!("url not allowed"))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        anyhow::bail!("url not allowed");
     }
-    anyhow::bail!("url not allowed")
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    match parsed.scheme() {
+        "https"
+            if matches!(
+                host.as_str(),
+                "api.github.com" | "github.com" | "objects.githubusercontent.com"
+            ) =>
+        {
+            Ok(())
+        }
+        "http" if parsed.port().is_some() && matches!(host.as_str(), "127.0.0.1" | "localhost") => {
+            Ok(())
+        }
+        _ => anyhow::bail!("url not allowed"),
+    }
 }
 
 fn deny_control(perms: &[String], method: &str, path: &str) -> anyhow::Result<()> {
@@ -1067,5 +1147,36 @@ mod tests {
                 "{method} {path} must be denied for plugins"
             );
         }
+    }
+
+    #[test]
+    fn plugin_fs_rejects_escapes_and_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data/extensions/gameops/data");
+        std::fs::create_dir_all(data.join("kv")).unwrap();
+        let outside = tmp.path().join("data/extensions/outside.txt");
+        std::fs::write(&outside, b"secret").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, data.join("escape")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let ctx = HostCtx {
+            state: std::sync::Weak::new(),
+            plugin_id: "gameops".into(),
+            permissions: vec!["controlplane.files.write".into()],
+            data_dir: data.clone(),
+            rt: runtime.handle().clone(),
+        };
+        assert!(resolve_fs_path(&ctx, "/data/kv/file").is_ok());
+        assert!(resolve_fs_path(&ctx, "/data/../../outside.txt").is_err());
+        assert!(resolve_fs_path(&ctx, "/data/..\\..\\outside.txt").is_err());
+        #[cfg(unix)]
+        assert!(resolve_fs_path(&ctx, "/data/escape").is_err());
+        assert!(kv_path(&data, "../outside.txt").is_err());
+        assert!(kv_path(&data, "nested/file.json").is_ok());
+        assert!(deny_url("http://127.0.0.1:80@evil.example/").is_err());
+        assert!(deny_url("https://api.github.com@evil.example/").is_err());
+        assert!(deny_url("http://127.0.0.1:8080/api").is_ok());
     }
 }
