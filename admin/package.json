@@ -1,7 +1,7 @@
 {
   "name": "cocktail-admin",
   "private": true,
-  "version": "26.4.9-BT-D-01",
+  "version": "26.4.9-BT-D-02",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {

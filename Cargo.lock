@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-control"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "anyhow",
  "argon2",
@@ -398,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-init"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "anyhow",
  "bollard",
@@ -423,7 +423,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-plugin-esplus"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "cocktail-plugin-sdk",
  "extism-pdk",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-plugin-gameops"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "cocktail-plugin-sdk",
  "extism-pdk",
@@ -444,7 +444,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-plugin-sdk"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "base64",
  "extism-pdk",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-plugin-speclint"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "cocktail-plugin-sdk",
  "extism-pdk",
@@ -464,7 +464,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-plugin-watchdog"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "cocktail-plugin-sdk",
  "extism-pdk",
@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-shared"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "anyhow",
  "bytes",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "cocktail-unit"
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 dependencies = [
  "chrono",
  "serde",

@@ -39,7 +39,7 @@ script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/d6483d
 
 还可选择[离线安装](Cocktail-install/README.md#离线安装)或[从源码编译](Cocktail-install/README.md#源码编译安装)。再次打开向导即可升级、回滚或卸载。
 
-**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.09.BT-D.01` 指定版本。只检查计划可用 `install --dry-run`。
+**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.09.BT-D.02` 指定版本。只检查计划可用 `install --dry-run`。
 
 使用默认地址时，启动后打开 <http://127.0.0.1:11011> [初始化数据库和管理员](#首次部署数据库)。如已更改监听地址，请同步调整访问地址和隧道端口。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
 
@@ -155,7 +155,7 @@ $env:COCKTAIL_BIND = '127.0.0.1:11011'
 
 当前版本为 BT-D 开发者稳定性测试版。r3 的后台启停和端口切换已在 Windows x64 与 WSL 中的 Rocky Linux x86_64 验证。Linux systemd 用户服务已验证注册、启停和移除。Windows SCM 注册、实际开机自启、原生 Linux 部署和 aarch64 实机仍待验证。数据库主备只覆盖数据库连接切换。控制面、运行时和实例文件仍需各自的恢复方案。实例 ZIP 只覆盖实例文件，整机恢复还需要数据库、部署配置和密钥。
 
-容器、远程节点与本地进程的能力有差异。选型前可查阅[架构与已知限制](docs/architecture.md)、[验收记录](docs/acceptance-report.md)和[版本说明](docs/releases/26Q4.09.BT-D.01.md)。
+容器、远程节点与本地进程的能力有差异。选型前可查阅[架构与已知限制](docs/architecture.md)、[验收记录](docs/acceptance-report.md)和[版本说明](docs/releases/26Q4.09.BT-D.02.md)。
 
 ## 许可证与商标
 

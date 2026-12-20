@@ -14,7 +14,7 @@ members = [
 default-members = ["crates/cocktail-control"]
 
 [workspace.package]
-version = "26.4.9-BT-D-01"
+version = "26.4.9-BT-D-02"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Cocktail"]
