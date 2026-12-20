@@ -37,29 +37,33 @@ type source struct {
 }
 
 const githubProxy = "https://gh-proxy.com/"
+const githubAssets = "https://github.com/" + repository + "/releases/download/"
+const giteeAssets = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/"
 
 // Only relay public Cocktail assets. API requests and URLs carrying parameters
 // stay on the original route. A nil reset means this download must be direct.
 func proxyAsset(address string) bool {
 	return os.Getenv("COCKTAIL_GH_PROXY") != "0" &&
-		strings.HasPrefix(address, "https://github.com/"+repository+"/releases/download/") &&
+		strings.HasPrefix(address, githubAssets) &&
 		!strings.ContainsAny(address, "?#")
 }
 
 func download(ctx context.Context, address string, dest io.Writer, limit int64, reset func() error) error {
 	if reset != nil && proxyAsset(address) {
-		err := downloadOnce(ctx, address, dest, limit, true)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		if err := reset(); err != nil {
-			return err
+		for _, route := range []string{giteeAssets, githubProxy} {
+			err := downloadOnce(ctx, address, dest, limit, route)
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
+			if err := reset(); err != nil {
+				return err
+			}
 		}
 	}
-	return downloadOnce(ctx, address, dest, limit, false)
+	return downloadOnce(ctx, address, dest, limit, "")
 }
 
-func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int64, proxy bool) error {
+func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int64, route string) error {
 	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
 	if err != nil {
 		return err
@@ -67,8 +71,12 @@ func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int
 	if req.URL.User != nil || req.URL.Scheme != "https" || (req.URL.Host != "api.github.com" && req.URL.Host != "github.com") {
 		return errors.New(tr("非官方发布地址"))
 	}
-	if proxy {
-		req.URL, err = url.Parse(githubProxy + address)
+	if route != "" {
+		target := githubProxy + address
+		if route == giteeAssets {
+			target = giteeAssets + strings.TrimPrefix(address, githubAssets)
+		}
+		req.URL, err = url.Parse(target)
 		if err != nil {
 			return err
 		}
@@ -229,7 +237,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 	if s.online {
 		progress := &meter{log: log}
 		err = download(ctx, s.location, io.MultiWriter(w, progress), maxPackage, func() error {
-			log("gh-proxy.com → GitHub")
+			log("Gitee → GH-Proxy → GitHub")
 			h.Reset()
 			progress.total, progress.reported = 0, 0
 			if err := f.Truncate(0); err != nil {

@@ -140,7 +140,8 @@ def asset_urls(url: str, *, proxy: bool = True) -> list[str]:
     prefix = f"https://github.com/{REPOSITORY}/releases/download/"
     if (proxy and os.environ.get("COCKTAIL_GH_PROXY") != "0"
             and url.startswith(prefix) and "?" not in url and "#" not in url):
-        return ["https://gh-proxy.com/" + url, url]
+        mirror = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/" + url[len(prefix):]
+        return [mirror, "https://gh-proxy.com/" + url, url]
     return [url]
 
 
@@ -157,7 +158,7 @@ def download_asset(asset: dict, destination: Path) -> None:
             except (OSError, http.client.HTTPException, InstallError) as error:
                 if url == urls[-1]:
                     raise InstallError(f"Download failed: {error}") from error
-                print("gh-proxy.com unavailable, retrying GitHub directly.", file=sys.stderr)
+                print("Download interrupted, trying the next source.", file=sys.stderr)
                 output.seek(0)
                 output.truncate()
 

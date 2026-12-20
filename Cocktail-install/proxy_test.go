@@ -49,7 +49,7 @@ func TestProxyFetch(t *testing.T) {
 	t.Setenv("COCKTAIL_GH_PROXY", "1")
 	prev := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = prev })
-	for _, mode := range []string{"ok", "interrupted", "corrupt", "cancel"} {
+	for _, mode := range []string{"ok", "interrupted", "direct", "corrupt", "cancel"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -58,11 +58,11 @@ func TestProxyFetch(t *testing.T) {
 				calls++
 				var body io.Reader = strings.NewReader("verified")
 				if calls == 1 {
-					if r.Host != "gh-proxy.com" || r.URL.String() != githubProxy+assetURL {
+					if r.URL.String() != giteeAssets+"v1/Cocktail.1%2BB12.Windows.aarch64.zip" || r.Host != "gitee.com" {
 						t.Fatal(r.URL)
 					}
 					switch mode {
-					case "interrupted":
+					case "interrupted", "direct":
 						body = brokenBody{strings.NewReader("long partial download")}
 					case "corrupt":
 						body = strings.NewReader("different")
@@ -70,7 +70,14 @@ func TestProxyFetch(t *testing.T) {
 						cancel()
 						return nil, context.Canceled
 					}
-				} else if calls != 2 || mode != "interrupted" || r.URL.String() != assetURL {
+				} else if calls == 2 {
+					if r.Host != "gh-proxy.com" || r.URL.String() != githubProxy+assetURL || (mode != "interrupted" && mode != "direct") {
+						t.Fatal(r.URL)
+					}
+					if mode == "direct" {
+						return &http.Response{StatusCode: 404, Body: io.NopCloser(body), Header: make(http.Header)}, nil
+					}
+				} else if calls != 3 || mode != "direct" || r.URL.String() != assetURL {
 					t.Fatal(r.URL)
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(body), Header: make(http.Header)}, nil

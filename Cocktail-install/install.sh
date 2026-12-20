@@ -47,9 +47,10 @@ run_installer() (
     fetch() {
         url="https://github.com/CocktailMC/Cocktail/releases/download/$1"
         printf 'Downloading %s\n' "${1##*/}" >&2
-        for prefix in https://v4.gh-proxy.org/ https://gh-proxy.com/ ''; do
-            if [ "${COCKTAIL_GH_PROXY:-1}" = 0 ] && [ -n "$prefix" ]; then continue; fi
-            if curl --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 300 -fsSL "$prefix$url" -o "$tmp/$2"; then
+        for source in "https://gitee.com/cocktailmc/cocktail-panel/releases/download/$1" \
+                      "https://v4.gh-proxy.org/$url" "https://gh-proxy.com/$url" "$url"; do
+            if [ "${COCKTAIL_GH_PROXY:-1}" = 0 ] && [ "$source" != "$url" ]; then continue; fi
+            if curl --proto '=https' --proto-redir '=https' --connect-timeout 12 --max-time 300 -fsSL "$source" -o "$tmp/$2"; then
                 (cd "$tmp" && printf '%s  %s\n' "$3" "$2" | sha256sum -c -) || exit 1
                 return 0
             fi

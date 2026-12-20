@@ -20,10 +20,15 @@ $installerArgs = $args
             Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe -TimeoutSec 180
         } else {
             try {
-                Invoke-WebRequest -UseBasicParsing -Uri "https://gh-proxy.com/$url" -OutFile $exe -TimeoutSec 60
+                $mirror = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/$tag/Cocktail.install.Windows.$arch.exe"
+                Invoke-WebRequest -UseBasicParsing -Uri $mirror -OutFile $exe -TimeoutSec 60
             } catch {
-                Write-Warning 'gh-proxy.com unavailable, retrying GitHub directly.'
-                Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe -TimeoutSec 180
+                try {
+                    Invoke-WebRequest -UseBasicParsing -Uri "https://gh-proxy.com/$url" -OutFile $exe -TimeoutSec 60
+                } catch {
+                    Write-Warning 'Mirrors unavailable, retrying GitHub directly.'
+                    Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe -TimeoutSec 180
+                }
             }
         }
         if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $expected) {

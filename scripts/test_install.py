@@ -123,11 +123,12 @@ class InstallerTests(unittest.TestCase):
     def test_public_asset_proxy_and_partial_retry(self):
         url = "https://github.com/CocktailMC/Cocktail/releases/download/v1/app%2BB1.zip"
         with patch.dict(os.environ, {"COCKTAIL_GH_PROXY": "1"}):
-            self.assertEqual(install.asset_urls(url), ["https://gh-proxy.com/" + url, url])
+            mirror = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/v1/app%2BB1.zip"
+            self.assertEqual(install.asset_urls(url), [mirror, "https://gh-proxy.com/" + url, url])
             for direct in [url + "?query=1", url.replace("CocktailMC", "other"),
                            "https://api.github.com/repos/CocktailMC/Cocktail/releases"]:
                 self.assertEqual(install.asset_urls(direct), [direct])
-            responses = [io.BytesIO(b"partial-long"), io.BytesIO(b"ok")]
+            responses = [io.BytesIO(b"partial-long"), OSError("unavailable"), io.BytesIO(b"ok")]
             with tempfile.TemporaryDirectory() as folder, patch.object(install, "request", side_effect=responses) as fetch:
                 dest = Path(folder) / "app.zip"
                 install.download_asset({"browser_download_url": url, "size": 2, "name": "app.zip"}, dest)

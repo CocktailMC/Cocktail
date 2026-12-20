@@ -1,0 +1,60 @@
+name: Sync public Cocktail releases to Gitee
+on:
+  push:
+    branches: [main, codex/strict-component-signing]
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional published tag to copy with its assets
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+    secrets:
+      GITEE_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  mirror:
+    if: github.repository == 'CocktailMC/Cocktail' && github.event.repository.private == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: gitee-${{ inputs.tag || github.event.release.tag_name || 'refs' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ github.event_name == 'release' && 'main' || github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify mirror behavior
+        run: python3 -m unittest discover -s scripts/release -p test_sync_gitee.py
+      - name: Sync public branches, tags and verified release attachments
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GITEE_USERNAME: ${{ vars.GITEE_USERNAME }}
+          RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -eu
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "::warning::GITEE_TOKEN missing. No Gitee writes were made."
+            echo "Gitee sync is disabled until GITEE_TOKEN is configured." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          args=()
+          if [ -n "$RELEASE_TAG" ]; then
+            args+=(--release "$RELEASE_TAG")
+          elif [ "$GITHUB_REF" = refs/heads/codex/strict-component-signing ]; then
+            args+=(--bootstrap)
+          fi
+          python3 scripts/release/sync_gitee.py "${args[@]}"
