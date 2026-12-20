@@ -1,54 +1,44 @@
-name: Verify and attach Linux Go installer launcher
+name: Check native Go package selection
 on:
   push:
     branches: [codex/linux-tui]
-    paths: [.github/workflows/linux-tui.yml, scripts/test_linux_tui.py]
+    paths: [.github/workflows/linux-tui.yml]
 permissions:
   contents: read
 jobs:
-  verify:
-    if: github.repository == 'CocktailMC/Cocktail' && github.event.head_commit.message == 'Verify and attach the Linux TUI launcher'
+  select:
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04-arm, ubuntu-24.04]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+        include:
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            installer: v26Q4.10.DT.01-arm64/Cocktail.install.Linux.aarch64
+            digest: c4a9dc6a11a37845c9ae485003dd53c3eb7a11d17ded543ff6400709cbcd1b90
+            package: 2ffcfb932bd44f2e36a493ffaff2b19197a3befe9e9db440a4a881b5b511bf04
+          - runner: ubuntu-24.04
+            arch: x86_64
+            installer: v26Q4.09.BT-D.02/Cocktail-install-r4
+            digest: ba7953d91f6cdd6e64c4ded47b6e36ac22c4dbd7149585df397303b96f7c958c
+            package: f3ff631eae65b707f4576784f3820b3628f7a8b2c9575935256ab7de7e47bbdd
+    timeout-minutes: 8
     env:
       COCKTAIL_GH_PROXY: '0'
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check the default Go menu and manage an existing installation
+      - name: Check Go installer on the native CPU and select without an archive argument
         run: |
           set -eu
-          echo 'f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  Cocktail-install/install.sh' | sha256sum -c -
-          export COCKTAIL_INSTALL_DIR="$RUNNER_TEMP/install test"
-          if sh Cocktail-install/install.sh </dev/null; then exit 1; fi
-          python3 scripts/test_linux_tui.py
-          test ! -e "$COCKTAIL_INSTALL_DIR/app"
-          sh Cocktail-install/install.sh --no-start
-          "$COCKTAIL_INSTALL_DIR/app/cocktail-control" --verify-components
-          python3 scripts/test_linux_tui.py
-          if sh Cocktail-install/install.sh --auto; then exit 1; fi
-  attach:
-    needs: verify
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Add the TUI launcher without changing existing assets
-        env:
-          GH_TOKEN: ${{ github.token }}
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o installer 'https://github.com/CocktailMC/Cocktail/releases/download/${{ matrix.installer }}'
+          echo '${{ matrix.digest }}  installer' | sha256sum -c -
+          chmod 700 installer
+          ./installer install --dry-run --install-dir "$RUNNER_TEMP/online" > plan
+          cat plan
+          grep -F '.Linux.${{ matrix.arch }}.tar.gz' plan
+          grep -F '${{ matrix.package }}' plan
+      - name: Let the Go installer download, verify and install from the mixed release
         run: |
           set -eu
-          tag=v26Q4.10.DT.01-arm64
-          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq 'select(.prerelease and (.draft | not)) | .id')" = 489847148
-          cp Cocktail-install/install.sh tui.sh
-          echo 'f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  tui.sh' > tui.sh.sha256
-          sha256sum -c tui.sh.sha256
-          gh release upload "$tag" tui.sh tui.sh.sha256
+          ./installer install --yes --version v26Q4.10.DT.01-arm64 --install-dir "$RUNNER_TEMP/online"
+          "$RUNNER_TEMP/online/app/cocktail-control" --verify-components
