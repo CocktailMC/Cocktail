@@ -168,17 +168,33 @@ func TestRejectUnsafeMembers(t *testing.T) {
 }
 
 func TestReleaseSelection(t *testing.T) {
-	list := []release{{Tag: "stable", Published: time.Unix(10, 0)}, {Tag: "AT", Prerelease: true, Published: time.Unix(20, 0)}, {Tag: "draft", Draft: true, Published: time.Unix(30, 0)}}
-	r, err := choose(list, false)
-	must(t, err)
-	if r.Tag != "AT" {
-		t.Fatal(r)
+	arm := []asset{{Name: "Cocktail.x.Linux.aarch64.tar.gz"}}
+	list := []release{
+		{Tag: "stable", Published: time.Unix(10, 0), Assets: arm},
+		{Tag: "x86", Published: time.Unix(40, 0), Assets: []asset{{Name: "Cocktail.x.Linux.x86_64.tar.gz"}}},
+		{Tag: "AT", Prerelease: true, Published: time.Unix(20, 0), Assets: arm},
+		{Tag: "draft", Draft: true, Published: time.Unix(30, 0), Assets: arm},
+		{Tag: "other", Published: time.Unix(50, 0), Assets: []asset{{Name: "Cocktail.install.Linux.aarch64"}, {Name: "Cocktail.x.Windows.aarch64.zip"}}},
 	}
-	r, err = choose(list, true)
+	items, err := compatibleReleases(list, false, "linux", "aarch64")
 	must(t, err)
-	if r.Tag != "stable" {
-		t.Fatal(r)
+	if len(items) != 2 || items[0].Tag != "AT" || items[1].Tag != "stable" {
+		t.Fatal(items)
 	}
+	items, err = compatibleReleases(list, true, "linux", "aarch64")
+	must(t, err)
+	if len(items) != 1 || items[0].Tag != "stable" {
+		t.Fatal(items)
+	}
+	if _, err := compatibleReleases(list[1:], true, "linux", "aarch64"); err == nil {
+		t.Fatal("no compatible stable package")
+	}
+	items, err = compatibleReleases(list, false, "linux", "x86_64")
+	must(t, err)
+	if len(items) != 1 || items[0].Tag != "x86" {
+		t.Fatal(items)
+	}
+	r := items[0]
 	r.Assets = []asset{{Name: "Cocktail.x.Linux.x86_64.tar.gz"}, {Name: "Cocktail.x.Windows.x86_64.zip"}, {Name: "SHA256SUMS"}}
 	for _, sys := range []string{"windows", "linux"} {
 		_, s, err := r.match(sys, "x86_64")

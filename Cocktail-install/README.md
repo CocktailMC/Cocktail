@@ -12,6 +12,19 @@ Windows 和 Linux 终端安装器支持 x86_64 与 AArch64。预编译包和离�
 - 向导中选择“预编译安装”需要直连 GitHub API。ARM64 测试安装器对应 `v26Q4.10.DT.01-arm64`，x86_64 的 r4 对应 `v26Q4.09.BT-D.02`。无法查询版本时可以选择“本地离线安装”，输入对应的 tar.gz 路径和 SHA-256。
 - 需要跳过向导时，将命令最后的 `sh "$f"` 改成 `sh "$f" --auto`（安装并前台启动）或 `sh "$f" --no-start`（只安装）。两种方式均通过代理下载对应的固定版本，校验后交给 Go 安装器离线安装，已有 `app` 时停止。
 
+## Linux ARM64 原生 Go 安装器
+
+可以直接下载 [ARM64 安装器](https://v4.gh-proxy.org/https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.10.DT.01-arm64/Cocktail.install.Linux.aarch64)。通过[预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64)核对摘要后运行以下命令。若已用一键命令安装，请保持相同安装目录。
+
+```sh
+chmod 700 ./Cocktail.install.Linux.aarch64
+./Cocktail.install.Linux.aarch64 --tui --install-dir "$HOME/Cocktail-arm64-preview"
+```
+
+选择“安装 Cocktail” → “预编译安装” → “最新版本”。Go 安装器按本机平台匹配 `.Linux.aarch64.tar.gz`，无需手选架构或指定本地归档。用 `install --dry-run` 可预览文件名和摘要。此测试版仅适用于同一测试密钥签名的应用包，指定标签时请使用 `v26Q4.10.DT.01-arm64`。
+
+开发分支中的新选包逻辑会从最近 100 个发布中筛选支持当前系统和架构的版本，再按发布时间排序。手动指定的标签不会被替换。已发布的测试安装器先选最新版本再匹配架构。
+
 ## 手动下载
 
 按[平台对照表](../README.md#快速开始)选择同一发布的安装器、应用包和 `SHA256SUMS`。使用 `Get-FileHash -Algorithm SHA256` 或 `sha256sum` 对照可信摘要，再将安装器重命名为 `Cocktail-install.exe` 或 `Cocktail-install`。安装器签名和应用清单签名必须使用相同密钥。详见[签名与部署](../docs/signing.md)。

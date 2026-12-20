@@ -139,8 +139,6 @@
   "SHA-256 不匹配，已中止安装": ["SHA-256 不符，安裝中止", "SHA-256 mismatch. Installation stopped", "SHA-256 не совпадает. Установка остановлена", "SHA-256 falsch. Installation gestoppt", "SHA-256 不一致。インストール中止", "SHA-256 distinto. Instalación detenida", "SHA-256 불일치. 설치 중단", "SHA-256 différent. Installation arrêtée"],
   "正式版": ["正式版", "Stable", "Стабильная", "Stabil", "安定版", "Estable", "안정", "Stable"],
   "预发布": ["預發行", "Prerelease", "Тестовая", "Vorabversion", "プレリリース", "Previa", "사전 릴리스", "Préversion"],
-  "预编译 / 源码": ["預編譯 / 原始碼", "Binary / source", "Пакет / код", "Paket / Code", "配布版 / ソース", "Paquete / código", "배포판 / 소스", "Paquet / source"],
-  "仅源码": ["僅原始碼", "Source only", "Только код", "Nur Quellcode", "ソースのみ", "Solo código", "소스만", "Source seule"],
   "版本未知": ["版本未知", "Unknown version", "Версия неизвестна", "Version unbekannt", "バージョン不明", "Versión desconocida", "버전 알 수 없음", "Version inconnue"],
   "未托管目录，拒绝修改 %s": ["拒絕修改未管理的目錄 %s", "Refusing to modify unmanaged folder %s", "Отказ изменять неуправляемую папку %s", "Unverwalteter Ordner bleibt unverändert: %s", "管理外フォルダーは変更不可: %s", "No se modificará la carpeta no gestionada %s", "관리되지 않는 폴더 변경 거부: %s", "Modification refusée hors gestion : %s"],
   "无效或不同平台的安装标记 %s": ["無效或平台不符的安裝標記 %s", "Invalid or incompatible install marker %s", "Неверная или несовместимая метка %s", "Ungültige oder inkompatible Kennung %s", "無効または非互換のインストール情報 %s", "Marcador no válido o incompatible %s", "잘못되거나 호환되지 않는 설치 표시 %s", "Marqueur invalide ou incompatible %s"],

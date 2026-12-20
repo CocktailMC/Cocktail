@@ -96,30 +96,21 @@ func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int
 	return err
 }
 
-func choose(list []release, stable bool) (release, error) {
-	var best release
-	for _, r := range list {
-		if !r.Draft && (!stable || !r.Prerelease) && r.Published.After(best.Published) {
-			best = r
-		}
-	}
-	if best.Tag == "" {
-		return best, errors.New(tr("没有符合条件的已发布版本"))
-	}
-	return best, nil
-}
-
-func (r release) match(platform, arch string) (asset, asset, error) {
-	var pkg, sums asset
+func (a asset) matches(platform, arch string) bool {
 	suffix := ".linux." + arch + ".tar.gz"
 	if platform == "windows" {
 		suffix = ".windows." + arch + ".zip"
 	}
+	return strings.HasPrefix(a.Name, "Cocktail.") && strings.HasSuffix(strings.ToLower(a.Name), suffix)
+}
+
+func (r release) match(platform, arch string) (asset, asset, error) {
+	var pkg, sums asset
 	for _, a := range r.Assets {
 		if a.Name == "SHA256SUMS" {
 			sums = a
 		}
-		if strings.HasPrefix(a.Name, "Cocktail.") && strings.HasSuffix(strings.ToLower(a.Name), suffix) {
+		if a.matches(platform, arch) {
 			if pkg.Name != "" {
 				return pkg, sums, errors.New(tr("存在多个匹配的安装包"))
 			}
@@ -164,17 +155,13 @@ func resolve(ctx context.Context, o options) (source, error) {
 		}
 		return source{"", filepath.Base(o.archive), o.archive, strings.ToLower(o.hash), false}, nil
 	}
-	endpoint := "https://api.github.com/repos/" + repository + "/releases"
-	address := endpoint + "?per_page=100"
-	if o.version != "" {
-		address = endpoint + "/tags/" + url.PathEscape(o.version)
-	}
 	var buf strings.Builder
-	if err := download(ctx, address, &buf, 16<<20, nil); err != nil {
-		return source{}, err
-	}
 	var r release
 	if o.version != "" {
+		address := "https://api.github.com/repos/" + repository + "/releases/tags/" + url.PathEscape(o.version)
+		if err := download(ctx, address, &buf, 16<<20, nil); err != nil {
+			return source{}, err
+		}
 		if err := json.Unmarshal([]byte(buf.String()), &r); err != nil {
 			return source{}, err
 		}
@@ -182,15 +169,11 @@ func resolve(ctx context.Context, o options) (source, error) {
 			return source{}, errors.New(tr("没有符合条件的已发布版本"))
 		}
 	} else {
-		var list []release
-		if err := json.Unmarshal([]byte(buf.String()), &list); err != nil {
-			return source{}, err
-		}
-		var err error
-		r, err = choose(list, o.stable)
+		list, err := catalog(ctx, o.stable)
 		if err != nil {
 			return source{}, err
 		}
+		r = list[0]
 	}
 	pkg, sums, err := r.match(platform, arch)
 	if err != nil {
@@ -289,14 +272,25 @@ func catalog(ctx context.Context, stable bool) ([]release, error) {
 	if err := json.Unmarshal([]byte(buf.String()), &list); err != nil {
 		return nil, err
 	}
-	items := list[:0]
+	return compatibleReleases(list, stable, platform, arch)
+}
+
+func compatibleReleases(list []release, stable bool, platform, arch string) ([]release, error) {
+	items := make([]release, 0, len(list))
 	for _, r := range list {
-		if !r.Draft && !r.Published.IsZero() && (!stable || !r.Prerelease) {
-			items = append(items, r)
+		if r.Draft || r.Published.IsZero() || (stable && r.Prerelease) {
+			continue
+		}
+		// Skip only absent platforms. Duplicate assets must still fail in match.
+		for _, a := range r.Assets {
+			if a.matches(platform, arch) {
+				items = append(items, r)
+				break
+			}
 		}
 	}
 	if len(items) == 0 {
-		return nil, errors.New(tr("没有符合条件的已发布版本"))
+		return nil, fmt.Errorf("%s (%s/%s)", tr("没有符合条件的已发布版本"), platform, arch)
 	}
 	sort.SliceStable(items, func(i, j int) bool { return items[i].Published.After(items[j].Published) })
 	return items, nil
@@ -306,9 +300,9 @@ func (r release) describe() string {
 	if r.Prerelease {
 		kind = tr("预发布")
 	}
-	available := tr("预编译 / 源码")
+	available := platform + "/" + arch
 	if _, _, err := r.match(platform, arch); err != nil {
-		available = tr("仅源码")
+		available = err.Error()
 	}
 	return fmt.Sprintf("%-22s  %s  %s  %s", r.Tag, r.Published.Format("2006-01-02"), kind, available)
 }
