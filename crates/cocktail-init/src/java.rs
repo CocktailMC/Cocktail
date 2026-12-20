@@ -700,13 +700,18 @@ pub async fn install(major: u32, image: ImageType) -> anyhow::Result<InstalledRu
 
 pub fn remove(id: &str) -> anyhow::Result<()> {
     let id = id.trim();
-    if id.is_empty() || id.contains(['/', '\\', '.']) {
+    let Some((major, image)) = parse_id(id) else {
         anyhow::bail!("invalid runtime id");
-    }
+    };
+    anyhow::ensure!(runtime_id(major, image) == id, "invalid runtime id");
     let dir = runtime_dir(id);
-    if !dir.exists() {
+    let Ok(meta) = fs::symlink_metadata(&dir) else {
         anyhow::bail!("运行时不存在：{id}");
-    }
+    };
+    anyhow::ensure!(
+        meta.is_dir() && !meta.file_type().is_symlink(),
+        "invalid runtime directory"
+    );
     fs::remove_dir_all(&dir)?;
     Ok(())
 }
@@ -1073,10 +1078,24 @@ fn java_prop_path(p: &Path) -> String {
         s
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remove_rejects_untrusted_runtime_ids() {
+        for id in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "temurin-21-jre/../../x",
+            "C:Windows",
+            "temurin-021-jre",
+        ] {
+            assert!(remove(id).is_err(), "{id}");
+        }
+    }
 
     #[tokio::test]
     async fn cached_instance_jre_returns_absolute_path() {
