@@ -18,9 +18,9 @@ fetch_installer() {
 }
 if [ "${COCKTAIL_GH_PROXY:-1}" = 0 ]; then
     fetch_installer "$url" 180
-elif ! fetch_installer "https://gitee.com/cocktailmc/cocktail-panel/releases/download/$tag/Cocktail.install.Linux.$arch" 60 &&
+elif ! fetch_installer "https://v4.gh-proxy.org/$url" 60 &&
      ! fetch_installer "https://gh-proxy.com/$url" 60; then
-    echo 'Mirrors unavailable, retrying GitHub directly.' >&2
+    echo 'Proxies unavailable, retrying GitHub directly.' >&2
     fetch_installer "$url" 180
 fi
 printf '%s  %s\n' "$expected" "$tmp/Cocktail-install" | sha256sum -c - >&2

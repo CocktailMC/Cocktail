@@ -24,7 +24,7 @@ func TestProxyScope(t *testing.T) {
 		t.Fatal("missing release proxy")
 	}
 	for _, u := range []string{"https://api.github.com/repos/CocktailMC/Cocktail/releases",
-		"https://github.com/other/project/releases/download/v1/app.zip", assetURL + "?x=1", githubProxy + assetURL} {
+		"https://github.com/other/project/releases/download/v1/app.zip", assetURL + "?x=1", githubProxy + assetURL, githubProxyV4 + assetURL} {
 		if proxyAsset(u) {
 			t.Fatal(u)
 		}
@@ -58,7 +58,7 @@ func TestProxyFetch(t *testing.T) {
 				calls++
 				var body io.Reader = strings.NewReader("verified")
 				if calls == 1 {
-					if r.URL.String() != giteeAssets+"v1/Cocktail.1%2BB12.Windows.aarch64.zip" || r.Host != "gitee.com" {
+					if r.URL.String() != "https://v4.gh-proxy.org/"+assetURL || r.Host != "v4.gh-proxy.org" {
 						t.Fatal(r.URL)
 					}
 					switch mode {

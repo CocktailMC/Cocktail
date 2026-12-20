@@ -15,13 +15,13 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ### Linux 一键安装
 
-在 Linux ARM64 或 x86_64 的交互式终端用普通用户执行以下命令。需要 `curl` 和 `sha256sum`。命令从 [Gitee 国内源](https://gitee.com/cocktailmc/cocktail-panel) 取得固定版本的脚本，校验后下载对应架构的签名 Go 安装器，打开 **Cocktail-install** 主菜单。选择“安装 Cocktail”后按 Enter，按提示选择来源和安装目录，确认后才会安装。再次运行可管理已有安装。
+在 Linux ARM64 或 x86_64 的交互式终端用普通用户执行以下命令。需要 `curl` 和 `sha256sum`。脚本通过 `v4.gh-proxy.org` 下载并校验对应架构的 Go 安装器，打开 **Cocktail-install** 主菜单。选择“安装 Cocktail”后按 Enter，按提示选择来源和安装目录，确认后才会安装。再次运行可管理已有安装。
 
 ```sh
-(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://gitee.com/cocktailmc/cocktail-panel/raw/c27f070ab802f84cd3a7a1eef6363ffe16dc71e8/Cocktail-install/install.sh -o "$f"; echo "ce622be80bee74e10a1eece12d0709112662b595ca5899c17f981547c4cf82ab  $f" | sha256sum -c -; sh "$f")
+(set -e; f=$(mktemp); trap 'rm -f "$f"' EXIT; curl -fsSL --retry 2 https://v4.gh-proxy.org/https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.10.DT.01-arm64/tui.sh -o "$f"; echo "f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  $f" | sha256sum -c -; sh "$f")
 ```
 
-打开菜单无需访问 GitHub API 或 Raw。向导内的在线版本查询需要 GitHub API。若无法连接，可选择“本地离线安装”，或将上面最后的 `sh "$f"` 改成 `sh "$f" --auto`，下载下表中的固定版本、自动安装并在前台启动。默认监听 `127.0.0.1:11011`。参见[安装选项](Cocktail-install/README.md#linux-一键安装)。
+打开菜单无需访问 GitHub API 或 Raw。向导内的在线版本查询需要 GitHub API。若无法连接，可选择“本地离线安装”，或将上面最后的 `sh "$f"` 改成 `sh "$f" --auto`，用代理下载下表中的固定版本、自动安装并在前台启动。默认监听 `127.0.0.1:11011`。参见[安装选项](Cocktail-install/README.md#linux-一键安装)。
 
 | Linux 架构 | 应用版本 | 默认安装目录 |
 |---|---|---|
@@ -41,9 +41,9 @@ Cocktail Manager 是一个自托管的 Minecraft 服务器管理面板。一台�
 
 ### 下载加速
 
-本分支的引导脚本以及新构建的 Go 和 Python 安装器优先从 [Gitee 发行版](https://gitee.com/cocktailmc/cocktail-panel/releases) 下载公开附件。附件暂缺或传输失败时依次尝试 GH-Proxy 和 GitHub 直连。摘要或签名不符时停止。设置 `COCKTAIL_GH_PROXY=0` 可跳过镜像和代理。版本查询仍需直连 GitHub API。[下载与校验说明](Cocktail-install/README.md#下载加速) · [镜像自动化](scripts/release/README.md#gitee-同步)
+本分支的 `Cocktail-install/get.ps1`、`get.sh`、Python 安装器和新构建的 Go 安装器优先使用 [V4 加速](https://v4.gh-proxy.org/) 下载官方公开发行文件。传输失败时依次尝试 `gh-proxy.com` 和 GitHub 直连，摘要或签名不符时停止。设置 `COCKTAIL_GH_PROXY=0` 可关闭加速。版本查询仍需直连 GitHub API。使用离线包无需联网。[下载方式和校验说明](Cocktail-install/README.md#下载加速)
 
-国内用户可运行 `git clone https://gitee.com/cocktailmc/cocktail-panel.git` 获取主分支，或在 clone 时加上 `-b codex/strict-component-signing` 获取本开发分支。已取得本版源码的用户也可以在仓库根目录运行下列命令。输入带 `v` 的发布标签，以及可信 `SHA256SUMS` 中本机**安装器**对应的 64 位摘要。脚本自动选择 x86_64 或 AArch64。
+发布说明的“下载”表会同时提供 **V4 加速**、**备用代理** 和 **GitHub 直连**。已取得本版源码的用户也可以在仓库根目录运行下列命令。输入带 `v` 的发布标签，以及可信 `SHA256SUMS` 中本机**安装器**对应的 64 位摘要。脚本自动选择 x86_64 或 AArch64。
 
 **Windows PowerShell**
 

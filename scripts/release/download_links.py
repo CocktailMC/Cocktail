@@ -10,14 +10,14 @@ def download_table(dist: Path, tag: str) -> str:
         raise ValueError("Invalid release tag")
     base = f"https://github.com/CocktailMC/Cocktail/releases/download/{tag}/"
     rows = ["## 下载", "", "请从同一版本选择安装器和应用包，下载后核对 "
-            f"[SHA256SUMS]({base}SHA256SUMS)。Gitee 镜像在发布后同步，如尚未就绪请用代理或直连。", "",
+            f"[SHA256SUMS]({base}SHA256SUMS)。代理下载由第三方 GH-Proxy 提供。", "",
             "| 文件 | 下载方式 |", "|---|---|"]
     for path in sorted(dist.glob("Cocktail.*")):
         if not path.is_file() or not re.fullmatch(r"Cocktail\.[a-zA-Z0-9.+_-]+", path.name):
             raise ValueError(f"Invalid release asset: {path.name}")
         url = base + quote(path.name, safe="")
-        gitee = f"https://gitee.com/cocktailmc/cocktail-panel/releases/download/{tag}/{quote(path.name, safe='')}"
-        rows.append(f"| {path.name} | [Gitee 国内源]({gitee}) · [代理下载](https://gh-proxy.com/{url}) · [GitHub 直连]({url}) |")
+        rows.append(f"| {path.name} | [V4 加速](https://v4.gh-proxy.org/{url}) · "
+                    f"[备用代理](https://gh-proxy.com/{url}) · [GitHub 直连]({url}) |")
     return "\n".join(rows)
 
 

@@ -36,9 +36,9 @@ type source struct {
 	online                    bool
 }
 
+const githubProxyV4 = "https://v4.gh-proxy.org/"
 const githubProxy = "https://gh-proxy.com/"
 const githubAssets = "https://github.com/" + repository + "/releases/download/"
-const giteeAssets = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/"
 
 // Only relay public Cocktail assets. API requests and URLs carrying parameters
 // stay on the original route. A nil reset means this download must be direct.
@@ -50,7 +50,7 @@ func proxyAsset(address string) bool {
 
 func download(ctx context.Context, address string, dest io.Writer, limit int64, reset func() error) error {
 	if reset != nil && proxyAsset(address) {
-		for _, route := range []string{giteeAssets, githubProxy} {
+		for _, route := range []string{githubProxyV4, githubProxy} {
 			err := downloadOnce(ctx, address, dest, limit, route)
 			if err == nil || ctx.Err() != nil {
 				return err
@@ -72,11 +72,7 @@ func downloadOnce(ctx context.Context, address string, dest io.Writer, limit int
 		return errors.New(tr("非官方发布地址"))
 	}
 	if route != "" {
-		target := githubProxy + address
-		if route == giteeAssets {
-			target = giteeAssets + strings.TrimPrefix(address, githubAssets)
-		}
-		req.URL, err = url.Parse(target)
+		req.URL, err = url.Parse(route + address)
 		if err != nil {
 			return err
 		}
@@ -237,7 +233,7 @@ func (s source) fetch(ctx context.Context, dest string, log func(string)) error 
 	if s.online {
 		progress := &meter{log: log}
 		err = download(ctx, s.location, io.MultiWriter(w, progress), maxPackage, func() error {
-			log("Gitee → GH-Proxy → GitHub")
+			log("v4.gh-proxy.org → gh-proxy.com → GitHub")
 			h.Reset()
 			progress.total, progress.reported = 0, 0
 			if err := f.Truncate(0); err != nil {

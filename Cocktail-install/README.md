@@ -4,9 +4,9 @@ Windows 和 Linux 终端安装器支持 x86_64 与 AArch64。预编译包和离�
 
 ## Linux 一键安装
 
-[复制国内一键命令](../README.md#linux-一键安装)。默认打开 Go 安装器的交互菜单。请在终端中执行，保留标准输入供菜单读取按键。上下键选择操作，Enter 确认，Esc 返回，Q 退出。打开主菜单不会自动安装或启动服务。[预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64) 的 `tui.sh` 和 `install.sh` 保留旧版入口和原始摘要。
+[复制一键命令](../README.md#linux-一键安装)。[预发布页](https://github.com/CocktailMC/Cocktail/releases/tag/v26Q4.10.DT.01-arm64) 的 `tui.sh` 对应本目录的 `install.sh`。默认打开 Go 安装器的交互菜单。请在终端中执行，保留标准输入供菜单读取按键。上下键选择操作，Enter 确认，Esc 返回，Q 退出。打开主菜单不会自动安装或启动服务。发布页原来的 `install.sh` 仍用于旧版自动安装命令。
 
-命令从 Gitee 的固定提交取得脚本。脚本先尝试 Gitee 发行附件，传输失败时依次尝试 `v4.gh-proxy.org`、`gh-proxy.com` 和 GitHub 直连。校验失败立即停止。镜像和代理可以看到请求地址和客户端 IP。已取得可信源码时，运行 `sh Cocktail-install/install.sh` 可跳过脚本下载。设置 `COCKTAIL_GH_PROXY=0` 可让该本地脚本仅用 GitHub 直连。
+脚本从 `v4.gh-proxy.org` 下载。文件传输失败时，脚本依次尝试 `gh-proxy.com` 和 GitHub 直连。校验失败立即停止。代理可以看到请求地址和客户端 IP。已取得可信源码时，运行 `sh Cocktail-install/install.sh` 可跳过脚本下载。设置 `COCKTAIL_GH_PROXY=0` 可让该本地脚本仅用 GitHub 直连。
 
 - 自定义安装目录可先运行 `export COCKTAIL_INSTALL_DIR="$HOME/Cocktail-test"`，请使用绝对路径。也可在主菜单选择“更改安装目录”。
 - 向导中选择“预编译安装”需要直连 GitHub API。ARM64 测试安装器对应 `v26Q4.10.DT.01-arm64`，x86_64 的 r4 对应 `v26Q4.09.BT-D.02`。无法查询版本时可以选择“本地离线安装”，输入对应的 tar.gz 路径和 SHA-256。
@@ -33,20 +33,20 @@ chmod 700 ./Cocktail.install.Linux.aarch64
 
 ## 下载加速
 
-本分支构建的 Go 安装器和 Python 安装器依次尝试 Gitee 发行附件、GH-Proxy 和 GitHub 直连。已发布的 ARM64 测试安装器和 r4 仍使用各自原有的在线下载路径。SHA-256 或签名不匹配时停止安装。版本列表和发布摘要通过 GitHub API 直连。没有独立的 GitHub 文件摘要时，校验清单也走直连。第三方依赖和本地归档不经过此代理。
+本分支的引导脚本、Python 安装器和新构建的 Go 安装器优先使用 `https://v4.gh-proxy.org/`，传输失败时依次尝试 `https://gh-proxy.com/` 和 GitHub 直连。已发布的 ARM64 测试安装器和 r4 仍沿用原在线下载逻辑。代理服务能看到请求的文件地址和客户端 IP。SHA-256 或签名不匹配时停止安装。版本列表和发布摘要通过 GitHub API 直连。没有独立的 GitHub 文件摘要时，校验清单也走直连。源码引导脚本、第三方依赖和本地归档不经过此代理。
 
 [仓库根目录的下载命令](../README.md#下载加速)会自动识别架构并验证安装器。在本目录运行时，Windows 使用 `.\get.ps1 --tui`，Linux 使用 `sh ./get.sh --tui`，都需要先设置上面的两个环境变量。首次启动后选择在线预编译包，安装器仍会优先使用代理。
 
 ### 手动下载应用包
 
-在同一版的发布说明中找到本机平台和架构，点击“代理下载”，或复制原始 GitHub Release 文件地址，保留完整的版本号、构建号和文件名。以下命令只保存文件，不执行安装。
+在同一版的发布说明中找到本机平台和架构，点击“V4 加速”，或复制原始 GitHub Release 文件地址，保留完整的版本号、构建号和文件名。以下命令只保存文件，不执行安装。
 
 ```powershell
 $url = Read-Host 'GitHub Release 文件直链'
 if (-not $url.StartsWith('https://github.com/CocktailMC/Cocktail/releases/download/')) { throw '请使用官方文件直链' }
 $file = [Uri]::UnescapeDataString(([Uri]$url).Segments[-1])
 if ($file -notmatch '^Cocktail\.[a-zA-Z0-9.+_-]+$' -or (Test-Path -LiteralPath $file)) { throw '请检查文件名或已有文件' }
-Invoke-WebRequest -UseBasicParsing -Uri "https://gh-proxy.com/$url" -OutFile $file
+Invoke-WebRequest -UseBasicParsing -Uri "https://v4.gh-proxy.org/$url" -OutFile $file
 Get-FileHash -LiteralPath $file -Algorithm SHA256
 ```
 
@@ -54,7 +54,7 @@ Get-FileHash -LiteralPath $file -Algorithm SHA256
 printf 'GitHub Release 文件直链 > '; read -r url
 case "$url" in
   https://github.com/CocktailMC/Cocktail/releases/download/*/Cocktail.*.Linux.*.tar.gz)
-    (set -C; curl --proto '=https' --proto-redir '=https' -fsSL "https://gh-proxy.com/$url" > cocktail-download.tar.gz &&
+    (set -C; curl --proto '=https' --proto-redir '=https' -fsSL "https://v4.gh-proxy.org/$url" > cocktail-download.tar.gz &&
       sha256sum cocktail-download.tar.gz) ;;
   *) echo '请使用官方 Linux tar.gz 文件直链' >&2 ;;
 esac
@@ -74,7 +74,7 @@ $env:COCKTAIL_GH_PROXY = '0'
 export COCKTAIL_GH_PROXY=0
 ```
 
-无法访问 GitHub API 时，可以将浏览器中的公开 Release 文件链接加上 `https://gh-proxy.com/` 前缀下载。请通过独立可信渠道核对安装器和应用包的 SHA-256，再按[离线安装](#离线安装)操作。
+无法访问 GitHub API 时，可以将浏览器中的公开 Release 文件链接加上 `https://v4.gh-proxy.org/` 前缀下载。请通过独立可信渠道核对安装器和应用包的 SHA-256，再按[离线安装](#离线安装)操作。
 
 ## 语言
 

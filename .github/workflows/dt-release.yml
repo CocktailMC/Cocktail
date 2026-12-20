@@ -267,12 +267,3 @@ jobs:
             args+=(--prerelease)
           fi
           gh "${args[@]}" dist/Cocktail.* dist/SHA256SUMS
-
-  sync-gitee:
-    needs: [plan, publish]
-    if: needs.plan.outputs.release == 'true'
-    uses: ./.github/workflows/sync-gitee.yml
-    with:
-      tag: ${{ needs.plan.outputs.tag }}
-    secrets:
-      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}

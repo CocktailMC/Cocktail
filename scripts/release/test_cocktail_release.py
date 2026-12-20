@@ -200,7 +200,7 @@ class DecisionTests(unittest.TestCase):
             for name in names:
                 url = "https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.01.DT.01/" + name.replace("+", "%2B")
                 self.assertIn(f"](https://gh-proxy.com/{url})", table)
-                self.assertIn(url.replace("github.com/CocktailMC/Cocktail", "gitee.com/cocktailmc/cocktail-panel"), table)
+                self.assertIn(f"](https://v4.gh-proxy.org/{url})", table)
                 self.assertIn(f"]({url})", table)
             self.assertNotIn("notes.md", table)
             with self.assertRaises(ValueError):

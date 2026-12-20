@@ -140,8 +140,7 @@ def asset_urls(url: str, *, proxy: bool = True) -> list[str]:
     prefix = f"https://github.com/{REPOSITORY}/releases/download/"
     if (proxy and os.environ.get("COCKTAIL_GH_PROXY") != "0"
             and url.startswith(prefix) and "?" not in url and "#" not in url):
-        mirror = "https://gitee.com/cocktailmc/cocktail-panel/releases/download/" + url[len(prefix):]
-        return [mirror, "https://gh-proxy.com/" + url, url]
+        return ["https://v4.gh-proxy.org/" + url, "https://gh-proxy.com/" + url, url]
     return [url]
 
 

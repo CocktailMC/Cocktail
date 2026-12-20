@@ -17,7 +17,7 @@
 
 ### 下载与网络排查
 
-使用 [Gitee 国内入口](../README.md#linux-一键安装) 打开 Go 向导。脚本优先下载 Gitee 发行附件，附件缺失或连接失败时尝试 GH-Proxy，最后尝试 GitHub 直连。若环境要求只直连，启动本地下载脚本前设置 `COCKTAIL_GH_PROXY=0`。若版本查询失败，请检查 `api.github.com` 的连通性，或从同一发布的“下载”表选择镜像链接，在可信渠道核对摘要后[离线安装](../Cocktail-install/README.md#离线安装)。不要把带令牌或签名查询参数的私有链接交给代理。维护者见 [Gitee 同步说明](../scripts/release/README.md#gitee-同步)。
+本分支构建的安装器优先通过 [V4 加速](https://v4.gh-proxy.org/) 下载官方公开发行文件。传输失败时依次尝试 `gh-proxy.com` 和 GitHub 直连，校验失败时停止。若环境要求只直连，启动下载脚本前设置 `COCKTAIL_GH_PROXY=0`。若版本查询失败，请检查 `api.github.com` 的连通性，或从同一发布的“下载”表选择代理链接，在可信渠道核对摘要后[离线安装](../Cocktail-install/README.md#离线安装)。不要把带令牌或签名查询参数的私有链接交给代理。
 
 ### 便携安装的服务管理
 
