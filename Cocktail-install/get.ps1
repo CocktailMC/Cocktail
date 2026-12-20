@@ -4,8 +4,8 @@ $installerArgs = $args
     if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64' -and $env:PROCESSOR_ARCHITEW6432 -ne 'AMD64') {
         throw 'Cocktail-install requires Windows x64.'
     }
-    $url = 'https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.08.AT.01/Cocktail-install-r3.exe'
-    $expected = '353c3bd869e7cffe192e5ef25b996f00e6367fb45833474db00c17a5725dc0fe'
+    $url = 'https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.09.BT-D.02/Cocktail-install-r4.exe'
+    $expected = 'f27c2f03ba4692a6e8e2841b95b42032ae4a790586945a5293e76b18e4bfc0a3'
     $exe = Join-Path ([IO.Path]::GetTempPath()) ("Cocktail-install-" + [guid]::NewGuid() + ".exe")
     try {
         $ProgressPreference = 'SilentlyContinue'
