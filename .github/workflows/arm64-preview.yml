@@ -1,0 +1,122 @@
+name: Linux ARM64 device preview
+on:
+  push:
+    branches: [codex/arm64-preview]
+    paths:
+      - .github/workflows/arm64-preview.yml
+
+permissions:
+  contents: read
+concurrency: cocktail-arm64-preview
+env:
+  VERSION: 26Q4.10.DT.01
+  TAG: v26Q4.10.DT.01-arm64
+
+jobs:
+  build:
+    if: github.repository == 'CocktailMC/Cocktail' && github.event.head_commit.message == 'Build and publish the Linux ARM64 device preview'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: Cocktail-install/go.mod
+          cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check platform and prepare preview version
+        run: |
+          set -eu
+          test "$(uname -m)" = aarch64
+          python3 scripts/release/cocktail_release.py set-version --version "$VERSION" --build "$GITHUB_RUN_ID"
+          echo '17595ca8613132898c870558c018c4ab4b89f1bda5e23d227ee7925062d5728e  crates/cocktail-init/vendor/7z/linux-arm64/7zzs' | sha256sum -c -
+          (cd Cocktail-install && go test ./...)
+      - name: Build on ARM64 with a unique preview key
+        run: |
+          set -eu
+          export COCKTAIL_SIGNING_KEY_FILE="$RUNNER_TEMP/preview.pem"
+          trap 'rm -f "$COCKTAIL_SIGNING_KEY_FILE"' EXIT
+          node scripts/sign-components.mjs keygen "$COCKTAIL_SIGNING_KEY_FILE" > preview.pub
+          COCKTAIL_SIGNING_PUBLIC_KEY=$(cat preview.pub)
+          export COCKTAIL_SIGNING_PUBLIC_KEY
+          python3 scripts/package_linux.py --arch aarch64 --version "$VERSION"
+          tar -C dist/stage -czf dist/linux.tar.gz .
+          python3 scripts/release/cocktail_release.py rename-dist --version "$VERSION" --build "$GITHUB_RUN_ID" --dist dist --require deb,rpm,tar.gz --arch aarch64
+          python3 scripts/release/build_installer.py --arch aarch64
+      - name: Verify Debian package and offline installation
+        run: |
+          set -eu
+          test "$(dpkg-deb -f dist/*.deb Architecture)" = arm64
+          dpkg-deb -x dist/*.deb "$RUNNER_TEMP/deb"
+          cd "$RUNNER_TEMP/deb"
+          COCKTAIL_SIGNING_PUBLIC_KEY=$(cat "$GITHUB_WORKSPACE/preview.pub") node "$GITHUB_WORKSPACE/scripts/sign-components.mjs" verify usr/bin usr/share/cocktail
+          cd "$GITHUB_WORKSPACE"
+          mkdir verified
+          cp dist/Cocktail.* preview.pub verified/
+          cd verified
+          sha256sum Cocktail.* preview.pub > ARM64.SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arm64-preview
+          path: verified/
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: arm64-preview
+          path: dist
+      - name: Verify preview and include unchanged archives for older clients
+        run: |
+          set -eu
+          cd dist
+          sha256sum -c ARM64.SHA256SUMS
+          for name in Cocktail.26Q4.09.BT-D.02+B66.{Linux.x86_64.tar.gz,Windows.x86_64.zip}; do
+            curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "https://github.com/CocktailMC/Cocktail/releases/download/v26Q4.09.BT-D.02/$name" -o "$name"
+          done
+          echo 'f3ff631eae65b707f4576784f3820b3628f7a8b2c9575935256ab7de7e47bbdd  Cocktail.26Q4.09.BT-D.02+B66.Linux.x86_64.tar.gz' | sha256sum -c -
+          echo '2221f2d939ddad1d7a7ba2c6162a97ff9b5419062b40446c1fdfbe50e21076b9  Cocktail.26Q4.09.BT-D.02+B66.Windows.x86_64.zip' | sha256sum -c -
+          sha256sum Cocktail.* preview.pub > SHA256SUMS
+          cd ..
+          cat > notes.md <<'EOF'
+          ## Linux ARM64 真机测试版
+
+          适用于 Ubuntu 24.04 ARM64。原生构建已通过离线安装、四个入口验签和 deb 内容检查。手机实机兼容性待验证。请使用独立测试目录，避免覆盖现有数据。本次使用独立的一次性测试密钥，请勿混用其他版本的安装器或应用包。后续正式版需另行安装。
+
+          下载 Cocktail.install.Linux.aarch64 与本页的 Linux.aarch64.tar.gz，核对下方摘要。在仅含这两个文件的目录运行以下命令。
+
+          ```sh
+          chmod 700 ./Cocktail.install.Linux.aarch64
+          ./Cocktail.install.Linux.aarch64 --tui --install-dir "$HOME/Cocktail-arm64-preview"
+          ```
+
+          选择本地离线安装并指定 tar.gz 文件。Ubuntu 也可单独选择 arm64 的 deb 包。x86_64 的两个归档沿用 BT-D.02+B66 原文件，仅供旧客户端兼容。
+
+          ### 本次测试公钥与 SHA-256
+
+          ```text
+          EOF
+          cat dist/preview.pub dist/SHA256SUMS >> notes.md
+          echo '```' >> notes.md
+          python3 scripts/release/download_links.py "$TAG" >> notes.md
+      - name: Publish a new prerelease only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          test -z "$(git ls-remote --tags origin "refs/tags/$TAG")"
+          gh release create "$TAG" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title 'Cocktail 26Q4.10.DT.01 · Linux ARM64 真机测试版' \
+            --notes-file notes.md dist/Cocktail.* dist/preview.pub dist/SHA256SUMS
