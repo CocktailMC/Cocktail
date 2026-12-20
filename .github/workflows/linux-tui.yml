@@ -1,0 +1,54 @@
+name: Verify and attach Linux Go installer launcher
+on:
+  push:
+    branches: [codex/linux-tui]
+    paths: [.github/workflows/linux-tui.yml, scripts/test_linux_tui.py]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'CocktailMC/Cocktail' && github.event.head_commit.message == 'Verify and attach the Linux TUI launcher'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      COCKTAIL_GH_PROXY: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the default Go menu and manage an existing installation
+        run: |
+          set -eu
+          echo 'f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  Cocktail-install/install.sh' | sha256sum -c -
+          export COCKTAIL_INSTALL_DIR="$RUNNER_TEMP/install test"
+          if sh Cocktail-install/install.sh </dev/null; then exit 1; fi
+          python3 scripts/test_linux_tui.py
+          test ! -e "$COCKTAIL_INSTALL_DIR/app"
+          sh Cocktail-install/install.sh --no-start
+          "$COCKTAIL_INSTALL_DIR/app/cocktail-control" --verify-components
+          python3 scripts/test_linux_tui.py
+          if sh Cocktail-install/install.sh --auto; then exit 1; fi
+  attach:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Add the TUI launcher without changing existing assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag=v26Q4.10.DT.01-arm64
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq 'select(.prerelease and (.draft | not)) | .id')" = 489847148
+          cp Cocktail-install/install.sh tui.sh
+          echo 'f21476fbfc27f9fe8eeb9beb3d2c68e99a42ad054c9694e150baa9839a86114f  tui.sh' > tui.sh.sha256
+          sha256sum -c tui.sh.sha256
+          gh release upload "$tag" tui.sh tui.sh.sha256
