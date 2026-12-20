@@ -1,10 +1,14 @@
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
 use crate::crypto;
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GlobalBan {
     pub id: String,
@@ -19,6 +23,7 @@ pub struct GlobalBan {
     pub source: String,
 }
 
+#[cfg(test)]
 impl GlobalBan {
     pub fn new(target: &str, kind: &str, reason: &str, by: &str) -> Self {
         Self {
@@ -64,10 +69,12 @@ impl GlobalBan {
     }
 }
 
+#[cfg(test)]
 pub struct BanRegistry {
     bans: Vec<GlobalBan>,
 }
 
+#[cfg(test)]
 impl BanRegistry {
     pub fn new() -> Self {
         Self { bans: Vec::new() }
@@ -123,12 +130,14 @@ impl BanRegistry {
     }
 }
 
+#[cfg(test)]
 impl Default for BanRegistry {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlayerAction {
     pub id: String,
@@ -141,11 +150,13 @@ pub struct PlayerAction {
     pub result: String,
 }
 
+#[cfg(test)]
 pub struct ActionLog {
     entries: Vec<PlayerAction>,
     cap: usize,
 }
 
+#[cfg(test)]
 impl ActionLog {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -222,6 +233,7 @@ impl ActionLog {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum TicketKind {
     BanAppeal,
@@ -230,6 +242,7 @@ pub enum TicketKind {
     Support,
 }
 
+#[cfg(test)]
 impl TicketKind {
     pub fn parse(raw: &str) -> Option<Self> {
         Some(match raw.trim().to_ascii_lowercase().as_str() {
@@ -251,6 +264,7 @@ impl TicketKind {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum TicketState {
     Open,
@@ -260,6 +274,7 @@ pub enum TicketState {
     Closed,
 }
 
+#[cfg(test)]
 impl TicketState {
     pub fn is_terminal(&self) -> bool {
         matches!(
@@ -279,6 +294,7 @@ impl TicketState {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Ticket {
     pub id: String,
@@ -295,6 +311,7 @@ pub struct Ticket {
     pub notes: Vec<(DateTime<Utc>, String, String)>,
 }
 
+#[cfg(test)]
 impl Ticket {
     pub fn new(kind: TicketKind, player: &str, instance: &str, subject: &str, body: &str) -> Self {
         let now = Utc::now();
@@ -357,10 +374,12 @@ impl Ticket {
     }
 }
 
+#[cfg(test)]
 pub struct TicketQueue {
     tickets: Vec<Ticket>,
 }
 
+#[cfg(test)]
 impl TicketQueue {
     pub fn new() -> Self {
         Self {
@@ -412,6 +431,7 @@ impl TicketQueue {
     }
 }
 
+#[cfg(test)]
 impl Default for TicketQueue {
     fn default() -> Self {
         Self::new()
@@ -446,6 +466,7 @@ impl PlayerProfileSummary {
         }
     }
 
+    #[cfg(test)]
     pub fn observe(&mut self, at: DateTime<Utc>, secs: u64, ip: Option<&str>) {
         if self.first_seen.is_none() {
             self.first_seen = Some(at);
@@ -464,10 +485,12 @@ impl PlayerProfileSummary {
         self.total_secs as f64 / 3600.0
     }
 
+    #[cfg(test)]
     pub fn days_since_first(&self, now: DateTime<Utc>) -> Option<i64> {
         self.first_seen.map(|t| (now - t).num_days())
     }
 
+    #[cfg(test)]
     pub fn days_since_last(&self, now: DateTime<Utc>) -> Option<i64> {
         self.last_seen.map(|t| (now - t).num_days())
     }
@@ -489,12 +512,14 @@ impl PlayerProfileSummary {
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActivityBucket {
     pub hour: u32,
     pub sessions: u32,
 }
 
+#[cfg(test)]
 pub fn activity_heatmap(events: &[(DateTime<Utc>, String)], player: &str) -> Vec<ActivityBucket> {
     let mut buckets: BTreeMap<u32, u32> = (0..24).map(|h| (h, 0)).collect();
     for (at, who) in events {
@@ -512,6 +537,7 @@ pub fn activity_heatmap(events: &[(DateTime<Utc>, String)], player: &str) -> Vec
         .collect()
 }
 
+#[cfg(test)]
 pub fn peak_hour(heatmap: &[ActivityBucket]) -> Option<u32> {
     heatmap
         .iter()
@@ -520,6 +546,7 @@ pub fn peak_hour(heatmap: &[ActivityBucket]) -> Option<u32> {
         .map(|b| b.hour)
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LeaderboardEntry {
     pub name: String,
@@ -527,6 +554,7 @@ pub struct LeaderboardEntry {
     pub rank: usize,
 }
 
+#[cfg(test)]
 pub fn leaderboard(profiles: &[PlayerProfileSummary], limit: usize) -> Vec<LeaderboardEntry> {
     let mut sorted: Vec<&PlayerProfileSummary> = profiles.iter().collect();
     sorted.sort_by(|a, b| {
@@ -564,6 +592,7 @@ impl GeoHint {
         }
     }
 
+    #[cfg(test)]
     pub fn describe(&self) -> String {
         if self.city.is_empty() || self.city == "未知" {
             self.country.clone()
@@ -591,6 +620,7 @@ pub struct AvatarSource {
 }
 
 impl AvatarSource {
+    #[cfg(test)]
     pub fn crafatar() -> Self {
         Self {
             kind: "crafatar".into(),
@@ -612,11 +642,13 @@ impl AvatarSource {
         }
     }
 
+    #[cfg(test)]
     pub fn fallback(name: &str) -> String {
         format!("https://mc-heads.net/avatar/{name}/64")
     }
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PublicPortalConfig {
     pub enabled: bool,
@@ -627,6 +659,7 @@ pub struct PublicPortalConfig {
     pub rate_limit_per_hour: u32,
 }
 
+#[cfg(test)]
 impl Default for PublicPortalConfig {
     fn default() -> Self {
         Self {
@@ -640,6 +673,7 @@ impl Default for PublicPortalConfig {
     }
 }
 
+#[cfg(test)]
 impl PublicPortalConfig {
     pub fn can_submit(&self, submissions_last_hour: u32) -> bool {
         self.enabled && self.allow_appeal_submit && submissions_last_hour < self.rate_limit_per_hour
@@ -660,7 +694,13 @@ mod tests {
         let ban = GlobalBan::new("Griefer", "player", "破坏", "root").on_instances(&["survival"]);
         assert!(ban.applies_to("survival", now));
         assert!(!ban.applies_to("creative", now));
+        assert_eq!(ban.remaining_hours(now), None);
         let temp = GlobalBan::new("Cheater", "player", "作弊", "root").with_duration(-1);
+        let expiry = temp.expires_at.unwrap();
+        assert_eq!(
+            temp.remaining_hours(expiry - chrono::Duration::hours(1)),
+            Some(1)
+        );
         assert!(temp.is_expired(now));
         assert!(!temp.applies_to("survival", now));
     }
@@ -680,6 +720,10 @@ mod tests {
         assert!(reg.lift(&id));
         assert!(reg.is_banned("a", "any", now).is_none());
         assert!(!reg.lift("nope"));
+        reg.add(GlobalBan::new("C", "player", "expired", "root").with_duration(-1));
+        assert_eq!(reg.purge_expired(now), 1);
+        assert_eq!(reg.all().len(), 2);
+        assert!(reg.is_banned("b", "other", now).is_some());
     }
 
     #[test]
@@ -695,6 +739,7 @@ mod tests {
     #[test]
     fn action_log_filters_and_caps() {
         let mut log = ActionLog::new(3);
+        assert!(log.is_empty());
         log.record("root", "i1", "kick", "Alice", "", "ok");
         log.record("support", "i1", "ban", "Bob", "cheat", "ok");
         log.record("root", "i1", "op", "Alice", "", "ok");
@@ -704,6 +749,7 @@ mod tests {
         assert_eq!(log.search("cheat").len(), 1);
         log.record("root", "i1", "kick", "Carol", "", "ok");
         assert_eq!(log.len(), 3);
+        assert_eq!(log.all()[0].target, "Bob");
         assert_eq!(log.by_target("alice").len(), 1);
         assert_eq!(log.by_target("bob").len(), 1);
     }
@@ -712,6 +758,8 @@ mod tests {
     fn ticket_lifecycle() {
         let mut q = TicketQueue::new();
         let mut t = Ticket::new(TicketKind::BanAppeal, "Bob", "s1", "申诉", "我没有作弊");
+        assert_eq!(t.kind.label(), "封禁申诉");
+        assert_eq!(t.age_hours(t.created_at + chrono::Duration::minutes(90)), 1);
         let id = q.submit(t.clone());
         assert_eq!(q.open().len(), 1);
         t = q.get_mut(&id).unwrap().clone();

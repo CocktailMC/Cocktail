@@ -191,54 +191,6 @@ impl AppState {
         self.env_webhook_url.clone()
     }
 
-    pub async fn bearer_ok(&self, token: &str) -> bool {
-        // 全部走恒定时间比较，避免时序侧信道泄漏 token 前缀。
-        if let Some(expected) = self.env_api_token.as_ref() {
-            if crate::crypto::ct_eq(expected.as_bytes(), token.as_bytes()) {
-                return true;
-            }
-        }
-        if !self.plugin_token.is_empty()
-            && crate::crypto::ct_eq(self.plugin_token.as_bytes(), token.as_bytes())
-        {
-            return true;
-        }
-        let Ok(conn) = self.db.try_conn() else {
-            return false;
-        };
-        db::session_lookup(&conn, token).ok().flatten().is_some()
-    }
-
-    pub async fn token_role(&self, token: &str) -> Option<(String, String)> {
-        // 与 bearer_ok 保持一致：恒定时间比较，避免时序侧信道。
-        let env_match = self
-            .env_api_token
-            .as_ref()
-            .is_some_and(|expected| crate::crypto::ct_eq(expected.as_bytes(), token.as_bytes()));
-        let plugin_match = !self.plugin_token.is_empty()
-            && crate::crypto::ct_eq(self.plugin_token.as_bytes(), token.as_bytes());
-        if env_match {
-            let Ok(conn) = self.db.try_conn() else {
-                return None;
-            };
-            return db::superadmin(&conn)
-                .ok()
-                .flatten()
-                .map(|a| (a.role, String::new()));
-        }
-        // 插件 Token 是受限角色，不是 owner。
-        if plugin_match {
-            return Some(("plugin".to_string(), String::new()));
-        }
-        let Ok(conn) = self.db.try_conn() else {
-            return None;
-        };
-        db::session_lookup(&conn, token)
-            .ok()
-            .flatten()
-            .map(|s| (s.admin.role, s.csrf_token))
-    }
-
     pub async fn purge_sessions(&self) {
         let Ok(conn) = self.db.try_conn() else {
             tracing::warn!("session purge skipped: database pool unavailable");

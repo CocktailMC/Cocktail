@@ -499,8 +499,7 @@ fn java_jar_startup(jar_rel: &str) -> (String, Vec<String>) {
     ("java".into(), vec!["-jar".into(), jar, "nogui".into()])
 }
 
-/// 内联自 control/src/util.rs：把一行命令拆成 (command, args)。
-/// control 端 `crate::util::parse_command_line` 不在 init 端可用。
+/// 把整合包中的启动命令拆成可执行程序和参数，保留引号内的空格。
 fn parse_command_line(line: &str) -> anyhow::Result<(String, Vec<String>)> {
     let parts = split_command_line(line);
     let mut iter = parts.into_iter();
@@ -564,6 +563,14 @@ fn safe_join(base: &Path, rel: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_quoted_startup() {
+        let (cmd, args) = parse_command_line(r#"java -jar "My Server.jar" nogui"#).unwrap();
+        assert_eq!(cmd, "java");
+        assert_eq!(args, vec!["-jar", "My Server.jar", "nogui"]);
+        assert!(parse_command_line("   ").is_err());
+    }
 
     #[test]
     fn flattens_pack_root() {

@@ -46,6 +46,7 @@ impl VideoSource {
         matches!(self, VideoSource::Local { .. })
     }
 
+    #[cfg(test)]
     pub fn is_safe(&self) -> bool {
         match self {
             VideoSource::Local { path } => {
@@ -197,6 +198,7 @@ impl Catalog {
         }
     }
 
+    #[cfg(test)]
     pub fn by_chapter(&self) -> BTreeMap<String, Vec<&Tutorial>> {
         let mut out: BTreeMap<String, Vec<&Tutorial>> = BTreeMap::new();
         for t in &self.tutorials {
@@ -212,10 +214,12 @@ impl Catalog {
         self.tutorials.iter().find(|t| t.id == id)
     }
 
+    #[cfg(test)]
     pub fn total_duration(&self) -> u32 {
         self.tutorials.iter().map(|t| t.duration_secs).sum()
     }
 
+    #[cfg(test)]
     pub fn unsafe_entries(&self) -> Vec<String> {
         self.tutorials
             .iter()

@@ -1,8 +1,11 @@
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::IpAddr;
+#[cfg(test)]
+use std::net::Ipv4Addr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 #[derive(Clone, Debug)]
 pub struct Cidr {
     net: u32,
@@ -10,6 +13,7 @@ pub struct Cidr {
     v6: Option<([u8; 16], u8)>,
 }
 
+#[cfg(test)]
 impl Cidr {
     pub fn parse(raw: &str) -> Option<Self> {
         let text = raw.trim();
@@ -93,6 +97,7 @@ impl Cidr {
     }
 }
 
+#[cfg(test)]
 pub fn parse_allowlist(raw: &str) -> Vec<Cidr> {
     raw.split([',', '\n', ' ', ';'])
         .filter_map(|part| {
@@ -102,6 +107,7 @@ pub fn parse_allowlist(raw: &str) -> Vec<Cidr> {
         .collect()
 }
 
+#[cfg(test)]
 pub fn client_ip(xff: Option<&str>, real_ip: Option<&str>, peer: Option<&str>) -> String {
     if let Some(ip) = real_ip {
         let t = ip.trim();
@@ -120,6 +126,7 @@ pub fn client_ip(xff: Option<&str>, real_ip: Option<&str>, peer: Option<&str>) -
     peer.unwrap_or("local").to_string()
 }
 
+#[cfg(test)]
 pub fn ip_allowed(allow: &[Cidr], ip: &str) -> bool {
     if allow.is_empty() {
         return true;
@@ -325,11 +332,13 @@ impl RateLimiter {
     }
 }
 
+#[cfg(test)]
 pub struct ConcurrencyGate {
     limit: usize,
     active: Mutex<usize>,
 }
 
+#[cfg(test)]
 impl ConcurrencyGate {
     pub fn new(limit: usize) -> Self {
         Self {
@@ -356,10 +365,12 @@ impl ConcurrencyGate {
     }
 }
 
+#[cfg(test)]
 pub struct ConcurrencyGuard<'a> {
     gate: &'a ConcurrencyGate,
 }
 
+#[cfg(test)]
 impl Drop for ConcurrencyGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut g) = self.gate.active.lock() {
@@ -368,10 +379,12 @@ impl Drop for ConcurrencyGuard<'_> {
     }
 }
 
+#[cfg(test)]
 pub struct QuotaTracker {
     counters: Mutex<HashMap<String, (u64, Instant)>>,
 }
 
+#[cfg(test)]
 impl QuotaTracker {
     pub fn new() -> Self {
         Self {
@@ -414,6 +427,7 @@ impl QuotaTracker {
     }
 }
 
+#[cfg(test)]
 impl Default for QuotaTracker {
     fn default() -> Self {
         Self::new()
@@ -442,6 +456,7 @@ pub fn security_headers() -> Vec<(&'static str, String)> {
     ]
 }
 
+#[cfg(test)]
 pub fn hsts_header(https: bool) -> Option<(&'static str, String)> {
     if https {
         Some((
@@ -582,6 +597,8 @@ mod tests {
         assert_eq!(q.get("u2"), 0);
         let snap = q.snapshot();
         assert_eq!(snap[0].0, "u1");
+        q.prune_older_than(0);
+        assert!(q.snapshot().is_empty());
     }
 
     #[test]

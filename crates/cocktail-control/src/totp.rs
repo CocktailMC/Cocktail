@@ -8,12 +8,14 @@ pub fn generate_secret() -> anyhow::Result<String> {
     Ok(base32_encode(&bytes))
 }
 
+#[cfg(test)]
 pub fn totp_code(secret: &str, period: u64) -> Option<u32> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     totp_code_at(secret, now, period)
 }
 
-pub fn totp_code_at(secret: &str, unix_secs: u64, period: u64) -> Option<u32> {
+#[cfg(test)]
+fn totp_code_at(secret: &str, unix_secs: u64, period: u64) -> Option<u32> {
     let key = base32_decode(secret)?;
     let counter = unix_secs / period;
     let msg = counter.to_be_bytes();

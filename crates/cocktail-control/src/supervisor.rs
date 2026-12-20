@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::process::Stdio;
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -49,6 +50,7 @@ fn code_text(code: Option<i32>) -> String {
 #[derive(Debug, Clone)]
 pub enum RestartPolicy {
     /// 从不重启。非 0 退出即 Failed，0 退出即 Stopped。
+    #[cfg(test)]
     Never,
     /// 仅在失败（非 0 退出）时重启，attempts 达到 max_attempts 后放弃。
     OnFailure {
@@ -57,6 +59,7 @@ pub enum RestartPolicy {
         max_backoff_ms: u64,
     },
     /// 总是重启（0 退出也重启）。
+    #[cfg(test)]
     Always {
         backoff_ms: u64,
         max_backoff_ms: u64,
@@ -67,12 +70,14 @@ pub enum RestartPolicy {
 /// `Never` 返回 None。
 pub fn backoff_delay(policy: &RestartPolicy, attempt: u32) -> Option<Duration> {
     let (base, max) = match policy {
+        #[cfg(test)]
         RestartPolicy::Never => return None,
         RestartPolicy::OnFailure {
             backoff_ms,
             max_backoff_ms,
             ..
         } => (*backoff_ms, *max_backoff_ms),
+        #[cfg(test)]
         RestartPolicy::Always {
             backoff_ms,
             max_backoff_ms,
@@ -99,6 +104,7 @@ pub fn startup_order(
 }
 
 /// 停止顺序：`startup_order` 的反转（先停依赖方，再停被依赖方）。
+#[cfg(test)]
 pub fn shutdown_order(
     specs: &HashMap<String, Arc<ServiceSpec>>,
     target: &str,
@@ -168,6 +174,7 @@ pub enum Transport {
     /// stderr 采集。supervisor 会构造 `InitClient` 供 IPC 调用。
     Ipc,
     /// 普通进程：stdout + stderr 都写入日志文件。
+    #[cfg(test)]
     Log,
 }
 
@@ -258,6 +265,7 @@ pub enum ServiceState {
 }
 
 /// 对外状态快照。
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub struct ServiceStatus {
     pub name: ServiceName,
@@ -279,6 +287,7 @@ enum RestartDecision {
 fn decide_restart(policy: &RestartPolicy, code: Option<i32>, restarts: u64) -> RestartDecision {
     let ok = matches!(code, Some(0));
     match policy {
+        #[cfg(test)]
         RestartPolicy::Never => RestartDecision::NoRestart { failed: !ok },
         RestartPolicy::OnFailure { max_attempts, .. } => {
             if ok {
@@ -292,6 +301,7 @@ fn decide_restart(policy: &RestartPolicy, code: Option<i32>, restarts: u64) -> R
                 RestartDecision::NoRestart { failed: true }
             }
         }
+        #[cfg(test)]
         RestartPolicy::Always { .. } => {
             let attempt = restarts as u32 + 1;
             RestartDecision::Restart {
@@ -312,7 +322,6 @@ struct StopRequest {
 
 /// 单服务运行时状态。
 struct ServiceRuntime {
-    name: ServiceName,
     state: ServiceState,
     pid: Option<u32>,
     restarts: u64,
@@ -330,9 +339,8 @@ struct ServiceRuntime {
 }
 
 impl ServiceRuntime {
-    fn new(name: ServiceName) -> Self {
+    fn new() -> Self {
         Self {
-            name,
             state: ServiceState::Stopped,
             pid: None,
             restarts: 0,
@@ -346,9 +354,10 @@ impl ServiceRuntime {
         }
     }
 
-    fn snapshot(&self) -> ServiceStatus {
+    #[cfg(test)]
+    fn snapshot(&self, name: &str) -> ServiceStatus {
         ServiceStatus {
-            name: self.name.clone(),
+            name: name.to_owned(),
             state: self.state,
             pid: self.pid,
             restarts: self.restarts,
@@ -414,7 +423,7 @@ impl ServiceSupervisor {
         self.runtime
             .write()
             .await
-            .insert(name.clone(), ServiceRuntime::new(name));
+            .insert(name, ServiceRuntime::new());
         Ok(())
     }
 
@@ -441,6 +450,7 @@ impl ServiceSupervisor {
     }
 
     /// 反向依赖顺序停止 `target`（先停 target，再停其依赖）。
+    #[cfg(test)]
     pub async fn stop(&self, target: &str) -> anyhow::Result<()> {
         let order = {
             let specs = self.specs.read().await;
@@ -453,21 +463,24 @@ impl ServiceSupervisor {
     }
 
     /// 停止再启动 `target`（含依赖链）。
+    #[cfg(test)]
     pub async fn restart(&self, target: &str) -> anyhow::Result<()> {
         self.stop(target).await?;
         self.start(target).await
     }
 
     /// 状态查询。
+    #[cfg(test)]
     pub async fn status(&self, name: &str) -> Option<ServiceStatus> {
         let rt = self.runtime.read().await;
-        rt.get(name).map(|r| r.snapshot())
+        rt.get(name).map(|r| r.snapshot(name))
     }
 
     /// 全部服务状态。
+    #[cfg(test)]
     pub async fn list(&self) -> Vec<ServiceStatus> {
         let rt = self.runtime.read().await;
-        rt.values().map(|r| r.snapshot()).collect()
+        rt.iter().map(|(name, r)| r.snapshot(name)).collect()
     }
 
     /// 全部停止（control 退出时调用），按全局依赖反向序。
@@ -615,6 +628,7 @@ impl ServiceSupervisor {
                     crate::runtime_host::handshake(&client).await?;
                     Ok((child, Some(client)))
                 }
+                #[cfg(test)]
                 Transport::Log => {
                     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
                     let mut child = cmd
@@ -1133,7 +1147,7 @@ async fn pipe_to_log<R: AsyncRead + Unpin>(reader: R, writer: Arc<Mutex<LogWrite
 }
 
 // ---------------------------------------------------------------------------
-// 单元测试（纯逻辑）
+// 单元测试
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
@@ -1173,6 +1187,65 @@ mod tests {
         assert_eq!(backoff_delay(&p, 6), Some(Duration::from_millis(30000)));
         assert_eq!(backoff_delay(&p, 100), Some(Duration::from_millis(30000)));
         assert_eq!(backoff_delay(&RestartPolicy::Never, 1), None);
+    }
+
+    #[test]
+    fn restart_policy_distinguishes_clean_exit_from_retry_exhaustion() {
+        let on_failure = RestartPolicy::OnFailure {
+            max_attempts: 1,
+            backoff_ms: 100,
+            max_backoff_ms: 200,
+        };
+        assert!(matches!(
+            decide_restart(&on_failure, Some(0), 0),
+            RestartDecision::NoRestart { failed: false }
+        ));
+        assert!(matches!(
+            decide_restart(&on_failure, Some(1), 0),
+            RestartDecision::Restart { delay } if delay == Duration::from_millis(100)
+        ));
+        assert!(matches!(
+            decide_restart(&on_failure, Some(1), 1),
+            RestartDecision::NoRestart { failed: true }
+        ));
+        let always = RestartPolicy::Always {
+            backoff_ms: 100,
+            max_backoff_ms: 200,
+        };
+        assert!(matches!(
+            decide_restart(&always, Some(0), 5),
+            RestartDecision::Restart { delay } if delay == Duration::from_millis(200)
+        ));
+    }
+
+    #[tokio::test]
+    async fn stopping_during_backoff_preserves_exit_history() {
+        let sup = ServiceSupervisor::new();
+        sup.register(Arc::unwrap_or_clone(spec("worker", &[])))
+            .await
+            .unwrap();
+        assert!(sup.restart("missing").await.is_err());
+        assert!(sup.status("missing").await.is_none());
+        {
+            let mut runtime = sup.runtime.write().await;
+            let worker = runtime.get_mut("worker").unwrap();
+            worker.state = ServiceState::Backoff;
+            worker.restarts = 1;
+            worker.last_exit_code = Some(2);
+        }
+        let before = sup.status("worker").await.unwrap();
+        sup.stop("worker").await.unwrap();
+        let services = sup.list().await;
+        assert_eq!(services.len(), 1);
+        let stopped = &services[0];
+        assert_eq!(before.state, ServiceState::Backoff);
+        assert_eq!(stopped.name, "worker");
+        assert_eq!(stopped.state, ServiceState::Stopped);
+        assert_eq!(stopped.pid, None);
+        assert_eq!(stopped.restarts, 1);
+        assert_eq!(stopped.last_exit_code, Some(2));
+        assert_eq!(stopped.last_error, None);
+        assert_eq!(stopped.since, sup.status("worker").await.unwrap().since);
     }
 
     #[test]

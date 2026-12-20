@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -197,6 +196,7 @@ fn winhttp_ie_proxy() -> Option<(reqwest::Proxy, String)> {
     Some((p, url))
 }
 
+#[cfg(windows)]
 fn pick_proxy_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -238,6 +238,7 @@ fn pick_proxy_url(raw: &str) -> Option<String> {
     socks.map(|s| with_scheme(&s, "socks5"))
 }
 
+#[cfg(windows)]
 fn with_scheme(addr: &str, scheme: &str) -> String {
     if addr.contains("://") {
         addr.to_string()
@@ -298,49 +299,6 @@ impl Transfer {
     pub fn finish(&self, received: u64, total: Option<u64>) {
         self.emit("done", received, total.or(Some(received)));
     }
-}
-
-pub async fn download_to_path(
-    _client: &reqwest::Client,
-    url: &str,
-    dest: &Path,
-    job: &Transfer,
-) -> anyhow::Result<u64> {
-    // Init owns the entire progress lifecycle, using this Transfer identity.
-    #[derive(serde::Serialize)]
-    struct Params<'a> {
-        progress: cocktail_shared::progress::TransferContext,
-        url: &'a str,
-        dest: &'a str,
-    }
-    let params = Params {
-        progress: cocktail_shared::progress::TransferContext {
-            id: job.id.clone(),
-            label: job.label.clone(),
-        },
-        url,
-        dest: &dest.to_string_lossy(),
-    };
-    let v = match crate::init_call("http.download_to_path", params).await {
-        Ok(value) => value,
-        Err(e) => {
-            // An RPC operation error already has an init failed event. Only transport
-            // failures need a local fallback terminal notification.
-            if e.downcast_ref::<std::io::Error>()
-                .is_none_or(|error| error.kind() != std::io::ErrorKind::Other)
-            {
-                job.emit("failed", 0, None);
-            }
-            return Err(e);
-        }
-    };
-    #[derive(serde::Deserialize)]
-    struct R {
-        written: u64,
-    }
-    let r: R = serde_json::from_value(v)
-        .map_err(|e| anyhow::anyhow!("parse http.download_to_path response: {e}"))?;
-    Ok(r.written)
 }
 
 pub async fn bounded_body(

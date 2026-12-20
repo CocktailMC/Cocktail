@@ -680,32 +680,17 @@ pub struct NodeView {
     pub last_seen: Option<String>,
     pub created_at: String,
     pub online: bool,
-    #[serde(default)]
     pub cpu_pct: f32,
-    #[serde(default)]
     pub memory_mib: f32,
-    #[serde(default)]
     pub rx_bps: f32,
-    #[serde(default)]
     pub tx_bps: f32,
-    #[serde(default)]
     pub instance_count: usize,
-    #[serde(default = "default_proto_v")]
     pub protocol_version: i64,
-    #[serde(default)]
     pub last_seq: i64,
-    #[serde(default)]
     pub nics: Vec<crate::proto::NicStat>,
-    #[serde(default)]
     pub tcp_estab: u32,
-    #[serde(default)]
     pub tcp_syn_recv: u32,
-    #[serde(default)]
     pub tcp_time_wait: u32,
-}
-
-fn default_proto_v() -> i64 {
-    1
 }
 
 impl NodeRow {
@@ -837,16 +822,6 @@ pub fn touch_node(
             ],
         )?;
     }
-    Ok(())
-}
-
-pub fn replace_instances(
-    conn: &Connection,
-    instances: &[crate::instance::Instance],
-) -> anyhow::Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    replace_instances_in(&tx, instances)?;
-    tx.commit()?;
     Ok(())
 }
 
@@ -1175,14 +1150,13 @@ pub fn insert_session(
 pub struct SessionRow {
     pub admin: AdminRow,
     pub csrf_token: String,
-    pub expires_at: String,
 }
 
 pub fn session_lookup(conn: &Connection, token: &str) -> anyhow::Result<Option<SessionRow>> {
     let now = chrono::Utc::now().to_rfc3339();
     conn.query_row(
         "SELECT a.id, a.username, a.password_hash, a.role, a.created_at,
-                COALESCE(s.csrf_token, ''), COALESCE(s.expires_at, '')
+                COALESCE(s.csrf_token, '')
          FROM sessions s JOIN admins a ON a.id = s.admin_id
          WHERE s.token = ?1 AND s.expires_at IS NOT NULL AND s.expires_at > ?2",
         params![token, now],
@@ -1196,7 +1170,6 @@ pub fn session_lookup(conn: &Connection, token: &str) -> anyhow::Result<Option<S
                     created_at: r.get(4)?,
                 },
                 csrf_token: r.get(5)?,
-                expires_at: r.get(6)?,
             })
         },
     )
@@ -1791,34 +1764,12 @@ pub fn set_node_seq(conn: &Connection, id: &str, seq: i64) -> anyhow::Result<()>
     Ok(())
 }
 
-pub fn node_last_seq(conn: &Connection, id: &str) -> anyhow::Result<i64> {
-    conn.query_row(
-        "SELECT last_seq FROM nodes WHERE id = ?1",
-        params![id],
-        |r| r.get::<_, i64>(0),
-    )
-    .optional()
-    .map(|v| v.unwrap_or(0))
-    .map_err(Into::into)
-}
-
 pub fn set_node_protocol(conn: &Connection, id: &str, version: i64) -> anyhow::Result<()> {
     conn.execute(
         "UPDATE nodes SET protocol_version = ?1 WHERE id = ?2",
         params![version, id],
     )?;
     Ok(())
-}
-
-pub fn node_protocol_version(conn: &Connection, id: &str) -> anyhow::Result<i64> {
-    conn.query_row(
-        "SELECT protocol_version FROM nodes WHERE id = ?1",
-        params![id],
-        |r| r.get::<_, i64>(0),
-    )
-    .optional()
-    .map(|v| v.unwrap_or(1))
-    .map_err(Into::into)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -1976,14 +1927,6 @@ fn map_ticket(r: &Row<'_>) -> rusqlite::Result<TicketRow> {
         resolution: r.get(10)?,
         notes: serde_json::from_str(&notes).unwrap_or(serde_json::Value::Array(Vec::new())),
     })
-}
-
-pub fn list_tickets(
-    conn: &Connection,
-    open_only: bool,
-    player: Option<&str>,
-) -> anyhow::Result<Vec<TicketRow>> {
-    list_tickets_limited(conn, open_only, player, 500)
 }
 
 pub fn list_tickets_limited(

@@ -215,6 +215,7 @@ fn winhttp_ie_proxy() -> Option<(reqwest::Proxy, String)> {
     Some((p, url))
 }
 
+#[cfg(windows)]
 fn pick_proxy_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -256,6 +257,7 @@ fn pick_proxy_url(raw: &str) -> Option<String> {
     socks.map(|s| with_scheme(&s, "socks5"))
 }
 
+#[cfg(windows)]
 fn with_scheme(addr: &str, scheme: &str) -> String {
     if addr.contains("://") {
         addr.to_string()

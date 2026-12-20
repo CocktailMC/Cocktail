@@ -10,12 +10,6 @@ pub struct RconConfig {
     pub password: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct RconResponse {
-    pub ok: bool,
-    pub response: String,
-}
-
 pub struct RconClient {
     stream: TcpStream,
     seq: i32,

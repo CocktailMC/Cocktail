@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr};
 
 const AF_INET: u32 = 2;
 const AF_INET6: u32 = 23;
@@ -186,6 +186,8 @@ fn tcp_v4(port: Option<u16>) -> Vec<(WinSock, ffi::MibTcpRow)> {
 
 #[cfg(windows)]
 fn tcp_v6(port: Option<u16>) -> Vec<WinSock> {
+    use std::net::Ipv6Addr;
+
     let Some(buf) = read_table(AF_INET6, TCP_TABLE_OWNER_PID_ALL, ffi::GetExtendedTcpTable) else {
         return Vec::new();
     };

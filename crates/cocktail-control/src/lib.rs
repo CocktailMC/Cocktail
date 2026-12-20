@@ -37,6 +37,7 @@ mod unit_driver;
 mod units;
 mod util;
 mod wincompat;
+#[cfg(windows)]
 mod winnet;
 
 pub use stdin_bridge::run_stdin_bridge;

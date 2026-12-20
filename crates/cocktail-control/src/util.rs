@@ -10,55 +10,12 @@ pub use cocktail_shared::runtime_util::is_java_command;
 #[cfg(test)]
 use cocktail_shared::runtime_util::{inject_jvm_memory, minecraft_ready};
 
-pub fn parse_command_line(line: &str) -> anyhow::Result<(String, Vec<String>)> {
-    let parts = split_command_line(line);
-    let mut iter = parts.into_iter();
-    let command = iter
-        .next()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("启动命令为空"))?;
-    Ok((command, iter.collect()))
-}
-
-fn split_command_line(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for c in line.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
-}
-
 pub fn java_jar_startup(jar_rel: &str) -> (String, Vec<String>) {
     let jar = jar_rel
         .replace('\\', "/")
         .trim_start_matches('/')
         .to_string();
     ("java".into(), vec!["-jar".into(), jar, "nogui".into()])
-}
-
-pub fn set_property_file(path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
-    let before = if path.exists() {
-        fs::read_to_string(path)?
-    } else {
-        String::new()
-    };
-    fs::write(path, property_contents(&before, key, value))?;
-    Ok(())
 }
 
 pub(crate) fn property_contents(before: &str, key: &str, value: &str) -> String {
@@ -431,15 +388,7 @@ pub async fn notify_webhook(url: &str, instance_id: &str, status: &str, name: &s
 
 #[cfg(test)]
 mod tests {
-    use super::{inject_jvm_memory, minecraft_ready, parse_command_line};
-
-    #[test]
-    fn splits_quoted_startup() {
-        let (cmd, args) = parse_command_line(r#"java -jar "My Server.jar" nogui"#).unwrap();
-        assert_eq!(cmd, "java");
-        assert_eq!(args, vec!["-jar", "My Server.jar", "nogui"]);
-        assert!(parse_command_line("   ").is_err());
-    }
+    use super::{inject_jvm_memory, minecraft_ready};
 
     #[test]
     fn paper_done_line_is_ready() {

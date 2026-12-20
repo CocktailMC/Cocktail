@@ -865,6 +865,7 @@ mod tests {
         let lib_pos = res.install_order.iter().position(|s| s == "lib").unwrap();
         let app_pos = res.install_order.iter().position(|s| s == "app").unwrap();
         assert!(lib_pos < app_pos);
+        assert_eq!(res.summary(), "2 个插件, 0 个错误, 0 个警告, 安装顺序 2 步");
     }
 
     #[test]
@@ -875,6 +876,7 @@ mod tests {
         let res = Resolver::new(&manifests).resolve();
         assert!(!res.ok);
         assert_eq!(res.missing, vec!["ghost".to_string()]);
+        assert_eq!(res.errors()[0].kind.label(), "缺少依赖");
         assert!(
             res.errors()
                 .iter()

@@ -33,6 +33,7 @@ fn slot() -> &'static RwLock<Option<Arc<InitClient>>> {
     CLIENT.get_or_init(|| RwLock::new(None))
 }
 
+#[cfg(unix)]
 fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok_and(|raw| {
         matches!(

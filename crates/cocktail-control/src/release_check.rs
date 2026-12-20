@@ -292,6 +292,7 @@ impl ReleaseCache {
         }
     }
 
+    #[cfg(test)]
     pub fn invalidate(&self) {
         if let Ok(mut guard) = self.inner.lock() {
             *guard = None;

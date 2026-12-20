@@ -43,7 +43,6 @@ const MAX_REASON_LEN: usize = 512;
 const MAX_PLAYER_LEN: usize = 64;
 const MAX_SUBJECT_LEN: usize = 200;
 const MAX_BODY_LEN: usize = 8000;
-const MAX_NOTE_LEN: usize = 2000;
 
 fn check_len(field: &str, value: &str, max: usize) -> Result<(), (StatusCode, Json<ErrorBody>)> {
     if value.chars().count() > max {

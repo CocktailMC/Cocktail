@@ -31,7 +31,9 @@ pub mod registry;
 pub mod runtime;
 pub mod serve;
 pub use cocktail_shared::stdin_bridge;
-use cocktail_shared::{runtime_util as util, wincompat, winnet};
+#[cfg(windows)]
+use cocktail_shared::winnet;
+use cocktail_shared::{runtime_util as util, wincompat};
 
 pub mod progress;
 
