@@ -1,0 +1,72 @@
+name: Verify and attach Linux bootstrap
+on:
+  push:
+    branches: [codex/linux-one-click]
+    paths: [.github/workflows/linux-one-click.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'CocktailMC/Cocktail' && github.event.head_commit.message == 'Verify and attach the Linux one-click installer'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04-arm, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify bootstrap and install matching archive
+        run: |
+          set -eu
+          echo '17dcdd5cc8f08724b7b9669c92482b4d025a26ac09ddd8fa58b84f748448a311  Cocktail-install/install.sh' | sha256sum -c -
+          export COCKTAIL_GH_PROXY=0 COCKTAIL_INSTALL_DIR="$RUNNER_TEMP/install test"
+          sh Cocktail-install/install.sh --no-start
+          app="$COCKTAIL_INSTALL_DIR/app"
+          test -s "$app/start-cocktail.sh"
+          for role in agent init runtime control; do
+            "$app/cocktail-$role" --verify-components
+          done
+          if sh Cocktail-install/install.sh --no-start; then exit 1; fi
+      - name: Check transport fallback and reject invalid content
+        run: |
+          set -eu
+          mkdir "$RUNNER_TEMP/fakes"
+          cat > "$RUNNER_TEMP/fakes/curl" <<'EOF'
+          #!/bin/sh
+          echo "$*" >> "$RUNNER_TEMP/calls"
+          case "$*" in *v4.gh-proxy.org*) exit 35 ;; esac
+          while [ "$1" != -o ]; do shift; done
+          echo invalid > "$2"
+          EOF
+          chmod 700 "$RUNNER_TEMP/fakes/curl"
+          export PATH="$RUNNER_TEMP/fakes:$PATH"
+          if sh Cocktail-install/install.sh --no-start; then exit 1; fi
+          test "$(wc -l < "$RUNNER_TEMP/calls")" -eq 2
+          grep -F 'https://gh-proxy.com/https://github.com/' "$RUNNER_TEMP/calls"
+          printf '#!/bin/sh\necho armv7l\n' > "$RUNNER_TEMP/fakes/uname"
+          chmod 700 "$RUNNER_TEMP/fakes/uname"
+          if sh Cocktail-install/install.sh; then exit 1; fi
+          test "$(wc -l < "$RUNNER_TEMP/calls")" -eq 2
+  attach:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Add only the two new files to the ARM64 preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tag=v26Q4.10.DT.01-arm64
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq 'select(.prerelease and (.draft | not)) | .id')" = 489847148
+          cd Cocktail-install
+          echo '17dcdd5cc8f08724b7b9669c92482b4d025a26ac09ddd8fa58b84f748448a311  install.sh' > install.sh.sha256
+          sha256sum -c install.sh.sha256
+          gh release upload "$tag" install.sh install.sh.sha256
