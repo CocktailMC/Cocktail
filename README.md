@@ -31,15 +31,15 @@ Windows x64 和 Linux x86_64 可直接运行下方命令。脚本下载 [Cocktai
 script=$(curl -fsSL https://raw.githubusercontent.com/CocktailMC/Cocktail/e46dfdf9c34234017af9c704316eba60b4f16238/Cocktail-install/get.sh) && sh -c "$script" cocktail-install --tui
 ```
 
-**首次安装** 用 ↑ ↓ 选择，Enter 确定，Esc 返回。选择“安装 Cocktail → 预编译安装 → 最新版本”，核对安装目录和版本。想在当前终端运行，可在确认页按空格开启“完成后启动”。想关闭终端后继续运行，保持该选项关闭，安装后返回主菜单按 `S`，选择“后台启动”。
+**首次安装** 用 ↑ ↓ 选择，Enter 确定，Esc 返回。选择“安装 Cocktail → 预编译安装 → 选择发行版本 → v26Q4.09.BT-D.02”，核对安装目录和版本。想在当前终端运行，可在确认页按空格开启“完成后启动”。想关闭终端后继续运行，保持该选项关闭，安装后返回主菜单按 `S`，选择“后台启动”。
 
 **修改 IP、端口或自启方式** 再次运行相同命令，按 `S` 进入[网络与服务](Cocktail-install/README.md#网络与服务)。默认仅监听 `127.0.0.1:11011`。保存地址后重启生效。可选注册 Windows 自动服务或 Linux systemd 用户服务，详见[自动启动](Cocktail-install/README.md#自动启动)。
 
 主菜单按 `L` 切换简体中文、繁體中文、English、Русский、Deutsch、日本語、Español、한국어 或 Français。默认识别系统语言，也可以在命令末尾加 `--lang ja` 等[语言参数](Cocktail-install/README.md#语言)。
 
-还可选择[离线安装](Cocktail-install/README.md#离线安装)或[从源码编译](Cocktail-install/README.md#源码编译安装)。再次打开向导即可升级、回滚或卸载。
+还可选择[离线安装](Cocktail-install/README.md#离线安装)。需要从源码构建时，请先[编译并签名完整安装包](Cocktail-install/README.md#源码编译安装)，再交给 r4 离线安装。再次打开向导即可升级、回滚或卸载。
 
-**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start`，保留其余参数。默认选择最新公开版本，含预发布版。可加 `--stable` 仅选正式版，或用 `--version v26Q4.09.BT-D.02` 指定版本。只检查计划可用 `install --dry-run`。
+**直接安装并在前台启动** 将上方命令里的 `--tui` 替换成 `install --yes --start --version v26Q4.09.BT-D.02`，保留其余参数。只检查计划时，换成 `install --dry-run --version v26Q4.09.BT-D.02`。请保留版本参数：不指定版本时，r4 会选最新公开发行版（含预发布版），x64 安装即使取到同一个安装包，也可能把该预发布标签记录为已安装版本。
 
 使用默认地址时，启动后打开 <http://127.0.0.1:11011> [初始化数据库和管理员](#首次部署数据库)。如已更改监听地址，请同步调整访问地址和隧道端口。远程访问可在本机运行 `ssh -L 11011:127.0.0.1:11011 user@server`。
 
