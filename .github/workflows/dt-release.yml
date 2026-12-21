@@ -65,6 +65,9 @@ jobs:
       notes_source: ${{ steps.plan.outputs.notes_source }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The automatic plan compares the build commit with published history.
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

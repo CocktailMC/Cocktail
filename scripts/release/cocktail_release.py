@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -102,6 +103,7 @@ class PullRequest:
     merged_at: str
     labels: tuple[str, ...]
     files: tuple[str, ...]
+    merge_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -494,7 +496,7 @@ def _next_link(link_header: str) -> str | None:
     return None
 
 
-def load_github(repo: str, token: str, base: str) -> tuple[list[PullRequest], list[tuple[str, str]]]:
+def load_github(repo: str, token: str, base: str) -> tuple[list[PullRequest], list[tuple[str, str, str]]]:
     prs: list[PullRequest] = []
     url: str | None = (
         f"https://api.github.com/repos/{repo}/pulls?state=closed&base={base}&per_page=100"
@@ -518,11 +520,12 @@ def load_github(repo: str, token: str, base: str) -> tuple[list[PullRequest], li
                 files_url = _next_link(file_link)
             labels = tuple(label["name"] for label in item.get("labels") or [])
             prs.append(
-                PullRequest(number, item.get("title") or "", merged_at, labels, tuple(files))
+                PullRequest(number, item.get("title") or "", merged_at, labels, tuple(files),
+                            item.get("merge_commit_sha"))
             )
         url = _next_link(link)
 
-    tags: list[tuple[str, str]] = []
+    tags: list[tuple[str, str, str]] = []
     tag_url: str | None = f"https://api.github.com/repos/{repo}/tags?per_page=100"
     while tag_url:
         payload, link = _request(tag_url, token)
@@ -534,17 +537,27 @@ def load_github(repo: str, token: str, base: str) -> tuple[list[PullRequest], li
                 continue
             commit_payload, _ = _request(item["commit"]["url"], token)
             if not isinstance(commit_payload, dict):
-                continue
+                raise RuntimeError(f"无法确认 tag {name} 对应的提交")
             committed = commit_payload["commit"]["committer"]["date"]
-            tags.append((name, committed))
+            tags.append((name, committed, item["commit"]["sha"]))
         tag_url = _next_link(link)
     return prs, tags
 
 
-def window_start(tags: list[tuple[str, str]]) -> str | None:
-    if not tags:
-        return None
-    return max(committed for _, committed in tags)
+def unshipped_commits(root: Path, target: str, tags: list[tuple[str, str, str]]) -> set[str]:
+    # Keep the existing latest-tag boundary, excluding all ties at the same second.
+    latest = max((date for _, date, _ in tags), default=None)
+    shipped = [sha for _, date, sha in tags if date == latest]
+    if not all(re.fullmatch(r"[0-9a-fA-F]{40}", sha) for sha in [target, *shipped]):
+        raise ValueError("自动 DT 需要完整的目标提交和 tag SHA")
+    try:
+        if subprocess.check_output(["git", "rev-parse", "--is-shallow-repository"],
+                                   cwd=root, text=True).strip() != "false":
+            raise RuntimeError("自动 DT 需要完整的 Git 历史")
+        command = ["git", "rev-list", target, *("^" + sha for sha in shipped)]
+        return set(subprocess.check_output(command, cwd=root, text=True).splitlines())
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise RuntimeError("无法确定自动 DT 的提交范围") from error
 
 
 def load_fixture(path: Path) -> tuple[list[PullRequest], list[str], str | None]:
@@ -575,6 +588,7 @@ def load_fixture(path: Path) -> tuple[list[PullRequest], list[str], str | None]:
 def plan_from_args(args: argparse.Namespace, rules: Rules) -> Decision:
     build = normalize_build(args.build_id)
     moment = parse_moment(args.now)
+    since = None
     if args.fixture:
         prs, tags, since = load_fixture(Path(args.fixture))
     else:
@@ -582,8 +596,14 @@ def plan_from_args(args: argparse.Namespace, rules: Rules) -> Decision:
         if not token:
             raise RuntimeError("缺少 GITHUB_TOKEN，无法读取 PR 和 tag")
         prs, tagged = load_github(args.repo, token, rules_base_branch(rules))
-        tags = [name for name, _ in tagged]
-        since = window_start(tagged)
+        tags = [name for name, _, _ in tagged]
+        if args.mode == "auto":
+            window = unshipped_commits(args.root, args.commit, tagged)
+            for pr in prs:
+                if not pr.merge_sha and is_counting(pr, rules):
+                    raise RuntimeError(f"无法确认 PR #{pr.number} 的合并提交")
+            # A moving page boundary can also repeat a PR during pagination.
+            prs = list({pr.number: pr for pr in prs if pr.merge_sha in window}.values())
     if args.mode == "auto":
         return decide_auto(prs, tags, since, moment, build, rules)
     if not args.stage:

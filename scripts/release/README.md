@@ -23,12 +23,12 @@
 推到 `main` 时，[`.github/workflows/dt-release.yml`](../../.github/workflows/dt-release.yml) 会先跑检查，再执行：
 
 ```bash
-python3 scripts/release/cocktail_release.py plan --mode auto --build-id "$GITHUB_RUN_NUMBER"
+python3 scripts/release/cocktail_release.py plan --mode auto --build-id "$GITHUB_RUN_NUMBER" --commit "$GITHUB_SHA"
 ```
 
 发布条件：
 
-- 自最近一个规范 tag 之后，有至少 2 个计入的合并 PR。
+- 自最近一个规范 tag 之后，有至少 2 个计入的合并 PR。在线规划需要完整的 Git 历史，仅统计构建提交包含、最近规范 tag 未包含的合并提交。离线 JSON 夹具仍按所给快照和时间下界试算。
 - 计入：改了控制面、管理端、插件或打包。
 - 不计入：改动文件全部是 Markdown、`design/`、`docs/`、`.github/`、`logo.png`、`logo.ai`。
 - 不计入：带 `release:skip` 或 `dt:skip` 标签。

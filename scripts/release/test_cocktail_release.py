@@ -13,6 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from unittest.mock import patch
 
 import cocktail_release as rel
 from download_links import download_table
@@ -108,6 +109,70 @@ class CountingTests(unittest.TestCase):
 
 
 class DecisionTests(unittest.TestCase):
+    def test_auto_counts_only_merges_in_the_target_history(self) -> None:
+        # GitHub may already list C while the workflow for A is still queued.
+        # Use the same timestamp for all merges, including the release boundary.
+        a, b, c, docs = (ch * 40 for ch in "abcd")
+        when = "2026-10-04T00:00:00Z"
+        pulls = [
+            dict(number=i, merged_at=when, merge_commit_sha=sha, url=f"mock/{i}")
+            for i, sha in enumerate((a, b, c, docs), 1)
+        ]
+        tags = []
+
+        def request(url, token):
+            if "/pulls?" in url:
+                return pulls, ""
+            if "/files?" in url:
+                return [{"filename": "README.md" if url.startswith("mock/4/") else "scripts/install.py"}], ""
+            if "/tags?" in url:
+                return tags, ""
+            if url == "mock/tag":
+                return {"commit": {"committer": {"date": when}}, "sha": b}, ""
+            self.fail(url)
+
+        def plan(target, expected):
+            args = rel.build_parser().parse_args(["plan", "--build-id", "12", "--commit", target,
+                                                   "--now", when])
+            with patch.object(rel.os, "environ", {"GITHUB_TOKEN": "offline"}), \
+                    patch.object(rel, "_request", side_effect=request), \
+                    patch("subprocess.check_output", side_effect=git):
+                result = rel.plan_from_args(args, rules())
+            self.assertEqual([item.number for item in result.counted], expected)
+            self.assertEqual(result.release, len(expected) >= 2)
+            return result
+
+        def git(command, **kwargs):
+            if command == ["git", "rev-parse", "--is-shallow-repository"]:
+                return "false\n"
+            self.assertEqual(command[:2], ["git", "rev-list"])
+            self.assertEqual(command[3:], ["^" + b] if tags else [])
+            history = [a, docs, b, c]
+            return "\n".join(history[3 if tags else 0:history.index(command[2]) + 1])
+
+        plan(a, [1])
+        pulls.append(pulls[0])
+        result = plan(b, [1, 2])
+        notes = rel.release_notes(result, rules(), b)
+        self.assertIn(b, notes)
+        self.assertIn("#2", notes)
+        self.assertNotIn("#3", notes)
+        tags.append({"name": "v26Q4.01.DT.01", "commit": {"url": "mock/tag", "sha": b}})
+        plan(c, [3])
+        plan(a, [])
+        plan(b, [])
+        pulls[2]["merge_commit_sha"] = None
+        with self.assertRaisesRegex(RuntimeError, "#3"):
+            plan(c, [])
+
+    def test_auto_rejects_incomplete_history(self) -> None:
+        with patch("subprocess.check_output", return_value="true\n") as git:
+            with self.assertRaisesRegex(RuntimeError, "Git"):
+                rel.unshipped_commits(Path("."), "a" * 40, [])
+            git.assert_called_once()
+        with self.assertRaises(ValueError):
+            rel.unshipped_commits(Path("."), "", [])
+
     def test_one_pr_does_not_release(self) -> None:
         decision = rel.decide_auto(
             [pr(1, ["crates/a.rs"])],
