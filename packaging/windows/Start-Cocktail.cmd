@@ -1,13 +1,10 @@
 @echo off
-setlocal EnableExtensions
+setlocal EnableExtensions DisableDelayedExpansion
 set "ROOT=%~dp0"
+cd /d "%ROOT%" || exit /b 1
 if exist "%ROOT%web\index.html" set "COCKTAIL_WEB_ROOT=%ROOT%web"
-
-if exist "%ProgramData%\Cocktail\" (
-  cd /d "%ProgramData%\Cocktail"
-) else (
-  if not exist "%ROOT%data" mkdir "%ROOT%data"
-  cd /d "%ROOT%"
+if not defined COCKTAIL_DATA_DIR if not exist "data\" (
+  mkdir "data" || exit /b 1
 )
 
 echo Cocktail Manager

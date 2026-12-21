@@ -53,7 +53,7 @@
         <File Id="CocktailSignature" Source="$(var.StageDir)\cocktail.manifest.sig" />
         <File
           Id="CocktailStartCmd"
-          Source="$(var.StageDir)\Start-Cocktail.cmd"
+          Source="packaging\windows\Start-Cocktail-MSI.cmd"
           Name="Start-Cocktail.cmd" />
         <Environment
           Id="CocktailWebRoot"

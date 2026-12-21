@@ -124,7 +124,7 @@ $($dirElements -join "`n")
         <File Id="CocktailRuntime" Source="`$(var.StageDir)\cocktail-runtime.exe" />
         <File Id="CocktailManifest" Source="`$(var.StageDir)\cocktail.manifest.json" />
         <File Id="CocktailSignature" Source="`$(var.StageDir)\cocktail.manifest.sig" />
-        <File Id="CocktailStartCmd" Source="`$(var.StageDir)\Start-Cocktail.cmd" Name="Start-Cocktail.cmd" />
+        <File Id="CocktailStartCmd" Source="packaging\windows\Start-Cocktail-MSI.cmd" Name="Start-Cocktail.cmd" />
         <Environment Id="CocktailWebRoot" Name="COCKTAIL_WEB_ROOT" Value="[INSTALLFOLDER]web" Permanent="no" Action="set" System="yes" />
         <Environment Id="CocktailBind" Name="COCKTAIL_BIND" Value="127.0.0.1:11011" Permanent="no" Action="set" System="yes" />
       </Component>

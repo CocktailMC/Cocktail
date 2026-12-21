@@ -89,6 +89,47 @@ class InstallerTests(unittest.TestCase):
             install.parse_args()
         self.assertEqual(result.exception.code, 0)
 
+    @unittest.skipUnless(os.name == "nt", "requires cmd.exe")
+    def test_windows_zip_launcher_uses_extracted_root(self):
+        scripts = Path(__file__).resolve().parents[1] / "packaging/windows"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            app = root / "zip root"
+            shared = root / "program data" / "Cocktail"
+            (app / "data").mkdir(parents=True)
+            (app / "data/store").write_bytes(b"portable")
+            env = dict(os.environ, ProgramData=str(shared.parent))
+            env.pop("COCKTAIL_DATA_DIR", None)
+
+            def launch(name, broken=False):
+                text = (scripts / name).read_text(encoding="ascii")
+                if broken:
+                    text = text.replace('set "ROOT=%~dp0"', 'set "ROOT=%~dp0missing\\"')
+                # Stop at the control executable and report its working directory and override.
+                preamble, command, _ = text.partition('"%ROOT%cocktail-control.exe"')
+                self.assertTrue(command)
+                (app / "probe.cmd").write_text(preamble + 'cd\necho "%COCKTAIL_DATA_DIR%"\n', encoding="ascii")
+                return subprocess.run(["cmd.exe", "/d", "/u", "/c", r"zip root\probe.cmd"],
+                                      cwd=root, env=env, capture_output=True, timeout=10)
+
+            def check(name, expected):
+                result = launch(name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                cwd, override = result.stdout.decode("utf-16-le").splitlines()[-2:]
+                self.assertEqual(Path(cwd), expected)
+                self.assertEqual(override, f'"{env.get("COCKTAIL_DATA_DIR", "")}"')
+
+            check("Start-Cocktail.cmd", app)
+            (shared / "data").mkdir(parents=True)
+            (shared / "data/store").write_bytes(b"shared")
+            check("Start-Cocktail.cmd", app)
+            env["COCKTAIL_DATA_DIR"] = str(root / "custom data")
+            check("Start-Cocktail.cmd", app)
+            self.assertNotEqual(launch("Start-Cocktail.cmd", broken=True).returncode, 0)
+            check("Start-Cocktail-MSI.cmd", shared)
+            self.assertEqual((app / "data/store").read_bytes(), b"portable")
+            self.assertEqual((shared / "data/store").read_bytes(), b"shared")
+
     def test_archive_limits_are_cumulative(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

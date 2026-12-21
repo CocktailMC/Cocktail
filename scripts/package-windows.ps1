@@ -72,7 +72,11 @@ Cocktail Manager $Version (Windows)
 ===================================
 1. Double-click Start-Cocktail.cmd (keeps the console for logs).
 2. Open http://127.0.0.1:11011
-3. Data is stored in the data\ folder next to the exe.
+3. Data defaults to data\ next to the exe unless COCKTAIL_DATA_DIR is set.
+
+Before upgrading, check both data\ and %ProgramData%\Cocktail\data\ for
+existing data. Older ZIP launchers could use the shared folder. Back up
+your data and confirm the location before starting. No files are migrated.
 
 COCKTAIL_WEB_ROOT is auto-set to the web\ folder beside the exe.
 Java/JRE is downloaded from Adoptium when missing (stored in data\java\).
