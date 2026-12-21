@@ -266,6 +266,37 @@ class InstallerTests(unittest.TestCase):
                 with self.assertRaisesRegex(install.InstallError, "inside the managed"):
                     install.install_portable(stage, prefix)
 
+    def test_portable_refuses_go_installations_before_recovery_or_cleanup(self):
+        for host in ("cocktail-host", "cocktail-host.exe"):
+            for state in ("registered", "unregistered", "interrupted", "previous", "flag-only"):
+                with self.subTest(host=host, state=state), tempfile.TemporaryDirectory() as temp:
+                    prefix = Path(temp) / "installation"
+                    stage = Path(temp) / "stage"
+                    stage.mkdir()
+                    (stage / install.INSTALL_MARKER).write_text("{}")
+                    (prefix / "data").mkdir(parents=True)
+                    (prefix / "data/store").write_bytes(b"data")
+                    app, old = prefix / "app", prefix / ".app-previous"
+                    for directory in ((old,) if state == "interrupted" else (app, old)):
+                        directory.mkdir()
+                        (directory / install.INSTALL_MARKER).write_text("{}")
+                        (directory / "custom").write_text(directory.name)
+                    if state in ("registered", "flag-only"):
+                        (prefix / ".cocktail-service").touch()
+                    if state != "flag-only":
+                        owner = old if state in ("interrupted", "previous") else app
+                        (owner / host).write_bytes(b"host")
+
+                    def snapshot():
+                        return {p.relative_to(prefix): p.read_bytes() if p.is_file() else None
+                                for p in prefix.rglob("*")}
+
+                    before = snapshot()
+                    with self.assertRaisesRegex(install.InstallError, "Go installer"):
+                        install.install_portable(stage, prefix)
+                    self.assertEqual(snapshot(), before)
+                    self.assertFalse((prefix / ".cocktail-install.lock").exists())
+
     def test_failed_replacement_restores_previous_application(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

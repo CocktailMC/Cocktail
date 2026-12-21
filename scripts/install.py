@@ -475,6 +475,11 @@ def install_portable(stage: Path, prefix: Path) -> Path:
         for path in (app, previous):
             if (path.exists() or path.is_symlink()) and not managed_directory(path):
                 raise InstallError(f"Refusing to replace an unmanaged directory: {path}")
+        # Both installers use the same ownership marker. Never discard the Go
+        # host, even if an interrupted swap left it only in the previous tree.
+        hosts = (path / name for path in (app, previous) for name in ("cocktail-host", "cocktail-host.exe"))
+        if os.path.lexists(prefix / ".cocktail-service") or any(os.path.lexists(host) for host in hosts):
+            raise InstallError(f"Use the Go installer to upgrade this installation: {prefix}")
         if previous.exists() and not app.exists():
             previous.rename(app)  # recover an interrupted replacement
         with tempfile.TemporaryDirectory(prefix=".cocktail-stage-", dir=prefix) as directory:
