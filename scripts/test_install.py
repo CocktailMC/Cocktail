@@ -57,6 +57,51 @@ def make_archive(path, system, content=b"test binary"):
 
 
 class InstallerTests(unittest.TestCase):
+    def test_explicit_release_tags_in_cli_and_menu(self):
+        for tag, expected in (("V1.2", "V1.2"), ("v1.2", "v1.2"), ("1.2", "v1.2")):
+            for menu in (False, True):
+                argv = ["install.py", "--tui"] if menu else ["install.py", "--version", tag]
+                with self.subTest(tag=tag, menu=menu), patch.object(install.sys, "argv", argv), \
+                        patch.object(install, "host_platform", return_value=("windows", "x86_64")), \
+                        patch("builtins.input", side_effect=["2", tag, "", "y"]), patch("builtins.print"):
+                    args = install.parse_args()
+                    self.assertEqual(args.version, expected)
+                    payload = json.dumps({"tag_name": expected}).encode()
+                    with patch.object(install, "request", return_value=io.BytesIO(payload)) as fetch:
+                        install.get_release(args.repo, args.version)
+                    fetch.assert_called_once_with(f"https://api.github.com/repos/{args.repo}/releases/tags/{expected}")
+
+    def test_archive_cannot_claim_a_release_version(self):
+        argv = ["install.py", "--archive", "local.zip", "--version", "v999"]
+        with patch.object(install.sys, "argv", argv), patch.object(install.sys, "stderr", io.StringIO()), \
+                self.assertRaises(SystemExit) as error:
+            install.parse_args()
+        self.assertEqual(error.exception.code, 2)
+
+    def test_wrong_or_missing_tag_stops_before_download(self):
+        for mode in ("auto", "download"):
+            for response in ({}, {"tag_name": "vother"}):
+                argv = ["install.py", "--mode", mode, "--version", "V1.2"]
+                payload = json.dumps(response).encode()
+                with self.subTest(mode=mode, response=response), patch.object(install.sys, "argv", argv), \
+                        patch.object(install, "request", return_value=io.BytesIO(payload)) as fetch, \
+                        patch.object(install, "release_asset") as select, patch("builtins.print"), \
+                        patch.object(install, "download_release") as download, \
+                        patch.object(install, "install_portable") as deploy:
+                    with self.assertRaisesRegex(install.InstallError, "V1.2"):
+                        install.install(install.parse_args())
+                    fetch.assert_called_once()
+                    select.assert_not_called()
+                    download.assert_not_called()
+                    deploy.assert_not_called()
+
+    def test_menu_requires_explicit_source_directory(self):
+        with patch.object(install.sys, "argv", ["install.py", "--tui"]), patch("builtins.print"), \
+                patch("builtins.input", side_effect=["1", "3", "", "q"]) as answer, \
+                self.assertRaises(SystemExit):
+            install.parse_args()
+        self.assertIn("选择", answer.call_args.args[0])
+
     def test_tui_linux_package_and_version(self):
         responses = ["1", "2", "2", "1.2.3", "3", "4", "", "y"]
         with patch.object(install.sys, "argv", ["install.py", "--tui"]), \

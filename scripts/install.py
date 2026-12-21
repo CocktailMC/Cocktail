@@ -88,6 +88,13 @@ def request(url: str):
     return response
 
 
+def parse_release_tag(value: str) -> str:
+    tag = value if value.startswith(("v", "V")) else "v" + value
+    if not re.fullmatch(r"[vV][A-Za-z0-9][A-Za-z0-9._+-]*", tag):
+        raise ValueError("Invalid release tag")
+    return tag
+
+
 def get_release(repo: str, version: str | None) -> dict:
     base = f"https://api.github.com/repos/{repo}/releases"
     url = f"{base}/tags/{urllib.parse.quote(version, safe='')}" if version else f"{base}?per_page=100"
@@ -99,6 +106,8 @@ def get_release(repo: str, version: str | None) -> dict:
             raise ReleaseUnavailable(f"Release unavailable for {version or 'latest'} in {repo}") from error
         raise
     if version:
+        if not isinstance(result, dict) or result.get("tag_name") != version:
+            raise InstallError(f"Release response does not match requested tag {version}")
         if result.get("draft"):
             raise ReleaseUnavailable(f"Release {version} is still a draft")
         return result
@@ -655,9 +664,7 @@ def installation_menu(args: argparse.Namespace) -> None:
             print(f"  2   安装包      {args.archive or '请选择文件'}")
             print(f"      SHA-256     {args.sha256 or '未指定'}")
         elif mode == "source":
-            local = Path(__file__).resolve().parents[1]
-            default_source = local if (local / "Cargo.toml").is_file() and (local / "admin/package.json").is_file() else "GitHub · main"
-            print(f"  2   源码目录    {args.source_dir or default_source}")
+            print(f"  2   源码目录    {args.source_dir or '请选择可信的本地源码目录'}")
         else:
             print(f"  2   发布版本    {args.version or '最新发布（含预发布）'}")
         if system == "linux":
@@ -670,8 +677,10 @@ def installation_menu(args: argparse.Namespace) -> None:
         start_key = "5" if system == "linux" and not args.system else "4"
         print(f"  {start_key}   安装后启动  {'是' if args.start else '否'}")
         print("  " + "─" * 52)
-        if mode in ("auto", "source"):
-            print("  编译时自动准备 Rust、Node.js 和 npm。")
+        if mode == "source":
+            print("  编译需要签名密钥，详见 docs/signing.md。")
+        elif mode == "auto":
+            print("  仅下载签名发布包，缺包时停止安装。")
         if args.system:
             print("  系统包安装可能需要 sudo 权限。")
         heading("  [Enter] 确认配置    [数字] 修改    [Q] 退出")
@@ -699,17 +708,20 @@ def installation_menu(args: argparse.Namespace) -> None:
                     continue
                 args.archive, args.sha256 = archive, digest or None
             elif mode == "source":
-                source = path_input("  本地源码目录（留空使用默认来源）> ")
-                if source and not (source / "Cargo.toml").is_file():
+                source = path_input("  可信的本地源码目录（留空返回）> ")
+                if not source:
+                    continue
+                if not (source / "Cargo.toml").is_file():
                     message = "目录中缺少 Cargo.toml。"
                     continue
                 args.source_dir, args.version = source, None
             else:
                 tag = ask("  发布标签（留空使用最新发布）> ")
-                if tag and not re.fullmatch(r"v?[A-Za-z0-9][A-Za-z0-9._+-]*", tag):
+                try:
+                    args.version = parse_release_tag(tag) if tag else None
+                except ValueError:
                     message = "发布标签格式无效。"
                     continue
-                args.version = tag or None
         elif choice == "3" and system == "linux":
             args.system = not args.system
         elif choice == start_key:
@@ -719,6 +731,9 @@ def installation_menu(args: argparse.Namespace) -> None:
         elif not choice:
             if mode == "archive" and not args.archive:
                 message = "请先按 2 选择安装包。"
+                continue
+            if mode == "source" and not args.source_dir:
+                message = "请先按 2 选择可信的本地源码目录。"
                 continue
             if ask("  开始安装？[y/N] > ").lower() in ("y", "yes"):
                 if args.system:
@@ -730,11 +745,14 @@ def installation_menu(args: argparse.Namespace) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("auto", "download", "source"), default="auto", help="auto: download if available, otherwise build native source")
-    parser.add_argument("--version", help="release version/tag, e.g. v26Q4.08.AT-D.01; default: latest published release")
+    parser.add_argument("--mode", choices=("auto", "download", "source"), default="auto",
+                        help="auto requires a signed release and never falls back to a source build")
+    package = parser.add_mutually_exclusive_group()
+    package.add_argument("--version", type=parse_release_tag,
+                         help="release tag, e.g. v26Q4.08.AT-D.01; default: latest published release")
+    package.add_argument("--archive", type=Path, help="install a local release archive/package without downloading")
     parser.add_argument("--repo", default=REPOSITORY, help="GitHub OWNER/REPO (default: %(default)s)")
-    parser.add_argument("--source-dir", type=Path, help="existing source checkout for source builds")
-    parser.add_argument("--archive", type=Path, help="install a local release archive/package without downloading")
+    parser.add_argument("--source-dir", type=Path, help="trusted local checkout required for source builds along with signing keys")
     parser.add_argument("--sha256", help="verify the SHA-256 of --archive")
     parser.add_argument("--install-dir", type=Path, help="portable installation root (app/ and data/)")
     parser.add_argument("--system", action="store_true", help="Linux: install native deb/rpm package with systemd services")
@@ -748,10 +766,6 @@ def parse_args() -> argparse.Namespace:
         installation_menu(args)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):
         parser.error("--repo must be GitHub OWNER/REPO")
-    if args.version and not args.version.startswith("v"):
-        args.version = "v" + args.version
-    if args.version and not re.fullmatch(r"v[A-Za-z0-9][A-Za-z0-9._+-]*", args.version):
-        parser.error("--version must be a release tag")
     if args.archive and args.mode == "source":
         parser.error("--archive cannot be used with --mode source")
     if args.sha256 and not args.archive:
