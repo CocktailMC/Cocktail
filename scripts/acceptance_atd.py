@@ -2042,9 +2042,8 @@ def main(argv=None):
                                   c_del_force.status == 204, 204, c_del_force.status)
                         audit_force = admin2.get("/api/v1/audit?limit=50")
                         rec.contains("ACC-UNIT-05", "force delete is audited (unit.delete.force)", "unit.delete.force", audit_force.text)
-                    if c_del.status == 204:
-                        rec.check("ACC-UNIT-05", "unit record gone after delete", True, True,
-                                  admin2.get(f"/api/v1/system/units/{c_id}").status)
+                    rec.eq("ACC-UNIT-05", "deleted container unit GET -> 404", 404,
+                           admin2.get(f"/api/v1/system/units/{c_id}").status)
                 rec.note("ACC-UNIT-05", "real container stop/delete/attach/logs semantics are NOT verified (no Docker/Podman); deferred to BT-D per LIM-01/LIM-18.")
                 rec.skip("ACC-DOCKER-01", "no Docker/Podman available; container instance/Unit end-to-end not validated (deferred to BT-D)")
 

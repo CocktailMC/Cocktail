@@ -7,6 +7,7 @@ $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
 rustup target add wasm32-unknown-unknown | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "rustup target add failed ($LASTEXITCODE)" }
 
 $profile = if ($DebugBuild) { "debug" } else { "release" }
 $flag = if ($DebugBuild) { @() } else { @("--release") }
@@ -21,6 +22,7 @@ $plugins = @(
 foreach ($p in $plugins) {
   Write-Host "building $($p.id) ($($p.crate)) for wasm32-unknown-unknown"
   cargo build -p $p.crate --target wasm32-unknown-unknown @flag
+  if ($LASTEXITCODE -ne 0) { throw "cargo build failed for $($p.crate) ($LASTEXITCODE)" }
   $src = Join-Path $root "target/wasm32-unknown-unknown/$profile/$($p.wasm)"
   if (-not (Test-Path $src)) {
     throw "missing $src"
