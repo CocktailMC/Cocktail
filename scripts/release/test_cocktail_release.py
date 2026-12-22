@@ -58,6 +58,28 @@ def pr(number: int, files: list[str], labels: list[str] | None = None, when: str
 NOW = datetime(2026, 10, 4, tzinfo=timezone.utc)
 
 
+class RuntimeServiceTests(unittest.TestCase):
+    def test_socket_is_one_argument_from_the_shared_environment(self):
+        folder = Path(__file__).resolve().parents[2] / "packaging" / "systemd"
+
+        def unit(role):
+            lines = (folder / f"cocktail-{role}.service").read_text(encoding="utf-8").splitlines()
+            return dict(line.split("=", 1) for line in lines if "=" in line)
+
+        control, runtime = unit("control"), unit("runtime")
+        self.assertEqual(control["EnvironmentFile"], runtime["EnvironmentFile"])
+        default = "COCKTAIL_RUNTIME_SOCKET=/run/cocktail/runtime.sock"
+        self.assertEqual(control["Environment"], default)
+        self.assertEqual(runtime["Environment"], default)
+        # systemd expands ${VAR} as a single argument, even for paths with spaces.
+        for override in (None, "/run/cocktail/alt.sock", "/run/cocktail/alt path.sock", "", "   "):
+            with self.subTest(override=override):
+                value = default.split("=", 1)[1] if override is None else override
+                argv = [arg.replace("${COCKTAIL_RUNTIME_SOCKET}", value)
+                        for arg in runtime["ExecStart"].split()]
+                self.assertEqual(argv, ["/usr/bin/cocktail-runtime", "--serve", value])
+
+
 class VersionTests(unittest.TestCase):
     def test_parse_dt_with_build(self) -> None:
         version = rel.parse_version("26Q4.18.AT-D.03+B1842")

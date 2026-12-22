@@ -5,6 +5,11 @@
 
 use std::path::PathBuf;
 
+fn serve_path(arg: &str) -> Option<PathBuf> {
+    let path = arg.trim();
+    (!path.is_empty()).then(|| PathBuf::from(path))
+}
+
 fn main() -> std::io::Result<()> {
     cocktail_shared::signing::enforce(env!("CARGO_BIN_NAME"));
     let _ = tracing_subscriber::fmt()
@@ -17,7 +22,7 @@ fn main() -> std::io::Result<()> {
     let mut socket: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--serve" => socket = args.next().map(PathBuf::from),
+            "--serve" => socket = args.next().and_then(|arg| serve_path(&arg)),
             "--version" => {
                 println!("{}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
@@ -37,4 +42,14 @@ fn main() -> std::io::Result<()> {
         .enable_all()
         .build()?;
     runtime.block_on(cocktail_init::serve::run(&socket))
+}
+
+#[test]
+fn serve_accepts_a_single_nonblank_path() {
+    assert_eq!(serve_path(""), None);
+    assert_eq!(serve_path("  "), None);
+    assert_eq!(
+        serve_path(" /run/alt path.sock "),
+        Some(PathBuf::from("/run/alt path.sock"))
+    );
 }
