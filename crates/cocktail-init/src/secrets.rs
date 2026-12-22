@@ -55,37 +55,54 @@ fn hex_digit(b: u8) -> Option<u8> {
 pub fn get_master_key() -> Result<Vec<u8>, String> {
     let path = key_path();
 
-    // 已存在文件：尝试解析 hex
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Some(bytes) = unhex(text.trim()) {
-            if bytes.len() == 32 {
-                return Ok(bytes);
-            }
-        }
-        // 文件存在但格式坏：不覆盖，返回错误让用户介入
-        return Err(format!(
-            "master.key exists but is malformed (expected 64-char hex of 32 bytes): {}",
-            path.display()
-        ));
-    }
+    load_or_create(
+        &path,
+        || std::fs::read_to_string(&path),
+        |text| {
+            use std::io::Write;
+            let dir = path.parent().expect("key path under data directory");
+            std::fs::create_dir_all(dir)?;
+            // NamedTempFile starts private (0600 on Unix). Publish only a complete
+            // file, without replacing one created by another init in the meantime.
+            let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+            tmp.write_all(text.as_bytes())?;
+            tmp.as_file().sync_all()?;
+            tmp.persist_noclobber(&path).map_err(|e| e.error)?;
+            Ok(())
+        },
+    )
+}
 
-    // 不存在：生成 + 写
+fn load_or_create(
+    path: &std::path::Path,
+    read: impl Fn() -> std::io::Result<String>,
+    publish: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<Vec<u8>, String> {
+    use std::io::ErrorKind;
+    let parse = |text: &str| {
+        unhex(text)
+            .filter(|bytes| bytes.len() == 32)
+            .ok_or_else(|| {
+                format!(
+                    "master.key exists but is malformed (expected 64-char hex of 32 bytes): {}",
+                    path.display()
+                )
+            })
+    };
+    match read() {
+        Ok(text) => return parse(&text),
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("read master.key: {e}")),
+    }
     let mut key = [0u8; 32];
     OsRng.fill_bytes(&mut key);
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("create data dir: {e}"))?;
-    }
-    std::fs::write(&path, hex(&key)).map_err(|e| format!("write master.key: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(&path, perms);
+    match publish(&hex(&key)) {
+        Ok(()) => Ok(key.to_vec()),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            parse(&read().map_err(|e| format!("reread master.key: {e}"))?)
         }
+        Err(e) => Err(format!("write master.key: {e}")),
     }
-    Ok(key.to_vec())
 }
 
 /// 密钥来源描述（用于 control 健康检查）。
@@ -112,6 +129,51 @@ mod tests {
     /// （含 files.rs 中的备份/恢复用例）共用 crate 级 `CWD_LOCK` 串行化。
     fn cwd_guard() -> std::sync::MutexGuard<'static, ()> {
         crate::CWD_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn read_failures_never_trigger_creation() {
+        use std::io::ErrorKind::{InvalidData, PermissionDenied};
+        for kind in [InvalidData, PermissionDenied] {
+            let wrote = std::cell::Cell::new(false);
+            let result = load_or_create(
+                "fixture".as_ref(),
+                || Err(kind.into()),
+                |_| {
+                    wrote.set(true);
+                    Ok(())
+                },
+            );
+            assert!(!wrote.get());
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
+    fn concurrent_creators_reuse_the_winner() {
+        use std::io::ErrorKind::{AlreadyExists, NotFound};
+        let published = std::sync::OnceLock::<String>::new();
+        let ready = std::sync::Barrier::new(2);
+        let create = || {
+            load_or_create(
+                "fixture".as_ref(),
+                || published.get().cloned().ok_or_else(|| NotFound.into()),
+                |text| {
+                    assert_eq!(text.len(), 64);
+                    ready.wait();
+                    published
+                        .set(text.to_owned())
+                        .map_err(|_| AlreadyExists.into())
+                },
+            )
+        };
+        std::thread::scope(|s| {
+            let other = s.spawn(create);
+            let a = create();
+            let b = other.join().unwrap();
+            assert!(a.is_ok() && b.is_ok());
+            assert!(a == b);
+        });
     }
 
     #[test]
