@@ -135,10 +135,13 @@ fn extract_pack_inner(
         unwrap_nested_tarball(&staging)?;
         progress.stage("validate");
         strip_junk(&staging)?;
-        let flattened = maybe_flatten(&staging)?;
         reject_escapes(&staging)?;
+        // Merge directly from the wrapper. Moving its children up in place
+        // can merge MyPack/MyPack into its own parent and then delete it.
+        let wrapper = pack_wrapper(&staging)?;
+        let flattened = wrapper.is_some();
         progress.stage("merge");
-        let files = merge_tree(&staging, workdir)?;
+        let files = merge_tree(wrapper.as_deref().unwrap_or(&staging), workdir)?;
         Ok(ExtractOut { flattened, files })
     })();
     let _ = fs::remove_dir_all(&staging);
@@ -253,7 +256,7 @@ fn unwrap_nested_tarball(dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn maybe_flatten(dest: &Path) -> anyhow::Result<bool> {
+fn pack_wrapper(dest: &Path) -> anyhow::Result<Option<PathBuf>> {
     let mut dirs = Vec::new();
     let mut files = Vec::new();
     for ent in fs::read_dir(dest)? {
@@ -268,47 +271,12 @@ fn maybe_flatten(dest: &Path) -> anyhow::Result<bool> {
         }
     }
     if dirs.len() != 1 || !files.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
-    let inner = &dirs[0];
-    let inner_name = file_name(inner).to_ascii_lowercase();
-    let flatten = looks_like_server_root(inner) || !DATA_DIR_NAMES.contains(&inner_name.as_str());
-    if !flatten {
-        return Ok(false);
-    }
-    hoist_children(inner, dest)?;
-    Ok(true)
-}
-
-fn hoist_children(inner: &Path, dest: &Path) -> anyhow::Result<()> {
-    for ent in fs::read_dir(inner)? {
-        let from = ent?.path();
-        let to = dest.join(from.file_name().unwrap_or_default());
-        if to.exists() {
-            if from.is_dir() && to.is_dir() {
-                merge_tree(&from, &to)?;
-                let _ = fs::remove_dir_all(&from);
-                continue;
-            }
-            if to.is_dir() {
-                fs::remove_dir_all(&to)?;
-            } else {
-                fs::remove_file(&to)?;
-            }
-        }
-        fs::rename(&from, &to).or_else(|_| -> anyhow::Result<()> {
-            if from.is_dir() {
-                merge_tree(&from, &to)?;
-                fs::remove_dir_all(&from)?;
-            } else {
-                fs::copy(&from, &to)?;
-                fs::remove_file(&from)?;
-            }
-            Ok(())
-        })?;
-    }
-    let _ = fs::remove_dir_all(inner);
-    Ok(())
+    let inner = dirs.remove(0);
+    let inner_name = file_name(&inner).to_ascii_lowercase();
+    let flatten = looks_like_server_root(&inner) || !DATA_DIR_NAMES.contains(&inner_name.as_str());
+    Ok(flatten.then_some(inner))
 }
 
 fn merge_tree(src: &Path, dst: &Path) -> anyhow::Result<u32> {
@@ -572,16 +540,40 @@ mod tests {
         assert!(parse_command_line("   ").is_err());
     }
 
+    #[tokio::test]
+    async fn imports_one_wrapper_even_when_names_repeat() {
+        use std::io::Write;
+        for (entry, target, flattened) in [
+            ("MyPack/Other/config/foo.txt", "Other/config/foo.txt", true),
+            ("plugins/x.jar", "plugins/x.jar", false),
+            (
+                "MyPack/MyPack/config/foo.txt",
+                "MyPack/config/foo.txt",
+                true,
+            ),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let archive = tmp.path().join("test.zip");
+            let dest = tmp.path().join("dest");
+            let mut zip = zip::ZipWriter::new(File::create(&archive).unwrap());
+            zip.start_file(entry, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"content").unwrap();
+            zip.finish().unwrap();
+            let result = extract_pack(&archive, &dest, "test.zip").await.unwrap();
+            assert_eq!(result.flattened, flattened);
+            assert_eq!(result.files, 1, "{entry}");
+            assert_eq!(fs::read(dest.join(target)).unwrap(), b"content");
+        }
+    }
+
     #[test]
     fn flattens_pack_root() {
         let root = std::env::temp_dir().join(format!("cocktail-flatten-{}", uuid::Uuid::new_v4()));
         let inner = root.join("MyPack");
         fs::create_dir_all(inner.join("plugins")).unwrap();
         fs::write(inner.join("server.jar"), b"jar").unwrap();
-        assert!(maybe_flatten(&root).unwrap());
-        assert!(root.join("server.jar").is_file());
-        assert!(root.join("plugins").is_dir());
-        assert!(!inner.exists());
+        assert_eq!(pack_wrapper(&root).unwrap(), Some(inner));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -590,7 +582,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("cocktail-plugins-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(root.join("plugins")).unwrap();
         fs::write(root.join("plugins").join("x.jar"), b"jar").unwrap();
-        assert!(!maybe_flatten(&root).unwrap());
+        assert!(pack_wrapper(&root).unwrap().is_none());
         assert!(root.join("plugins").join("x.jar").is_file());
         let _ = fs::remove_dir_all(&root);
     }
