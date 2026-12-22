@@ -6,7 +6,7 @@
 
 | 平台 | 产物 | 运行时形态 |
 |---|---|---|
-| Windows x64 / Linux x86_64 | Cocktail-install r3 管理的便携安装 | 前台、普通后台、Windows SCM 自动服务或 Linux systemd 用户服务 |
+| Windows x64 / Linux x86_64 | Cocktail-install r4 管理的便携安装 | 前台、普通后台、Windows SCM 自动服务或 Linux systemd 用户服务 |
 | Linux x86_64 | `.deb` / `.rpm` | detached：`cocktail-runtime.service` 常驻，`cocktail-control.service` 提供 API |
 | Windows | zip 便携包；MSI（可选产物） | embedded：control 以子进程方式拉起 `cocktail-init` |
 | 容器 | 无官方镜像（实例可用 Docker/Podman 运行，控制面本身不提供镜像） | — |
@@ -171,7 +171,7 @@ curl -fsS http://127.0.0.1:11011/api/v1/health
 
 ## 5. 环境变量全表
 
-Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方式请检查实际启动进程的环境。下表列出直接运行控制面的代码默认值。Cocktail-install r3 启动时依次使用进程的 `COCKTAIL_BIND`、安装根目录的 `cocktail.bind`、`127.0.0.1:11011`。
+Linux deb/rpm 系统服务读取 `/etc/cocktail/cocktail.env`。其他部署方式请检查实际启动进程的环境。下表列出直接运行控制面的代码默认值。Cocktail-install r4 启动时依次使用进程的 `COCKTAIL_BIND`、安装根目录的 `cocktail.bind`、`127.0.0.1:11011`。
 
 | 变量 | 默认 | 作用 |
 |---|---|---|
@@ -275,7 +275,7 @@ sudo tar -C / -czf "cocktail-$(date +%Y%m%d-%H%M%S).tar.gz" var/lib/cocktail etc
 
 ## 11. 日志与排障
 
-运行时按字节分块读取日志，单行超过 64 KiB 时截断并追加 `[truncated]`。插件宿主的 HTTP 请求响应体上限为 16 MiB，Spiget 图标直连下载上限为 2 MiB。Cocktail-install r3 接受的压缩包最大为 1 GiB，解压时最多 20,000 个条目，累计上限 2 GiB。Python 安装脚本的解压限制为 100,000 个条目和 4 GiB。
+运行时按字节分块读取日志，单行超过 64 KiB 时截断并追加 `[truncated]`。插件宿主的 HTTP 请求响应体上限为 16 MiB，Spiget 图标直连下载上限为 2 MiB。Cocktail-install r4 接受的压缩包最大为 1 GiB，解压时最多 20,000 个条目，累计上限 2 GiB。Python 安装脚本的解压限制为 100,000 个条目和 4 GiB。
 
 | 日志 | 位置 | 用途 |
 |---|---|---|

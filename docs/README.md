@@ -6,7 +6,7 @@
 |---|---|
 | 第一次启动并创建管理员 | [快速开始](../README.md#快速开始) |
 | 配置 PostgreSQL、SQLite 或 MySQL，验证主备切换 | [首次部署数据库与主备切换](operations.md#首次部署数据库与主备切换) |
-| 下载安装器、选择版本、切换语言 | [Cocktail-install r3](../Cocktail-install/README.md) |
+| 下载安装器、选择版本、切换语言 | [Cocktail-install r4](../Cocktail-install/README.md) |
 | 更改监听 IP 或端口、后台启停、Windows 自动服务、systemd 用户服务 | [网络与服务](../Cocktail-install/README.md#网络与服务) |
 | Linux deb/rpm 系统服务、迁移数据、升级和排障 | [运维手册](operations.md) |
 | 配置访问权限、会话、双因素认证和令牌 | [安全模型](security.md) |
