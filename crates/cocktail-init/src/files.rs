@@ -383,8 +383,7 @@ pub fn create_backup(instance_id: &str, workdir: &str) -> anyhow::Result<BackupI
         .join(instance_id);
     fs::create_dir_all(&dir)?;
     let dest = dir.join(&name);
-    zip_dir(Path::new(workdir), &dest)?;
-    let size = fs::metadata(&dest)?.len();
+    let size = publish_backup(&dest, |file| write_zip(Path::new(workdir), file))?;
     let created_at = file_created_at(&dest).unwrap_or_else(Utc::now);
     Ok(BackupInfo {
         id: name,
@@ -529,7 +528,13 @@ pub fn list_backups(instance_id: &str) -> anyhow::Result<Vec<BackupInfo>> {
         let ent = ent?;
         let path = ent.path();
         let name = ent.file_name().to_string_lossy().into_owned();
-        let meta = ent.metadata()?;
+        // A concurrent publish may rename the staging file before metadata().
+        let meta = match ent.metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name.starts_with(".backup-") => {
+                continue;
+            }
+            result => result?,
+        };
         let (is_backup, size) = if meta.is_file() && name.ends_with(".zip") {
             (true, meta.len())
         } else if meta.is_dir() {
@@ -690,8 +695,27 @@ pub fn unzip_archive(zip_path: &Path, dest: &Path) -> anyhow::Result<()> {
     unzip_to(zip_path, dest)
 }
 
+// Keep partial archives out of listing and retention, even if ZipWriter
+// finalizes an empty archive on drop after a source read error.
+fn publish_backup(
+    dest: &Path,
+    write: impl FnOnce(&mut File) -> anyhow::Result<()>,
+) -> anyhow::Result<u64> {
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".backup-")
+        .tempfile_in(dest.parent().unwrap())?;
+    write(tmp.as_file_mut())?;
+    tmp.as_file().sync_all()?;
+    let size = tmp.as_file().metadata()?.len();
+    tmp.persist_noclobber(dest)?;
+    Ok(size)
+}
+
 fn zip_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {
-    let file = File::create(dest)?;
+    write_zip(src, &mut File::create(dest)?)
+}
+
+fn write_zip(src: &Path, file: &mut File) -> anyhow::Result<()> {
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     add_dir_to_zip(&mut zip, src, src, opts)?;
@@ -700,7 +724,7 @@ fn zip_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {
 }
 
 fn add_dir_to_zip(
-    zip: &mut ZipWriter<File>,
+    zip: &mut ZipWriter<&mut File>,
     root: &Path,
     current: &Path,
     opts: SimpleFileOptions,
@@ -1185,9 +1209,11 @@ fn guess_version_from_logs(workdir: &str) -> Option<String> {
 
 pub fn write_mc_version_marker(workdir: &str, version: &str) -> anyhow::Result<()> {
     let path = Path::new(workdir).join("server.properties");
-    let mut lines: Vec<String> = fs::read_to_string(&path)
-        .map(|s| s.lines().map(|l| l.to_string()).collect())
-        .unwrap_or_default();
+    let mut lines: Vec<String> = match fs::read_to_string(&path) {
+        Ok(s) => s.lines().map(str::to_owned).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e.into()),
+    };
     lines.retain(|l| !l.trim_start().starts_with("cocktail-mc-version="));
     lines.push(format!("cocktail-mc-version={version}"));
     let mut out = lines.join(
@@ -1359,6 +1385,47 @@ mod tests {
         assert!(!skip_backup_rel("plugins/foo.jar"));
     }
 
+    #[test]
+    fn failed_backup_never_enters_retention() {
+        let (tmp, _cwd) = enter_temp();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(work.join("world")).unwrap();
+        fs::write(work.join("world/level.dat"), "good").unwrap();
+        let good = create_backup("inst", work.to_str().unwrap()).unwrap();
+        let original = fs::read(&good.path).unwrap();
+        assert!(create_backup("inst", "missing").is_err());
+        let dest = Path::new(&good.path);
+        assert!(
+            publish_backup(&dest.with_file_name("partial.zip"), |file| {
+                file.write_all(b"partial")?;
+                assert_eq!(list_backups("inst")?.len(), 1);
+                anyhow::bail!("interrupted")
+            })
+            .is_err()
+        );
+        assert!(publish_backup(dest, |file| write_zip(&work, file)).is_err());
+        assert_eq!(list_backups("inst").unwrap().len(), 1);
+        assert_eq!(prune_backups("inst", 1).unwrap(), 0);
+        assert_eq!(fs::read_dir("data/backups/inst").unwrap().count(), 1);
+        assert_eq!(fs::read(&good.path).unwrap(), original);
+    }
+
+    #[test]
+    fn version_marker_preserves_unreadable_properties() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        let props = tmp.path().join("server.properties");
+        write_mc_version_marker(dir, "1.20").unwrap();
+        write_mc_version_marker(dir, "1.21").unwrap();
+        assert_eq!(fs::read(&props).unwrap(), b"cocktail-mc-version=1.21\n");
+        let original = b"server-port=26666\n#\xff\n";
+        fs::write(&props, original).unwrap();
+        fs::write(tmp.path().join("paper-1.21.4.jar"), b"").unwrap();
+        let version = guess_mc_version(dir).unwrap();
+        assert!(write_mc_version_marker(dir, &version).is_err());
+        assert_eq!(fs::read(props).unwrap(), original);
+    }
+
     /// A-09 回归：同秒内连续两次备份（手动 + 计划任务 / 恢复前快照）不得互相覆盖。
     #[test]
     fn backup_ids_are_unique_within_the_same_second() {
@@ -1368,6 +1435,7 @@ mod tests {
         fs::write(work.join("world").join("level.dat"), "level").unwrap();
 
         let first = create_backup("inst", work.to_str().unwrap()).unwrap();
+        fs::write(work.join("world/level.dat"), "new").unwrap();
         let second = create_backup("inst", work.to_str().unwrap()).unwrap();
 
         assert_ne!(first.id, second.id);
@@ -1376,6 +1444,13 @@ mod tests {
         assert!(dir.join(&first.id).is_file());
         assert!(dir.join(&second.id).is_file());
         assert_eq!(list_backups("inst").unwrap().len(), 2);
+        for (id, expected) in [(first.id, "level"), (second.id, "new")] {
+            restore_backup("inst", &id, work.to_str().unwrap()).unwrap();
+            assert_eq!(
+                fs::read_to_string(work.join("world/level.dat")).unwrap(),
+                expected
+            );
+        }
     }
 
     /// 安全回归：backup_id 是 URL 路径参数（axum 会 percent-decode，`%2E%2E%2F`
