@@ -723,8 +723,8 @@ async fn install_forge(
     let java = installer_java(workdir, mc).await?;
     run_java_installer(&java, workdir, &installer, &["--installServer"]).await?;
     let _ = fs::remove_file(&installer);
-    detect_modloader_startup(Path::new(workdir)).ok_or_else(|| {
-        anyhow::anyhow!("forge installer finished but no server launch files were found")
+    installed_startup(Path::new(workdir), "minecraftforge/forge", &combo).ok_or_else(|| {
+        anyhow::anyhow!("forge installer finished but no launch files were found for {combo}")
     })
 }
 
@@ -844,25 +844,47 @@ async fn install_neoforge(
     let java = installer_java(workdir, mc).await?;
     run_java_installer(&java, workdir, &installer, &["--installServer"]).await?;
     let _ = fs::remove_file(&installer);
-    detect_modloader_startup(Path::new(workdir)).ok_or_else(|| {
-        anyhow::anyhow!("NeoForge installer finished but no server launch files were found")
+    installed_startup(Path::new(workdir), "neoforged/neoforge", &build).ok_or_else(|| {
+        anyhow::anyhow!("NeoForge installer finished but no launch files were found for {build}")
     })
 }
 
-/// 探测 workdir 下 modloader 的启动命令（neoforge/forge 26+ 走 args 文件，
-/// 否则扫描根 jar）。与 control 端 `instance/versions.rs` 实现保持一致；
-/// install_forge / install_neoforge 内部调用，不走 RPC（参照 java.rs
-/// 的 `apply_isolated_env` 范本：fs 逻辑两侧各留一份）。
+// Imports without a known loader retain the historical discovery order.
 pub(crate) fn detect_modloader_startup(workdir: &Path) -> Option<(String, Vec<String>)> {
+    modloader_startup(workdir, None)
+}
+
+fn installed_startup(workdir: &Path, artifact: &str, build: &str) -> Option<(String, Vec<String>)> {
+    modloader_startup(workdir, Some((artifact, build)))
+}
+
+fn modloader_startup(
+    workdir: &Path,
+    installed: Option<(&str, &str)>,
+) -> Option<(String, Vec<String>)> {
     let arg_name = if cfg!(windows) {
         "win_args.txt"
     } else {
         "unix_args.txt"
     };
     let mut args_files = Vec::new();
-    find_files(workdir, arg_name, 8, &mut args_files);
-    if args_files.is_empty() && cfg!(windows) {
-        find_files(workdir, "unix_args.txt", 8, &mut args_files);
+    // Filter before platform fallback: an old win_args.txt must not mask
+    // this build's unix_args.txt. Compare discovered paths, never open a
+    // caller-supplied build string as a path.
+    let mut found_args = false;
+    for name in [arg_name, "unix_args.txt"] {
+        find_files(workdir, name, 8, &mut args_files);
+        found_args |= !args_files.is_empty();
+        if let Some((artifact, build)) = installed {
+            let expected = format!("libraries/net/{artifact}/{build}/{name}");
+            args_files.retain(|p| pathdiff(workdir, p) == expected);
+        }
+        if !args_files.is_empty() || name == "unix_args.txt" {
+            break;
+        }
+    }
+    if found_args && args_files.is_empty() {
+        return None;
     }
     args_files.sort_by_key(|p| {
         let s = p.to_string_lossy().to_ascii_lowercase();
@@ -904,6 +926,42 @@ pub(crate) fn detect_modloader_startup(workdir: &Path) -> Option<(String, Vec<St
     jars.sort();
     let jar = jars.into_iter().next()?;
     Some(java_jar_startup(&jar))
+}
+
+#[test]
+fn installer_selects_only_the_requested_loader_arguments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    for (artifact, build) in [
+        ("minecraftforge/forge", "1.20.1-47.2.0"),
+        ("neoforged/neoforge", "21.10.123"),
+    ] {
+        let base = root.join("libraries/net").join(artifact);
+        let old = base.join("1.0");
+        let current = base.join(build);
+        std::fs::create_dir_all(&old).unwrap();
+        for name in ["win_args.txt", "unix_args.txt"] {
+            std::fs::write(old.join(name), "old").unwrap();
+        }
+        assert!(installed_startup(root, artifact, build).is_none());
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(current.join("unix_args.txt"), "current").unwrap();
+        let (_, args) = installed_startup(root, artifact, build).unwrap();
+        assert_eq!(
+            args[1],
+            format!("@libraries/net/{artifact}/{build}/unix_args.txt")
+        );
+        std::fs::write(current.join("win_args.txt"), "current").unwrap();
+        let (_, args) = installed_startup(root, artifact, build).unwrap();
+        let name = if cfg!(windows) {
+            "win_args.txt"
+        } else {
+            "unix_args.txt"
+        };
+        assert_eq!(args[1], format!("@libraries/net/{artifact}/{build}/{name}"));
+        assert!(installed_startup(root, artifact, "missing").is_none());
+        assert!(detect_modloader_startup(root).is_some());
+    }
 }
 
 fn pathdiff(base: &Path, file: &Path) -> String {
