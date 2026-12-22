@@ -213,16 +213,6 @@ pub async fn docker_container_running(name: &str, engine: RuntimeKind) -> anyhow
     )
     .await
 }
-pub async fn docker_container_pid(name: &str, engine: RuntimeKind) -> anyhow::Result<Option<u32>> {
-    runtime::call(
-        "container.pid",
-        ContainerRequest {
-            engine,
-            name: name.into(),
-        },
-    )
-    .await
-}
 
 pub(crate) async fn lookup(instance_id: &str) -> anyhow::Result<Option<HandleInfo>> {
     runtime::call(

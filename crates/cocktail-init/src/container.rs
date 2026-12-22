@@ -72,9 +72,10 @@ pub async fn spawn_docker_instance(
     process::adopt_running(
         instance_id,
         handle.pid,
+        None,
         workdir,
         events,
-        Some((name, rt)),
+        Some((name, handle.id, rt)),
         false,
         port,
     )

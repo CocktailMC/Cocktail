@@ -867,14 +867,13 @@ pub async fn reattach_running(state: &std::sync::Arc<AppState>) {
         let adopted = match runtime {
             RuntimeKind::Docker | RuntimeKind::Podman => {
                 if let Some(name) = container.clone() {
-                    if let Some(pid) = process::docker_container_pid(&name, runtime)
-                        .await
-                        .unwrap_or(None)
-                    {
+                    // The runtime identifies a live container by engine and name.
+                    // Docker Desktop and rootless engines may not expose a host PID.
+                    if alive {
                         match process::adopt_running(
                             id.clone(),
-                            pid,
-                            start,
+                            0,
+                            None,
                             workdir,
                             state.events.clone(),
                             Some((name, runtime)),

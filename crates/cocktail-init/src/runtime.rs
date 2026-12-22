@@ -60,6 +60,7 @@ pub struct ContainerSpawnSpec {
 
 #[derive(Debug, Clone)]
 pub struct SpawnedContainer {
+    pub id: String,
     pub pid: u32,
 }
 
@@ -326,7 +327,10 @@ impl ContainerRuntime {
             return Err(e);
         }
 
-        Ok(SpawnedContainer { pid: 0 })
+        Ok(SpawnedContainer {
+            id: created.id,
+            pid: 0,
+        })
     }
 
     /// Container PIDs belong to the engine, not the Windows host. Disable the

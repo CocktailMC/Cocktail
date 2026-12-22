@@ -52,8 +52,40 @@ struct UnitContainerExec {
 struct Entry {
     engine: cocktail_shared::model::RuntimeKind,
     info: HandleInfo,
-    handle: Option<process::ProcessHandle>,
+    workdir: std::path::PathBuf,
+    handle: process::ProcessHandle,
     done: watch::Sender<bool>,
+}
+
+fn directory_identity(path: &str) -> std::path::PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.into())
+}
+
+impl Entry {
+    fn stopping(&self) -> bool {
+        self.done.receiver_count() > 0
+    }
+
+    fn matches_adoption(
+        &self,
+        engine: cocktail_shared::model::RuntimeKind,
+        pid: u32,
+        start: Option<u64>,
+        container: Option<&str>,
+        workdir: &str,
+    ) -> bool {
+        if self.engine != engine || self.info.container_name.as_deref() != container {
+            return false;
+        }
+        // Engine PIDs may change or be unavailable, and never identify a host process.
+        if container.is_some() {
+            return true;
+        }
+        let requested = directory_identity(workdir);
+        let same_dir = self.workdir == requested
+            || (cfg!(windows) && crate::wincompat::paths_equal(&self.workdir, &requested));
+        same_dir && self.info.child_id == pid && (start.is_none() || self.info.start_time == start)
+    }
 }
 
 pub struct Registry {
@@ -135,16 +167,16 @@ impl Registry {
                 ..
             } = &kind
             {
-                anyhow::ensure!(entry.handle.is_some(), "instance is stopping");
+                anyhow::ensure!(!entry.stopping(), "instance is stopping");
                 anyhow::ensure!(
-                    entry.engine == *engine
-                        && entry.info.child_id == *pid
-                        && entry.info.container_name == *container_name,
+                    entry.matches_adoption(
+                        *engine,
+                        *pid,
+                        *expected_start,
+                        container_name.as_deref(),
+                        &workdir
+                    ),
                     "managed instance identity mismatch"
-                );
-                anyhow::ensure!(
-                    expected_start.is_none() || entry.info.start_time == *expected_start,
-                    "managed instance start time mismatch"
                 );
                 return Ok(entry.info.clone());
             }
@@ -177,6 +209,7 @@ impl Registry {
             LaunchKind::Container { engine, .. } | LaunchKind::Adopt { engine, .. } => *engine,
             LaunchKind::Process { .. } => Default::default(),
         };
+        let registered_dir = workdir.clone();
         let mut container_runtime = None;
         let handle = match kind {
             LaunchKind::Process {
@@ -228,19 +261,18 @@ impl Registry {
             } => {
                 let container = if let Some(name) = container_name {
                     let rt = crate::runtime::instance_engine(engine).await?;
-                    anyhow::ensure!(rt.running(&name).await, "container is not running");
+                    let Some((id, true)) = rt.inspect_unit(&name).await? else {
+                        anyhow::bail!("container is not running");
+                    };
                     container_runtime = Some(rt.clone());
-                    Some((name, rt))
+                    Some((name, id, rt))
                 } else {
-                    anyhow::ensure!(
-                        process::process_matches(pid, expected_start, &workdir),
-                        "process identity changed"
-                    );
                     None
                 };
                 process::adopt_running(
                     instance_id.clone(),
                     pid,
+                    expected_start,
                     workdir,
                     events,
                     container,
@@ -264,7 +296,8 @@ impl Registry {
             Entry {
                 engine,
                 info: info.clone(),
-                handle: Some(handle),
+                workdir: directory_identity(&registered_dir),
+                handle,
                 done,
             },
         );
@@ -297,7 +330,7 @@ impl Registry {
                         // Release a stopped container's name before forwarding the terminal
                         // event. Never force-remove a running or newly replaced container.
                         if let (Some(name), Some(rt)) =
-                            (&entry.info.container_name, &container_runtime)
+                            (&entry.handle.container_id, &container_runtime)
                         {
                             rt.forget_stdin_attach(name).await;
                             let cleanup = match rt.inspect_unit(name).await {
@@ -330,12 +363,15 @@ impl Registry {
 
     pub async fn stop(&self, request: StopRequest) -> anyhow::Result<()> {
         let (handle, mut done) = {
-            let mut entries = self.entries.lock().await;
+            let entries = self.entries.lock().await;
             let entry = entries
-                .values_mut()
+                .values()
                 .find(|e| e.info.token == request.token)
                 .ok_or_else(|| anyhow::anyhow!("runtime handle expired"))?;
-            (entry.handle.take(), entry.done.subscribe())
+            // The first waiter dispatches the request. A timeout or cancellation
+            // drops its subscription, leaving the handle available for retry.
+            let dispatch = (!entry.stopping()).then(|| entry.handle.clone());
+            (dispatch, entry.done.subscribe())
         };
         if let Some(handle) = handle {
             handle.stop(request.mode).await;
@@ -357,11 +393,8 @@ impl Registry {
             .values()
             .find(|e| e.info.token == request.token)
             .ok_or_else(|| anyhow::anyhow!("runtime handle expired"))?;
-        let handle = entry
-            .handle
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("instance is stopping"))?
-            .clone();
+        anyhow::ensure!(!entry.stopping(), "instance is stopping");
+        let handle = entry.handle.clone();
         drop(entries);
         handle.send_command(request.command).await
     }
@@ -629,19 +662,146 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn managed_container_matches_engine_and_name_without_host_pid() {
+        use cocktail_shared::model::RuntimeKind::{Docker, Podman};
+        let registry = Registry::new();
+        let dir = tempfile::tempdir().unwrap();
+        let first = registry.launch(demo("engine", dir.path())).await.unwrap();
+        {
+            let mut entries = registry.entries.lock().await;
+            let entry = entries.get_mut("engine").unwrap();
+            entry.engine = Docker;
+            entry.info.container_name = Some("sample".into());
+        }
+        for (engine, name, pid, ok) in [
+            (Docker, "sample", 123, true),
+            (Docker, "sample", 0, true),
+            (Podman, "sample", 0, false),
+            (Docker, "other", 123, false),
+        ] {
+            let mut request = demo("engine", dir.path());
+            request.kind = LaunchKind::Adopt {
+                pid,
+                expected_start: None,
+                engine,
+                container_name: Some(name.into()),
+                reattached: true,
+            };
+            let result = registry.launch(request).await;
+            assert_eq!(result.is_ok(), ok);
+            if let Ok(info) = result {
+                assert_eq!(info.token, first.token);
+                assert_eq!(info.child_id, 0);
+            }
+        }
+        registry
+            .stop(StopRequest {
+                token: first.token,
+                mode: StopMode::Force,
+            })
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unconfirmed_stop_blocks_restore_and_allows_retry() {
+        let registry = Registry::new();
+        let mut events = registry.subscribe();
+        let dir = tempfile::tempdir().unwrap();
+        let first = registry.launch(demo("slow", dir.path())).await.unwrap();
+        let (mut stops, original) = registry
+            .entries
+            .lock()
+            .await
+            .get_mut("slow")
+            .unwrap()
+            .handle
+            .intercept_stops();
+        let stop = |mode| {
+            registry.stop(StopRequest {
+                token: first.token.clone(),
+                mode,
+            })
+        };
+        // Consume a stop without confirming exit, as after an engine error.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), stop(StopMode::Graceful))
+                .await
+                .is_err()
+        );
+        assert!(matches!(stops.try_recv(), Ok(StopMode::Graceful)));
+        assert!(registry.reserve_restore("slow").await.is_err());
+        assert_eq!(registry.lookup("slow").await.unwrap().token, first.token);
+        let (a, b, ()) = tokio::join!(stop(StopMode::Force), stop(StopMode::Force), async {
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(2), stops.recv()).await,
+                Ok(Some(StopMode::Force))
+            ));
+            assert!(stops.try_recv().is_err());
+            assert!(registry.reserve_restore("slow").await.is_err());
+            original.stop(StopMode::Force).await;
+        });
+        a.unwrap();
+        b.unwrap();
+        assert!(registry.reserve_restore("slow").await.is_ok());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while !matches!(
+                events.recv().await.unwrap().event,
+                InstanceEvent::StatusChanged {
+                    status: InstanceStatus::Stopped,
+                    ..
+                }
+            ) {}
+        })
+        .await
+        .unwrap();
+        assert!(events.try_recv().is_err());
+    }
+
+    #[tokio::test]
     async fn adoption_reuses_monitors_and_rejects_wrong_identity() {
         let registry = Registry::new();
         let dir = tempfile::tempdir().unwrap();
         let first = registry.launch(demo("adopt", dir.path())).await.unwrap();
-        let mut request = demo("adopt", dir.path());
-        request.kind = LaunchKind::Adopt {
-            pid: first.child_id,
-            expected_start: first.start_time,
-            engine: Default::default(),
-            container_name: None,
-            reattached: true,
+        let adopt = |path: &std::path::Path, expected_start| {
+            let mut request = demo("adopt", path);
+            request.kind = LaunchKind::Adopt {
+                pid: first.child_id,
+                expected_start,
+                engine: Default::default(),
+                container_name: None,
+                reattached: true,
+            };
+            request
         };
-        let adopted = registry.launch(request).await.unwrap();
+        let adopted = registry
+            .launch(adopt(dir.path(), first.start_time))
+            .await
+            .unwrap();
+        assert_eq!(
+            registry
+                .launch(adopt(&dir.path().join("."), first.start_time))
+                .await
+                .unwrap()
+                .token,
+            first.token
+        );
+        assert!(
+            registry
+                .launch(adopt(
+                    dir.path(),
+                    Some(first.start_time.unwrap_or_default() + 1)
+                ))
+                .await
+                .is_err()
+        );
+        let other = tempfile::tempdir().unwrap();
+        assert!(
+            registry
+                .launch(adopt(other.path(), first.start_time))
+                .await
+                .is_err()
+        );
         assert_eq!(adopted.token, first.token);
         let mut wrong_engine = demo("adopt", dir.path());
         wrong_engine.kind = LaunchKind::Adopt {

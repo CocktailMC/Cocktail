@@ -29,9 +29,18 @@ pub struct ProcessHandle {
     cmd_tx: mpsc::Sender<String>,
 
     pub container_name: Option<String>,
+    pub(crate) container_id: Option<String>,
 }
 
 impl ProcessHandle {
+    #[cfg(test)]
+    pub(crate) fn intercept_stops(&mut self) -> (mpsc::Receiver<StopMode>, Self) {
+        let original = self.clone();
+        let (tx, rx) = mpsc::channel(1);
+        self.stop_tx = tx;
+        (rx, original)
+    }
+
     pub async fn stop(self, mode: StopMode) {
         let _ = tokio::time::timeout(Duration::from_secs(5), self.stop_tx.send(mode)).await;
     }
@@ -214,6 +223,7 @@ async fn attach_child(
         stop_tx,
         cmd_tx,
         container_name,
+        container_id: None,
     })
 }
 
@@ -351,6 +361,7 @@ async fn spawn_demo(
         stop_tx,
         cmd_tx,
         container_name: None,
+        container_id: None,
     })
 }
 
@@ -606,19 +617,33 @@ async fn supervise(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn adopt_running(
     instance_id: String,
     pid: u32,
+    expected_start: Option<u64>,
     workdir: String,
     events: broadcast::Sender<InstanceEvent>,
-    container: Option<(String, Arc<super::runtime::ContainerRuntime>)>,
+    container: Option<(String, String, Arc<super::runtime::ContainerRuntime>)>,
     reattached: bool,
     port: u16,
 ) -> anyhow::Result<ProcessHandle> {
-    let container_name = container.as_ref().map(|(name, _)| name.clone());
-    if container_name.is_none() && (pid == 0 || !pid_is_alive(pid)) {
-        anyhow::bail!("process {pid} is not running");
-    }
+    // Keep the name for the public handle, but pin all engine operations to the
+    // original ID so a replacement with the same name cannot receive commands.
+    let container_name = container.as_ref().map(|(name, _, _)| name.clone());
+    let container = container.map(|(_, id, rt)| (id, rt));
+    let container_id = container.as_ref().map(|(id, _)| id.clone());
+    let (pid, adopted_start) = if container.is_some() {
+        (0, None)
+    } else {
+        let (start, cwd) =
+            process_snapshot(pid).ok_or_else(|| anyhow::anyhow!("process {pid} is not running"))?;
+        anyhow::ensure!(
+            snapshot_matches(start, cwd, expected_start, &workdir),
+            "process identity changed"
+        );
+        (pid, Some(start))
+    };
 
     // 容器实例 spawn / adopt 两条路径都会经过这里：预建立 stdin attach，
     // 让控制台命令与优雅停止直接复用命令通道（失败不致命，写入时会重试）。
@@ -721,9 +746,13 @@ pub async fn adopt_running(
                 },
             });
         }
+        let mut requested = false;
+        let still_owned =
+            || process_snapshot(pid).is_some_and(|(start, _)| Some(start) == adopted_start);
         loop {
             tokio::select! {
                 Some(mode) = stop_rx.recv() => {
+                    requested = true;
                     if let Some((name, rt)) = &container {
                         if matches!(mode, StopMode::Graceful) {
                             match tokio::time::timeout(Duration::from_secs(32), rt.stop_instance(name)).await {
@@ -741,29 +770,24 @@ pub async fn adopt_running(
                             warn!(%name, "container stop not confirmed");
                             continue;
                         }
-                        rt.forget_stdin_attach(name).await;
-                    } else {
-                        match mode {
-                            StopMode::Graceful => {
-                                request_graceful_stop(None, fifo_file.as_ref(), None).await;
-                                if !wait_pid_exit(pid, Duration::from_secs(30)).await {
-                                    warn!(%id_sup, pid, "graceful stop timed out; force killing");
-                                    let _ = events_sup.send(InstanceEvent::Log {
-                                        instance_id: id_sup.clone(),
-                                        line: LogLine {
-                                            ts: Utc::now(),
-                                            stream: "system".into(),
-                                            line: "优雅停止超时（30s），已强制停止进程".into(),
-                                        },
-                                    });
-                                    force_kill(pid, None).await;
-                                    let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
-                                }
+                    } else if still_owned() {
+                        if matches!(mode, StopMode::Graceful) {
+                            request_graceful_stop(None, fifo_file.as_ref(), None).await;
+                            if !wait_for_exit(&still_owned, Duration::from_secs(30)).await {
+                                warn!(%id_sup, pid, "graceful stop timed out; requesting force stop");
+                                let _ = events_sup.send(InstanceEvent::Log {
+                                    instance_id: id_sup.clone(),
+                                    line: LogLine {
+                                        ts: Utc::now(),
+                                        stream: "system".into(),
+                                        line: "优雅停止超时（30s），尝试强制停止进程".into(),
+                                    },
+                                });
                             }
-                            StopMode::Force => {
-                                force_kill(pid, None).await;
-                                let _ = wait_pid_exit(pid, Duration::from_secs(5)).await;
-                            }
+                        }
+                        if !force_and_confirm(&still_owned, || force_kill(pid, None), Duration::from_secs(5)).await {
+                            warn!(%id_sup, pid, "process stop not confirmed");
+                            continue;
                         }
                     }
                     let _ = stop_metrics_tx.send(()).await;
@@ -784,7 +808,7 @@ pub async fn adopt_running(
                             Err(_) => continue,
                         }
                     } else {
-                        pid_is_alive(pid)
+                        still_owned()
                     };
                     if !alive {
                         let _ = stop_metrics_tx.send(()).await;
@@ -792,8 +816,8 @@ pub async fn adopt_running(
                         let _ = stop_latest_tx.send(()).await;
                         let _ = events_sup.send(InstanceEvent::StatusChanged {
                             instance_id: id_sup,
-                            // A requested stop returns through the stop_rx branch above.
-                            status: if container.is_some() { InstanceStatus::Crashed } else { InstanceStatus::Stopped },
+                            // The engine can confirm exit after the stop RPC times out.
+                            status: if container.is_some() && !requested { InstanceStatus::Crashed } else { InstanceStatus::Stopped },
                             at: Utc::now(),
                         });
                         break;
@@ -817,6 +841,7 @@ pub async fn adopt_running(
     info!(pid, "instance process adopted");
     Ok(ProcessHandle {
         child_id: pid,
+        container_id,
         reattached,
         stop_tx,
         cmd_tx,
@@ -839,6 +864,15 @@ pub fn process_matches(pid: u32, expected_start: Option<u64>, workdir: &str) -> 
     let Some((start, cwd)) = process_snapshot(pid) else {
         return false;
     };
+    snapshot_matches(start, cwd, expected_start, workdir)
+}
+
+fn snapshot_matches(
+    start: u64,
+    cwd: Option<std::path::PathBuf>,
+    expected_start: Option<u64>,
+    workdir: &str,
+) -> bool {
     if let Some(expected) = expected_start {
         if expected > 0 && start.abs_diff(expected) > 2 {
             return false;
@@ -860,15 +894,28 @@ pub fn pid_is_alive(pid: u32) -> bool {
     process_snapshot(pid).is_some()
 }
 
-async fn wait_pid_exit(pid: u32, timeout: Duration) -> bool {
+async fn force_and_confirm<F: std::future::Future<Output = ()>>(
+    alive: &impl Fn() -> bool,
+    kill: impl FnOnce() -> F,
+    timeout: Duration,
+) -> bool {
+    // Recheck the adopted start time after the graceful wait, before signalling a PID.
+    if !alive() {
+        return true;
+    }
+    kill().await;
+    wait_for_exit(alive, timeout).await
+}
+
+async fn wait_for_exit(alive: &impl Fn() -> bool, timeout: Duration) -> bool {
     let start = tokio::time::Instant::now();
     while start.elapsed() < timeout {
-        if !pid_is_alive(pid) {
+        if !alive() {
             return true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    !pid_is_alive(pid)
+    !alive()
 }
 
 #[cfg(unix)]
@@ -1240,6 +1287,26 @@ async fn metric_ticker(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn force_requires_exit_and_skips_reused_pid() {
+        use std::{cell::Cell, time::Duration};
+        let start = Cell::new(Some(100));
+        let owned = || start.get() == Some(100);
+        assert!(!super::force_and_confirm(&owned, || async {}, Duration::ZERO).await);
+        assert!(
+            super::force_and_confirm(&owned, || async { start.set(None) }, Duration::ZERO).await
+        );
+        start.set(Some(101));
+        assert!(
+            super::force_and_confirm(
+                &owned,
+                || async { panic!("replacement signalled") },
+                Duration::ZERO
+            )
+            .await
+        );
+    }
+
     #[test]
     fn log_buffer_bounds_and_preserves_split_utf8() {
         let mut buf = super::LogBuffer::default();
