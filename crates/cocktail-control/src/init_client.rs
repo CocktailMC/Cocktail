@@ -222,16 +222,9 @@ impl InitClient {
             | "archive.extract_pack" => 1800,
             _ => 30,
         };
-        // A restore may take arbitrarily long on large worlds. Releasing the
-        // caller's lifecycle lock on a timeout while init is still replacing
-        // the world would allow a new launch into partially restored data.
-        let response = if matches!(
-            method,
-            "files.restore_backup"
-                | "files.extract_zip_from_transfer"
-                | "versions.download_and_install"
-                | "archive.extract_pack"
-        ) {
+        // Do not release a lifecycle lock while init is still replacing
+        // the world or installing files into the instance (including Java).
+        let response = if wait_for_completion(method) {
             Ok(rx.await)
         } else {
             tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), rx).await
@@ -403,6 +396,18 @@ fn hex_digit(b: u8) -> io::Result<u8> {
     }
 }
 
+fn wait_for_completion(method: &str) -> bool {
+    matches!(
+        method,
+        "files.restore_backup"
+            | "files.extract_zip_from_transfer"
+            | "versions.download_and_install"
+            | "archive.extract_pack"
+            | "java.ensure_for_spec"
+            | "java.ensure_instance_jre"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,6 +480,19 @@ mod tests {
             classify_frame(&v(r#"{"method":"m","error":{"code":1}}"#)),
             FrameKind::Invalid
         );
+    }
+
+    #[test]
+    fn instance_writes_wait_for_completion() {
+        for method in [
+            "java.ensure_for_spec",
+            "java.ensure_instance_jre",
+            "files.restore_backup",
+        ] {
+            assert!(wait_for_completion(method));
+        }
+        assert!(!wait_for_completion("runtime.info"));
+        assert!(!wait_for_completion("java.inventory"));
     }
 
     #[test]
