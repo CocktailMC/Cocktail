@@ -617,7 +617,8 @@ pub fn create_generic(
         .clone()
         .filter(|n| !n.trim().is_empty())
         .unwrap_or_else(|| "local".into());
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO units
             (id, kind, name, spec, desired, generation, node_id, driver, labels, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?9)",
@@ -633,37 +634,31 @@ pub fn create_generic(
             &now,
         ],
     )?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO unit_state (unit_id, active_state, sub_state, healthy, observed_at, last_error)
          VALUES (?1, 'inactive', 'dead', NULL, ?2, NULL)
          ON CONFLICT(unit_id) DO NOTHING",
         params![&id, &now],
     )?;
-    get(conn, &id)?.ok_or_else(|| anyhow::anyhow!("unit disappeared after create"))
+    let unit = get(&tx, &id)?.ok_or_else(|| anyhow::anyhow!("unit disappeared after create"))?;
+    tx.commit()?;
+    Ok(unit)
 }
 
 pub fn update_generic(
     conn: &Connection,
-    id: &str,
+    current: &UnitView,
     name: Option<&str>,
-    spec: Option<&cocktail_unit::UnitSpec>,
-    labels: Option<&std::collections::BTreeMap<String, String>>,
+    next: &cocktail_unit::UnitSpec,
 ) -> anyhow::Result<UnitView> {
-    let current = get(conn, id)?.ok_or_else(|| anyhow::anyhow!("unit not found"))?;
+    let id = &current.id;
     anyhow::ensure!(is_generic(id), "unit {id} is managed by an adapter");
-    let mut next = match spec {
-        Some(spec) => spec.clone(),
-        None => generic_spec(&current)?,
-    };
-    if let Some(labels) = labels {
-        next.labels = labels.clone();
-    }
     let name = name.unwrap_or(&current.name).to_string();
     let now = Utc::now().to_rfc3339();
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE units SET name = ?1, spec = ?2, desired = ?3, driver = ?4,
             labels = ?5, node_id = ?6, generation = generation + 1, updated_at = ?7
-         WHERE id = ?8",
+         WHERE id = ?8 AND generation = ?9",
         params![
             &name,
             serde_json::to_string(&next)?,
@@ -673,8 +668,13 @@ pub fn update_generic(
             next.placement.node.as_deref().unwrap_or("local"),
             &now,
             id,
+            current.generation,
         ],
     )?;
+    anyhow::ensure!(
+        changed == 1,
+        "unit {id} changed before update; reload and retry"
+    );
     get(conn, id)?.ok_or_else(|| anyhow::anyhow!("unit disappeared after update"))
 }
 

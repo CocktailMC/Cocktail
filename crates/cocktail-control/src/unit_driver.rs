@@ -1125,7 +1125,7 @@ async fn reconcile_process(
                 );
                 note_active(&unit.id);
             } else {
-                let _ = apply_desired(
+                let _ = apply_desired_locked(
                     state,
                     &unit.id,
                     DesiredState::Inactive,
@@ -1183,7 +1183,7 @@ async fn reconcile_process(
     } else {
         match adopt_existing(state, unit, cfg, &workdir).await {
             Ok(Some(_)) => {
-                let _ = apply_desired(
+                let _ = apply_desired_locked(
                     state,
                     &unit.id,
                     DesiredState::Inactive,
@@ -1258,7 +1258,7 @@ async fn reconcile_container(
             );
             note_active(&unit.id);
         } else {
-            let _ = apply_desired(
+            let _ = apply_desired_locked(
                 state,
                 &unit.id,
                 DesiredState::Inactive,
@@ -1276,7 +1276,7 @@ async fn reconcile_container(
             emit_unit_event(state, &unit.id, format!("[restart] attempt failed: {e}"));
         }
     } else if status.exists {
-        let _ = apply_desired(
+        let _ = apply_desired_locked(
             state,
             &unit.id,
             DesiredState::Inactive,
@@ -1693,6 +1693,73 @@ mod tests {
             restart: Default::default(),
             labels: BTreeMap::new(),
             driver_spec,
+        }
+    }
+
+    #[tokio::test]
+    async fn generic_unit_rejects_partial_create_and_stale_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(&tmp.path().join("test.db")).await;
+        let conn = state.db.try_conn().unwrap();
+        let mut cfg = spec(UnitKind::Service, "process", json!({"command":"unused"}));
+        cfg.desired = DesiredState::Active;
+        conn.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON unit_state BEGIN SELECT RAISE(ABORT,'reject'); END;").unwrap();
+        assert!(units::create_generic(&conn, "partial", &cfg).is_err());
+        assert!(units::generic_units(&conn).unwrap().is_empty());
+        conn.execute_batch("DROP TRIGGER reject").unwrap();
+        cfg.desired = DesiredState::Inactive;
+        let old = units::create_generic(&conn, "before", &cfg).unwrap();
+        assert!(old.state.is_some());
+        let mut current = units::get(&conn, &old.id).unwrap().unwrap();
+        units::set_desired(&conn, &mut current, DesiredState::Active).unwrap();
+        assert!(units::update_generic(&conn, &old, Some("stale"), &cfg).is_err());
+        let saved = units::get(&conn, &old.id).unwrap().unwrap();
+        assert_eq!(saved.desired, "active");
+        assert_eq!(saved.name, "before");
+        assert_eq!(saved.generation, current.generation);
+        let next = units::generic_spec(&saved).unwrap();
+        assert_eq!(
+            units::update_generic(&conn, &saved, Some("after"), &next)
+                .unwrap()
+                .name,
+            "after"
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_stops_live_inactive_unit_without_relocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(&tmp.path().join("test.db")).await;
+        let cfg = spec(UnitKind::Service, "process", json!({"command":"unused"}));
+        let id = units::create_generic(&state.db.try_conn().unwrap(), "inactive", &cfg)
+            .unwrap()
+            .id;
+        let handle = Arc::new(
+            process::spawn_instance(
+                safe_instance_id(&id),
+                tmp.path().to_string_lossy().into_owned(),
+                None,
+                vec![],
+                512,
+                0,
+                state.events.clone(),
+            )
+            .await
+            .unwrap(),
+        );
+        assert!(handle.available().await);
+        state
+            .unit_runtime
+            .write()
+            .await
+            .insert(id.clone(), handle.clone());
+        for _ in 0..2 {
+            tokio::time::timeout(Duration::from_secs(3), reconcile(&state))
+                .await
+                .unwrap();
+            assert!(state.lifecycle_lock(&id).try_lock_owned().is_ok());
+            assert!(!state.unit_runtime.read().await.contains_key(&id));
+            assert!(!handle.available().await);
         }
     }
 

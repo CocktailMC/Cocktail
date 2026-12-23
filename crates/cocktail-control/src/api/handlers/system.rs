@@ -360,7 +360,7 @@ pub async fn update_unit(
         .filter(|n| !n.is_empty());
     let updated = {
         let conn = db_conn(&state)?;
-        units::update_generic(&conn, &id, name, Some(&next), None)
+        units::update_generic(&conn, &current, name, &next)
             .map_err(|err| bad_request(err.to_string()))?
     };
     crate::util::audit(
