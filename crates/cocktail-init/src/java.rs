@@ -399,6 +399,24 @@ pub async fn ensure_for_spec(
     ensure_instance_jre(workdir, java_major, mc_version).await
 }
 
+// A disconnected RPC may leave its blocking copy running. Serialize retries for
+// the same instance without holding the template installer lock across copies.
+fn instance_jre_lock(work: &Path) -> std::sync::Arc<Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Weak};
+    type Locks = HashMap<PathBuf, Weak<Mutex<()>>>;
+    static LOCKS: LazyLock<std::sync::Mutex<Locks>> = LazyLock::new(Default::default);
+    let key = work.canonicalize().unwrap_or_else(|_| work.to_owned());
+    let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    locks.retain(|_, lock| lock.strong_count() != 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
+
 pub async fn ensure_instance_jre(
     workdir: &str,
     java_major: Option<u32>,
@@ -408,6 +426,7 @@ pub async fn ensure_instance_jre(
 
     let work = std::path::absolute(workdir)
         .with_context(|| format!("resolve instance directory {workdir}"))?;
+    let guard = instance_jre_lock(&work).lock_owned().await;
     let dest = instance_jre_home(&work);
     if let Some(bin) = locate_java(&dest) {
         let cached_major = major_from_home(&dest);
@@ -478,11 +497,13 @@ pub async fn ensure_instance_jre(
     tracing::info!(workdir, major, "copying instance JRE from template");
     let src = template_home.clone();
     let dst = dest.clone();
-    tokio::task::spawn_blocking(move || {
+    // Keep ownership inside the non-cancellable task, then through validation and metadata.
+    let _guard = tokio::task::spawn_blocking(move || {
         if dst.exists() {
             fs::remove_dir_all(&dst)?;
         }
-        copy_dir(&src, &dst)
+        copy_dir(&src, &dst)?;
+        Ok::<_, anyhow::Error>(guard)
     })
     .await
     .map_err(|e| anyhow::anyhow!("复制实例 JRE 任务失败：{e}"))?
@@ -1077,6 +1098,31 @@ fn java_prop_path(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn instance_jre_retry_waits_for_detached_writer_only_on_same_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path();
+        let guard = instance_jre_lock(path).lock_owned().await;
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let task = tokio::task::spawn_blocking(move || {
+            started.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            guard
+        });
+        ready.await.unwrap();
+        drop(task);
+        let other = path.join("other");
+        fs::create_dir(&other).unwrap();
+        assert!(instance_jre_lock(&other).try_lock_owned().is_ok());
+        assert!(instance_jre_lock(&path.join(".")).try_lock_owned().is_err());
+        release.send(()).unwrap();
+        let _retry =
+            tokio::time::timeout(Duration::from_secs(2), instance_jre_lock(path).lock_owned())
+                .await
+                .unwrap();
+    }
 
     #[tokio::test]
     async fn cached_instance_jre_returns_absolute_path() {
