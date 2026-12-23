@@ -293,6 +293,21 @@ impl AppState {
         Ok(result)
     }
 
+    pub(crate) async fn insert_instance(&self, instance: Instance) -> anyhow::Result<()> {
+        let _persist = self.persist_lock.lock().await;
+        let mut instances = self.instances.write().await;
+        anyhow::ensure!(!instances.contains_key(&instance.id), "duplicate instance");
+        let schedules = self.schedules.read().await;
+        let next = instances
+            .values()
+            .chain(std::iter::once(&instance))
+            .map(Instance::persist_snapshot)
+            .collect();
+        self.commit_snapshot(next, &schedules)?;
+        instances.insert(instance.id.clone(), instance);
+        Ok(())
+    }
+
     pub(crate) async fn remove_instance_and_schedules(&self, id: &str) -> anyhow::Result<()> {
         let _persist = self.persist_lock.lock().await;
         let mut instances = self.instances.write().await;

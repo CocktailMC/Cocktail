@@ -11,7 +11,10 @@ use crate::instance::{InstanceEvent, InstanceSpec, InstanceStatus, RuntimeKind, 
 use crate::proto::{AgentDown, AgentUp, ApplyInstance};
 use crate::util;
 
+type Events = broadcast::Sender<(uuid::Uuid, InstanceEvent)>;
+
 struct Live {
+    run: uuid::Uuid,
     spec: InstanceSpec,
     generation: u64,
     handle: Option<ProcessHandle>,
@@ -39,7 +42,7 @@ pub async fn run_agent() -> anyhow::Result<()> {
     crate::try_spawn_init().await?;
     info!(%ws, "cocktail-agent connecting");
 
-    let (events, _) = broadcast::channel::<InstanceEvent>(512);
+    let (events, _) = broadcast::channel(512);
     let mut lives: HashMap<String, Live> = HashMap::new();
     loop {
         if let Err(e) = serve_once(&ws, &mut lives, events.clone()).await {
@@ -82,7 +85,7 @@ fn urlencoding_lite(s: &str) -> String {
 async fn serve_once(
     url: &str,
     lives: &mut HashMap<String, Live>,
-    events: broadcast::Sender<InstanceEvent>,
+    events: Events,
 ) -> anyhow::Result<()> {
     let (ws, _) = tokio_tungstenite::connect_async(url).await?;
     let (mut sink, mut stream) = ws.split();
@@ -107,23 +110,11 @@ async fn serve_once(
             }
             ev = ev_rx.recv() => {
                 match ev {
-                    Ok(InstanceEvent::Log { instance_id, line }) => {
-                        let up = AgentUp::Log { instance_id, line };
-                        sink.send(Message::Text(serde_json::to_string(&up)?.into())).await?;
-                    }
-                    Ok(InstanceEvent::Metric { instance_id, sample }) => {
-                        let up = AgentUp::Metric { instance_id, sample };
-                        sink.send(Message::Text(serde_json::to_string(&up)?.into())).await?;
-                    }
-                    Ok(InstanceEvent::StatusChanged { instance_id, status, .. }) => {
-                        if matches!(status, InstanceStatus::Stopped | InstanceStatus::Crashed) {
-                            if let Some(live) = lives.get_mut(&instance_id) { live.handle = None; }
+                    Ok((run,event)) => {
+                        if let Some(up) = forward_event(lives,run,event) {
+                            sink.send(Message::Text(serde_json::to_string(&up)?.into())).await?;
                         }
-                        let pid = lives.get(&instance_id).and_then(|l| l.handle.as_ref()).map(|h| h.child_id).filter(|p| *p > 0);
-                        let up = AgentUp::Status { instance_id, status, pid };
-                        sink.send(Message::Text(serde_json::to_string(&up)?.into())).await?;
                     }
-                    Ok(InstanceEvent::DownloadProgress { .. }) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => break,
                 }
@@ -133,7 +124,9 @@ async fn serve_once(
                     Some(Ok(Message::Text(text))) => {
                         let down: AgentDown = serde_json::from_str(&text)?;
                         let seq = down.seq();
-                        apply_down(lives, down, events.clone()).await;
+                        if let Some(up) = apply_down(lives, down, events.clone()).await {
+                            sink.send(Message::Text(serde_json::to_string(&up)?.into())).await?;
+                        }
                         if seq > 0 {
                             let ack = AgentUp::Ack { seq };
                             sink.send(Message::Text(serde_json::to_string(&ack)?.into())).await?;
@@ -152,11 +145,74 @@ async fn serve_once(
     Ok(())
 }
 
+// Tag at the source, before queued events can race another Apply or a reconnect.
+// A repeated Apply can keep the same process even when its generation changes.
+fn run_events(run: uuid::Uuid, events: Events) -> broadcast::Sender<InstanceEvent> {
+    let (tx, mut rx) = broadcast::channel(512);
+    tokio::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    let _ = events.send((run, event));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+    tx
+}
+
+fn forward_event(
+    lives: &mut HashMap<String, Live>,
+    run: uuid::Uuid,
+    event: InstanceEvent,
+) -> Option<AgentUp> {
+    let id = match &event {
+        InstanceEvent::Log { instance_id, .. }
+        | InstanceEvent::Metric { instance_id, .. }
+        | InstanceEvent::StatusChanged { instance_id, .. } => instance_id,
+        InstanceEvent::DownloadProgress { .. } => return None,
+    };
+    let live = lives.get_mut(id)?;
+    if live.run != run {
+        return None;
+    }
+    Some(match event {
+        InstanceEvent::Log { instance_id, line } => AgentUp::Log { instance_id, line },
+        InstanceEvent::Metric {
+            instance_id,
+            sample,
+        } => AgentUp::Metric {
+            instance_id,
+            sample,
+        },
+        InstanceEvent::StatusChanged {
+            instance_id,
+            status,
+            ..
+        } => {
+            if matches!(status, InstanceStatus::Stopped | InstanceStatus::Crashed) {
+                live.handle = None;
+                live.run = uuid::Uuid::new_v4();
+            }
+            let pid = live.handle.as_ref().map(|h| h.child_id).filter(|p| *p > 0);
+            AgentUp::Status {
+                instance_id,
+                status,
+                pid,
+                stop_seq: None,
+            }
+        }
+        InstanceEvent::DownloadProgress { .. } => return None,
+    })
+}
+
 async fn apply_down(
     lives: &mut HashMap<String, Live>,
     down: AgentDown,
-    events: broadcast::Sender<InstanceEvent>,
-) {
+    events: Events,
+) -> Option<AgentUp> {
     match down {
         AgentDown::Welcome { instances, .. } => {
             for inst in instances {
@@ -166,19 +222,19 @@ async fn apply_down(
         AgentDown::Apply { instance, .. } => {
             apply_one(lives, instance, events).await;
         }
-        AgentDown::Stop { instance_id, .. } => {
-            if let Some(live) = lives.get_mut(&instance_id) {
-                live.spec.desired_running = false;
-                if let Err(e) = stop_live(live).await {
-                    warn!(%instance_id, error = %e, "agent stop unconfirmed");
-                    return;
-                }
-                let _ = events.send(InstanceEvent::StatusChanged {
-                    instance_id,
-                    status: InstanceStatus::Stopped,
-                    at: chrono::Utc::now(),
-                });
+        AgentDown::Stop { instance_id, seq } => {
+            let live = lives.get_mut(&instance_id)?;
+            live.spec.desired_running = false;
+            if let Err(e) = stop_live(&instance_id, live).await {
+                warn!(%instance_id, error = %e, "agent stop unconfirmed");
+                return None;
             }
+            return Some(AgentUp::Status {
+                instance_id,
+                status: InstanceStatus::Stopped,
+                pid: None,
+                stop_seq: Some(seq),
+            });
         }
         AgentDown::Command {
             instance_id,
@@ -192,16 +248,14 @@ async fn apply_down(
             }
         }
     }
+    None
 }
 
-async fn apply_one(
-    lives: &mut HashMap<String, Live>,
-    inst: ApplyInstance,
-    events: broadcast::Sender<InstanceEvent>,
-) {
+async fn apply_one(lives: &mut HashMap<String, Live>, inst: ApplyInstance, events: Events) {
     let id = inst.id.clone();
     let desired = inst.spec.desired_running;
     let entry = lives.entry(id.clone()).or_insert(Live {
+        run: uuid::Uuid::new_v4(),
         spec: inst.spec.clone(),
         generation: inst.generation,
         handle: None,
@@ -218,12 +272,13 @@ async fn apply_one(
                 };
                 match alive {
                     Ok(true) => {
+                        let run = uuid::Uuid::new_v4();
                         match process::adopt_running(
                             id.clone(),
                             handle.child_id,
                             handle.start_time,
                             entry.spec.workdir.clone(),
-                            events.clone(),
+                            run_events(run, events.clone()),
                             handle
                                 .container_name
                                 .clone()
@@ -233,7 +288,10 @@ async fn apply_one(
                         )
                         .await
                         {
-                            Ok(handle) => entry.handle = Some(handle),
+                            Ok(handle) => {
+                                entry.run = run;
+                                entry.handle = Some(handle);
+                            }
                             Err(e) => {
                                 warn!(%id, error = %e, "agent reattach failed");
                                 return;
@@ -249,10 +307,12 @@ async fn apply_one(
             }
         }
         if entry.handle.is_none() {
-            match spawn_live(&id, &entry.spec, events.clone()).await {
+            entry.run = uuid::Uuid::new_v4();
+            let source = run_events(entry.run, events);
+            match spawn_live(&id, &entry.spec, source.clone()).await {
                 Ok(handle) => {
                     entry.handle = Some(handle);
-                    let _ = events.send(InstanceEvent::StatusChanged {
+                    let _ = source.send(InstanceEvent::StatusChanged {
                         instance_id: id,
                         status: InstanceStatus::Starting,
                         at: chrono::Utc::now(),
@@ -260,7 +320,7 @@ async fn apply_one(
                 }
                 Err(e) => {
                     error!(error = %e, %id, "agent failed to start instance");
-                    let _ = events.send(InstanceEvent::StatusChanged {
+                    let _ = source.send(InstanceEvent::StatusChanged {
                         instance_id: id,
                         status: InstanceStatus::Crashed,
                         at: chrono::Utc::now(),
@@ -269,22 +329,31 @@ async fn apply_one(
             }
         }
     } else {
-        if let Err(e) = stop_live(entry).await {
+        if let Err(e) = stop_live(&id, entry).await {
             warn!(%id, error = %e, "agent stop unconfirmed");
             return;
         }
-        let _ = events.send(InstanceEvent::StatusChanged {
-            instance_id: id,
-            status: InstanceStatus::Stopped,
-            at: chrono::Utc::now(),
-        });
+        let _ = events.send((
+            entry.run,
+            InstanceEvent::StatusChanged {
+                instance_id: id,
+                status: InstanceStatus::Stopped,
+                at: chrono::Utc::now(),
+            },
+        ));
     }
 }
 
-async fn stop_live(live: &mut Live) -> anyhow::Result<()> {
+async fn stop_live(id: &str, live: &mut Live) -> anyhow::Result<()> {
     if let Some(handle) = live.handle.as_ref() {
         handle.stop(StopMode::Graceful).await?;
+    } else {
+        anyhow::ensure!(
+            process::lookup(id).await?.is_none(),
+            "runtime still registered without an agent handle"
+        );
     }
+    live.run = uuid::Uuid::new_v4();
     live.handle = None;
     Ok(())
 }
@@ -406,4 +475,94 @@ fn hostname() -> String {
                 .filter(|s| !s.is_empty())
         })
         .unwrap_or_else(|| "agent".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn delayed_exit_does_not_clear_replacement_after_reconnect() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let spec: InstanceSpec = serde_json::from_value(serde_json::json!({
+            "name":"agent-demo","core":"demo","workdir":files::default_instance_root(&id),
+            "desired_running":true,"port":26729
+        }))
+        .unwrap();
+        let req = |generation| ApplyInstance {
+            id: id.clone(),
+            spec: spec.clone(),
+            generation,
+        };
+        let mut lives = HashMap::new();
+        let (events, mut rx) = broadcast::channel(64);
+        apply_one(&mut lives, req(1), events.clone()).await;
+        let old = lives[&id].run;
+        let result = apply_down(
+            &mut lives,
+            AgentDown::Stop {
+                instance_id: id.clone(),
+                seq: 7,
+            },
+            events.clone(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Some(AgentUp::Status {
+                status: InstanceStatus::Stopped,
+                stop_seq: Some(7),
+                ..
+            })
+        ));
+        apply_one(&mut lives, req(3), events.clone()).await;
+        let current = lives[&id].run;
+        assert_ne!(old, current);
+        apply_down(
+            &mut lives,
+            AgentDown::Welcome {
+                node_id: "node".into(),
+                instances: vec![req(3)],
+                protocol_version: crate::proto::PROTOCOL_VERSION,
+            },
+            events.clone(),
+        )
+        .await;
+        let end = |status| InstanceEvent::StatusChanged {
+            instance_id: id.clone(),
+            status,
+            at: chrono::Utc::now(),
+        };
+        for status in [
+            InstanceStatus::Stopped,
+            InstanceStatus::Crashed,
+            InstanceStatus::Stopped,
+        ] {
+            assert!(forward_event(&mut lives, old, end(status)).is_none());
+        }
+        let live = &lives[&id];
+        assert!(live.spec.desired_running);
+        assert_eq!(live.run, current);
+        let handle = live.handle.as_ref().unwrap();
+        assert!(handle.available().await);
+        handle.stop(StopMode::Force).await.unwrap();
+        let mut exits = 0;
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while exits == 0 {
+                let (run, ev) = rx.recv().await.unwrap();
+                if let Some(AgentUp::Status {
+                    status: InstanceStatus::Stopped | InstanceStatus::Crashed,
+                    ..
+                }) = forward_event(&mut lives, run, ev)
+                {
+                    assert_eq!(run, current);
+                    exits += 1;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(forward_event(&mut lives, current, end(InstanceStatus::Stopped)).is_none());
+        assert!(lives[&id].handle.is_none());
+    }
 }

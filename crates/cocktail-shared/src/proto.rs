@@ -140,6 +140,9 @@ pub enum AgentUp {
         instance_id: String,
         status: InstanceStatus,
         pid: Option<u32>,
+        /// Only for a confirmed Stop on the current agent session, never a generic ACK.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_seq: Option<u64>,
     },
     Log {
         instance_id: String,

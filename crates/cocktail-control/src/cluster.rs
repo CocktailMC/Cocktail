@@ -49,6 +49,8 @@ pub(crate) struct AgentConnection {
     id: Uuid,
     sender: mpsc::UnboundedSender<AgentDown>,
     close: watch::Sender<bool>,
+    seq: u64,
+    stops: std::collections::HashMap<String, (u64, tokio::sync::oneshot::Sender<()>)>,
 }
 
 async fn register_connection(
@@ -67,9 +69,16 @@ async fn register_connection(
     let (sender, receiver) = mpsc::unbounded_channel();
     let (close, closed) = watch::channel(false);
     let mut agents = state.agents.lock().await;
-    if let Some(previous) =
-        agents.insert(node_id.to_string(), AgentConnection { id, sender, close })
-    {
+    if let Some(previous) = agents.insert(
+        node_id.to_string(),
+        AgentConnection {
+            id,
+            sender,
+            close,
+            seq: 0,
+            stops: Default::default(),
+        },
+    ) {
         previous.close.send_replace(true);
     }
     (id, receiver, closed)
@@ -150,15 +159,12 @@ async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
         return;
     }
 
-    let mut out_seq: u64 = 0;
     loop {
         tokio::select! {
             biased;
             _ = closed.changed() => break,
             down = rx.recv() => {
                 let Some(down) = down else { break };
-                out_seq += 1;
-                let down = down.with_seq(out_seq);
                 let Ok(text) = serde_json::to_string(&down) else { continue };
                 if sink.send(Message::Text(text.into())).await.is_err() {
                     break;
@@ -233,23 +239,48 @@ async fn handle_up(state: &SharedState, node_id: &str, up: AgentUp) {
             instance_id,
             status,
             pid,
+            stop_seq,
         } => {
-            let mut guard = state.instances.write().await;
-            if let Some(inst) = guard.get_mut(&instance_id) {
-                if inst.spec.node_id != node_id {
+            let confirmation = if let Some(seq) = stop_seq {
+                let mut agents = state.agents.lock().await;
+                let Some(agent) = agents.get_mut(node_id) else {
+                    return;
+                };
+                if status != crate::instance::InstanceStatus::Stopped
+                    || pid.is_some()
+                    || !agent
+                        .stops
+                        .get(&instance_id)
+                        .is_some_and(|(pending, _)| *pending == seq)
+                {
                     return;
                 }
-                inst.status = status;
-                inst.last_pid = pid;
-                inst.updated_at = Utc::now();
+                agent.stops.remove(&instance_id)
+            } else {
+                None
+            };
+            let mut guard = state.instances.write().await;
+            let Some(inst) = guard.get_mut(&instance_id) else {
+                return;
+            };
+            if inst.spec.node_id != node_id {
+                return;
             }
+            let at = Utc::now();
+            inst.status = status;
+            inst.last_pid = pid;
+            inst.updated_at = at;
             drop(guard);
             state.publish(InstanceEvent::StatusChanged {
                 instance_id,
                 status,
-                at: Utc::now(),
+                at,
             });
-            let _ = state.persist().await;
+            if state.persist().await.is_ok()
+                && let Some((_, done)) = confirmation
+            {
+                let _ = done.send(());
+            }
         }
         AgentUp::Log { instance_id, line } => {
             let ok = state
@@ -280,6 +311,10 @@ async fn handle_up(state: &SharedState, node_id: &str, up: AgentUp) {
             }
         }
         AgentUp::Ack { seq } => {
+            // New agents send confirmation before ACK. ACK alone also covers failed stops.
+            if let Some(agent) = state.agents.lock().await.get_mut(node_id) {
+                agent.stops.retain(|_, (pending, _)| *pending != seq);
+            }
             if let Ok(conn) = state.db.try_conn() {
                 let _ = db::set_node_seq(&conn, node_id, seq as i64);
             }
@@ -295,13 +330,47 @@ pub async fn send_down(
     node_id: &str,
     msg: AgentDown,
 ) -> anyhow::Result<()> {
-    let agents = state.agents.lock().await;
-    let tx = agents
-        .get(node_id)
+    enqueue(state, node_id, msg, None).await
+}
+
+pub(crate) async fn request_stop(
+    state: &crate::state::AppState,
+    node_id: &str,
+    id: &str,
+) -> anyhow::Result<tokio::sync::oneshot::Receiver<()>> {
+    let (done, rx) = tokio::sync::oneshot::channel();
+    enqueue(
+        state,
+        node_id,
+        AgentDown::Stop {
+            instance_id: id.into(),
+            seq: 0,
+        },
+        Some((id, done)),
+    )
+    .await?;
+    Ok(rx)
+}
+
+// Assign sequence numbers under the queue lock so a waiter is bound to the exact session and command.
+async fn enqueue(
+    state: &crate::state::AppState,
+    node_id: &str,
+    msg: AgentDown,
+    stop: Option<(&str, tokio::sync::oneshot::Sender<()>)>,
+) -> anyhow::Result<()> {
+    let mut agents = state.agents.lock().await;
+    let agent = agents
+        .get_mut(node_id)
         .ok_or_else(|| anyhow::anyhow!("节点 {node_id} 离线：请在该机器上运行 cocktail-agent"))?;
-    tx.sender
-        .send(msg)
+    agent.seq += 1;
+    agent
+        .sender
+        .send(msg.with_seq(agent.seq))
         .map_err(|_| anyhow::anyhow!("节点通道已关闭"))?;
+    if let Some((id, done)) = stop {
+        agent.stops.insert(id.into(), (agent.seq, done));
+    }
     Ok(())
 }
 
@@ -401,6 +470,73 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn delete_requires_exit_for_current_session_and_stop() {
+        use crate::instance::{self, InstanceStatus};
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(&tmp.path().join("remote.db")).await;
+        let node = "test-agent";
+        let id = "remote-test";
+        let spec=serde_json::from_value(serde_json::json!({"name":"demo","workdir":"remote","node_id":node,"desired_running":true,"port":26727})).unwrap();
+        let mut inst = instance::Instance::with_id(id.into(), spec);
+        inst.status = InstanceStatus::Running;
+        state.insert_instance(inst).await.unwrap();
+        instance::create_schedule(
+            &state,
+            instance::CreateScheduleRequest {
+                instance_id: id.into(),
+                kind: instance::ScheduleKind::Command,
+                every_secs: 60,
+                command: Some("list".into()),
+                enabled: true,
+            },
+        )
+        .await
+        .unwrap();
+        let delete = || {
+            let state = state.clone();
+            tokio::spawn(async move { instance::delete_instance(&state, id).await })
+        };
+        let reply = |seq| AgentUp::Status {
+            instance_id: id.into(),
+            status: InstanceStatus::Stopped,
+            pid: None,
+            stop_seq: seq,
+        };
+        let (old, rx, _) = register_connection(&state, node).await;
+        let first = delete();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while rx.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!first.is_finished());
+        assert_eq!(state.instances.read().await[id].spec.port, 26727);
+        let (current, mut rx, _) = register_connection(&state, node).await;
+        assert!(first.await.unwrap().is_err());
+        let second = delete();
+        let seq = rx.recv().await.unwrap().seq();
+        handle_current_up(&state, node, old, reply(Some(seq))).await;
+        handle_current_up(&state, node, current, reply(None)).await;
+        handle_current_up(&state, node, current, AgentUp::Ack { seq }).await;
+        assert!(second.await.unwrap().is_err());
+        assert_eq!(instance::list_schedules(&state).await.len(), 1);
+        let third = delete();
+        let latest = rx.recv().await.unwrap().seq();
+        handle_current_up(&state, node, current, reply(Some(seq))).await;
+        assert!(!third.is_finished());
+        assert_eq!(
+            state.instances.read().await[id].status,
+            InstanceStatus::Stopping
+        );
+        handle_current_up(&state, node, current, reply(Some(latest))).await;
+        third.await.unwrap().unwrap();
+        assert!(!state.instances.read().await.contains_key(id));
+        assert!(instance::list_schedules(&state).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn replaced_connection_cannot_remove_new_session_or_update_node() {
         let tmp = tempfile::tempdir().unwrap();
         let state = crate::state::test_state(&tmp.path().join("cluster.db")).await;
@@ -436,7 +572,7 @@ mod tests {
         .await
         .unwrap();
         assert!(old_recv.recv().await.is_none());
-        assert_eq!(new_recv.recv().await.unwrap().seq(), 3);
+        assert_eq!(new_recv.recv().await.unwrap().seq(), 1);
         remove_connection(&state, node_id, new_id).await;
         assert!(!state.agents.lock().await.contains_key(node_id));
     }

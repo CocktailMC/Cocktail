@@ -101,13 +101,12 @@ pub async fn create_instance(
     let instance = Instance::with_id(id.clone(), spec);
     let view = instance.public_view();
 
-    state.instances.write().await.insert(id.clone(), instance);
+    state.insert_instance(instance).await?;
     state.publish(InstanceEvent::StatusChanged {
         instance_id: id.clone(),
         status: InstanceStatus::Created,
-        at: Utc::now(),
+        at: view.updated_at,
     });
-    state.persist().await?;
     let _ = crate::netops::try_apply(state).await;
     util::audit(
         "instance.create",
@@ -455,6 +454,7 @@ async fn start_instance_inner(
     };
 
     if stopping {
+        anyhow::ensure!(is_local_node(&node_id), "remote instance is stopping");
         let alive = runtime_is_alive(pid, container.as_deref(), engine).await?;
         if alive {
             anyhow::bail!("instance is stopping");
@@ -971,6 +971,14 @@ pub(crate) async fn stop_instance_locked(
     state: &AppState,
     id: &str,
 ) -> anyhow::Result<InstanceView> {
+    stop_inner(state, id, false).await
+}
+
+async fn stop_inner(
+    state: &AppState,
+    id: &str,
+    wait_for_exit: bool,
+) -> anyhow::Result<InstanceView> {
     let mut guard = state.instances.write().await;
     let instance = guard
         .get_mut(id)
@@ -982,24 +990,21 @@ pub(crate) async fn stop_instance_locked(
     if !is_local_node(&node_id) {
         let snap_id = id.to_string();
         drop(guard);
-        if let Err(e) = cluster::send_down(
-            state,
-            &node_id,
-            AgentDown::Stop {
-                instance_id: snap_id.clone(),
-                seq: 0,
-            },
-        )
-        .await
-        {
-            util::audit(
-                "instance.stop_failed",
-                Some(&snap_id),
-                json!({ "node": node_id, "error": format!("{e:#}") }),
-                "api",
-            );
-            return Err(e);
-        }
+        // Serialize with incoming status and reconnect until the intent is committed.
+        let node = state
+            .lifecycle_lock(&format!("agent:{node_id}"))
+            .lock_owned()
+            .await;
+        let confirmation = cluster::request_stop(state, &node_id, &snap_id)
+            .await
+            .inspect_err(|e| {
+                util::audit(
+                    "instance.stop_failed",
+                    Some(&snap_id),
+                    json!({ "node": node_id, "error": format!("{e:#}") }),
+                    "api",
+                );
+            })?;
         let mut g = state.instances.write().await;
         if let Some(inst) = g.get_mut(&snap_id) {
             inst.spec.desired_running = false;
@@ -1019,6 +1024,28 @@ pub(crate) async fn stop_instance_locked(
             json!({ "node": node_id }),
             "api",
         );
+        drop(node);
+        if wait_for_exit {
+            tokio::time::timeout(std::time::Duration::from_secs(60), confirmation)
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!("remote stop timed out; retry after verifying the agent")
+                })?
+                .map_err(|_| {
+                    anyhow::anyhow!("remote stop unconfirmed; check agent version and retry")
+                })?;
+            let stopped = get_instance(state, id)
+                .await
+                .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+            anyhow::ensure!(
+                stopped.status == InstanceStatus::Stopped
+                    && !stopped.desired_running
+                    && stopped.generation == view.generation
+                    && stopped.node_id == node_id,
+                "remote instance changed during stop"
+            );
+            return Ok(stopped);
+        }
         return Ok(view);
     }
 
@@ -1128,14 +1155,16 @@ pub(crate) async fn restart_instance_locked(
     state: &AppState,
     id: &str,
 ) -> anyhow::Result<InstanceView> {
-    let _ = stop_instance_locked(state, id).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let stopped = stop_inner(state, id, true).await?;
+    if is_local_node(&stopped.node_id) {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     start_instance_locked(state, id).await
 }
 
 pub async fn delete_instance(state: &AppState, id: &str) -> anyhow::Result<()> {
     let _lifecycle = state.instance_lifecycle_lock(id).lock_owned().await;
-    stop_instance_locked(state, id).await?;
+    stop_inner(state, id, true).await?;
     let _placement = state.placement_lock.lock().await;
     state.remove_instance_and_schedules(id).await?;
     util::audit("instance.delete", Some(id), json!({}), "api");
@@ -1947,7 +1976,7 @@ async fn restore_backup_locked(state: &AppState, id: &str, backup_id: &str) -> a
 
     // A-03：恢复前自动快照（不裁剪保留数），失败则取消恢复，避免不可逆覆盖。
     // 工作目录不存在时没有可覆盖内容，跳过快照直接恢复。
-    let workdir_exists = std::path::Path::new(&view.spec.workdir).exists();
+    let workdir_exists = std::path::Path::new(&view.spec.workdir).try_exists()?;
     let pre_restore = if workdir_exists {
         match files::create_backup(id, &view.spec.workdir).await {
             Ok(bak) => {
@@ -2450,10 +2479,18 @@ pub async fn apply_event(state: &std::sync::Arc<AppState>, event: &InstanceEvent
             sample,
         } => {
             let mut guard = state.instances.write().await;
-            if let Some(inst) = guard.get_mut(instance_id) {
-                inst.last_metrics = Some(sample.clone());
-                inst.updated_at = sample.ts;
+            let Some(inst) = guard.get_mut(instance_id) else {
+                return;
+            };
+            // Agent sample clocks must not move the lifecycle timestamp in either direction.
+            if inst
+                .last_metrics
+                .as_ref()
+                .is_some_and(|last| last.ts >= sample.ts)
+            {
+                return;
             }
+            inst.last_metrics = Some(sample.clone());
             drop(guard);
             let mut hist = state.metric_history.write().await;
             let buf = hist
@@ -3141,17 +3178,12 @@ pub async fn clone_instance(
     spec.desired_running = false;
     let instance = Instance::with_id(new_id.clone(), spec);
     let view = instance.public_view();
-    state
-        .instances
-        .write()
-        .await
-        .insert(new_id.clone(), instance);
+    state.insert_instance(instance).await?;
     state.publish(InstanceEvent::StatusChanged {
         instance_id: new_id.clone(),
         status: InstanceStatus::Created,
-        at: Utc::now(),
+        at: view.updated_at,
     });
-    state.persist().await?;
     let _ = crate::netops::try_apply(state).await;
     util::audit(
         "instance.clone",
@@ -3523,17 +3555,6 @@ pub async fn rescan_version(state: &AppState, id: &str) -> anyhow::Result<Option
         }
     }
     Ok(found)
-}
-
-pub async fn prune_instance_backups(
-    state: &AppState,
-    id: &str,
-    keep: u32,
-) -> anyhow::Result<usize> {
-    if get_instance(state, id).await.is_none() {
-        anyhow::bail!("instance not found");
-    }
-    files::prune_backups(id, keep.max(1)).await
 }
 
 pub async fn bulk_action(state: &AppState, req: BulkActionRequest) -> BulkActionResult {
@@ -3938,6 +3959,86 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_do_not_reorder_status_changes() {
+        use crate::instance::InstanceEvent;
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        for (id, start, sample, expected) in [("late", 3, 1, Some(42)), ("early", 1, 3, None)] {
+            let at = Utc::now();
+            let mut inst = Instance::with_id(id.into(), spec(id, 26724, "local"));
+            inst.status = InstanceStatus::Running;
+            inst.last_pid = Some(42);
+            inst.updated_at = at + chrono::Duration::seconds(start);
+            state.instances.write().await.insert(id.into(), inst);
+            for offset in [sample, sample - 1, sample] {
+                super::apply_event(&state,&InstanceEvent::Metric{
+                    instance_id:id.into(), sample:serde_json::from_value(serde_json::json!({
+                        "ts":at+chrono::Duration::seconds(offset),"cpu_pct":0,"memory_mib":0,"players":0
+                    })).unwrap()
+                }).await;
+            }
+            assert_eq!(state.recent_metrics(id).await.len(), 1);
+            super::apply_event(
+                &state,
+                &InstanceEvent::StatusChanged {
+                    instance_id: id.into(),
+                    status: InstanceStatus::Stopped,
+                    at: at + chrono::Duration::seconds(2),
+                },
+            )
+            .await;
+            assert_eq!(super::get_instance(&state, id).await.unwrap().pid, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_create_and_clone_do_not_publish_or_reserve_ports() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = test_state(&tmp.path().join("t.db")).await;
+        let create =
+            || serde_json::from_value(serde_json::json!({"name":"Rollback","port":26725})).unwrap();
+        let clone = || serde_json::from_value(serde_json::json!({"port":26726})).unwrap();
+        let sql = |s| state.db.get().unwrap().execute_batch(s).unwrap();
+        let mut events = state.events.subscribe();
+        sql(
+            "CREATE TRIGGER reject BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT,'reject'); END;",
+        );
+        assert!(super::create_instance(&state, create()).await.is_err());
+        assert!(events.try_recv().is_err());
+        assert!(state.instances.read().await.is_empty());
+        sql("DROP TRIGGER reject");
+        let source = super::create_instance(&state, create()).await.unwrap();
+        let mut events = state.events.subscribe();
+        sql(
+            "CREATE TRIGGER reject BEFORE INSERT ON units BEGIN SELECT RAISE(ABORT,'reject'); END;",
+        );
+        assert!(
+            super::clone_instance(&state, &source.id, clone())
+                .await
+                .is_err()
+        );
+        assert!(events.try_recv().is_err());
+        assert_eq!(state.instances.read().await.len(), 1);
+        sql("DROP TRIGGER reject");
+        state.persist().await.unwrap();
+        assert_eq!(
+            crate::db::load_instances(&state.db.get().unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
+        super::clone_instance(&state, &source.id, clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            crate::db::load_instances(&state.db.get().unwrap())
+                .unwrap()
+                .len(),
+            2
         );
     }
 
