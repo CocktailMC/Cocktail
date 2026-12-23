@@ -211,6 +211,7 @@ fn insert_with_client(
     Ok(changed == 1)
 }
 
+#[cfg(test)]
 pub fn by_key(conn: &Connection, key: &str) -> anyhow::Result<Option<Job>> {
     let sql = format!("SELECT {JOB_COLUMNS} FROM jobs WHERE idempotency_key = ?1");
     Ok(conn.query_row(&sql, params![key], read_job).optional()?)
@@ -350,6 +351,14 @@ pub struct JobSpec<'a> {
 impl JobSpec<'_> {
     fn key(&self) -> String {
         let trigger = match self.client_column() {
+            // The legacy key formatter folds pipes into slashes and drops controls.
+            // Keep ordinary keys stable and separate lossy inputs before formatting.
+            Some(raw) if raw.contains('|') || raw.chars().any(char::is_control) => {
+                format!(
+                    "client-escaped:{}",
+                    raw.escape_default().to_string().replace('|', "\\x7c")
+                )
+            }
             Some(raw) => format!("client:{raw}"),
             None => format!("{}#{}", self.trigger, Uuid::new_v4()),
         };
@@ -497,7 +506,11 @@ where
             return replay(Some(existing), &key);
         }
         if !insert_with_client(&tx, &job, spec.client_column())? {
-            return replay(by_key(&tx, &key)?, &key);
+            // A storage key alone is not proof of the same client request.
+            if let Some(existing) = spec.previous_client_job(&tx)? {
+                return replay(Some(existing), &key);
+            }
+            anyhow::bail!("job key conflicts with another request");
         }
         set_deadline(&tx, &job.id, deadline)?;
         job.start()?;
@@ -1168,6 +1181,32 @@ mod tests {
         )
         .unwrap();
         assert_eq!(jobs.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn distinct_client_keys_do_not_replay_each_others_backups() {
+        let (_tmp, state) = state().await;
+        let mut runs = 0;
+        for (generation, key) in [(4, "a|b"), (4, "a/b"), (4, "a/b"), (5, "a|b")] {
+            let value = run(
+                &state,
+                JobSpec {
+                    unit: "service:backup",
+                    action: JobAction::Backup,
+                    generation,
+                    trigger: "test",
+                    client_key: Some(key),
+                },
+                || {
+                    runs += 1;
+                    async move { Ok(key.to_owned()) }
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(value, key);
+        }
+        assert_eq!(runs, 2);
     }
 
     #[tokio::test]
