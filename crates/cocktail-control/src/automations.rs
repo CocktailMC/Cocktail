@@ -252,31 +252,112 @@ async fn fire(state: &SharedState, rule: &AutomationRow) {
 }
 
 pub async fn run_backup_hours(state: &SharedState) {
-    let hour = chrono::Local::now().hour();
-    let today = chrono::Local::now().date_naive().to_string();
-    let insts: Vec<(String, u8, u32)> = {
-        let g = state.instances.read().await;
-        g.values()
-            .filter_map(|i| {
-                i.spec
-                    .backup_hour
-                    .map(|h| (i.id.clone(), h, i.spec.backup_keep.max(1)))
-            })
-            .collect()
-    };
-    for (id, h, keep) in insts {
-        if h != hour as u8 {
+    run_backups_at(state, chrono::Local::now()).await;
+}
+
+async fn run_backups_at(state: &SharedState, now: chrono::DateTime<chrono::Local>) {
+    let ids: Vec<_> = state
+        .instances
+        .read()
+        .await
+        .values()
+        .filter(|i| i.spec.backup_hour == Some(now.hour() as u8))
+        .map(|i| i.id.clone())
+        .collect();
+    for id in ids {
+        let stamp = format!("backup-hour:{id}:{}", now.date_naive());
+        let retry = format!("backup-retry:{id}");
+        let Ok(_guard) = state.lifecycle_lock(&retry).try_lock_owned() else {
             continue;
-        }
-        let stamp_key = format!("backup-hour:{id}:{today}");
+        };
         {
-            let mut hold = state.ops.auto_hold.lock().await;
-            if hold.contains_key(&stamp_key) {
+            let hold = state.ops.auto_hold.lock().await;
+            if hold.contains_key(&stamp)
+                || hold
+                    .get(&retry)
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+            {
                 continue;
             }
-            hold.insert(stamp_key, Instant::now());
         }
-        let _ = crate::instance::create_backup(state, &id).await;
-        let _ = crate::instance::prune_instance_backups(state, &id, keep).await;
+        // create_backup already prunes after publication. Never prune on failure.
+        let result = crate::instance::create_backup(state, &id).await;
+        let mut hold = state.ops.auto_hold.lock().await;
+        match result {
+            Ok(_) => {
+                hold.remove(&retry);
+                hold.insert(stamp, Instant::now());
+            }
+            Err(error) => {
+                hold.insert(retry, Instant::now());
+                tracing::warn!(%id, %error, "daily backup failed");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instance::{self, files};
+
+    #[tokio::test]
+    async fn daily_backup_preserves_history_until_retry_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = crate::state::test_state(&tmp.path().join("test.db")).await;
+        let now = chrono::Local::now();
+        let view = instance::create_instance(&state, serde_json::from_value(serde_json::json!({
+            "name":"Daily", "port":26723, "core":"demo", "backup_hour":now.hour(), "backup_keep":1
+        })).unwrap()).await.unwrap();
+        let id = &view.id;
+        let dir = std::path::Path::new(&view.spec.workdir);
+        let mut old = Vec::new();
+        for n in 0..2 {
+            std::fs::write(dir.join("level.dat"), [n]).unwrap();
+            let backup = files::create_backup(id, &view.spec.workdir).await.unwrap();
+            let path = files::backup_path(id, &backup.id).await.unwrap();
+            old.push((path.clone(), std::fs::read(path).unwrap()));
+        }
+        state
+            .instances
+            .write()
+            .await
+            .get_mut(id)
+            .unwrap()
+            .spec
+            .workdir
+            .push_str("-absent");
+        run_backups_at(&state, now).await;
+        for (path, bytes) in old {
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+        state
+            .instances
+            .write()
+            .await
+            .get_mut(id)
+            .unwrap()
+            .spec
+            .workdir = view.spec.workdir.clone();
+        std::fs::write(dir.join("level.dat"), [2]).unwrap();
+        run_backups_at(&state, now).await;
+        assert_eq!(files::list_backups(id).await.unwrap().len(), 2);
+        *state
+            .ops
+            .auto_hold
+            .lock()
+            .await
+            .get_mut(&format!("backup-retry:{id}"))
+            .unwrap() -= Duration::from_secs(61);
+        run_backups_at(&state, now).await;
+        let backups = files::list_backups(id).await.unwrap();
+        assert_eq!(backups.len(), 1);
+        run_backups_at(&state, now).await;
+        assert_eq!(files::list_backups(id).await.unwrap()[0].id, backups[0].id);
+        std::fs::write(dir.join("level.dat"), [3]).unwrap();
+        files::restore_backup(id, &backups[0].id, &view.spec.workdir)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(dir.join("level.dat")).unwrap(), [2]);
     }
 }
