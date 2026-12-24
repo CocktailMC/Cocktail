@@ -37,8 +37,8 @@ impl CocktailVersion {
         let text = text.strip_prefix('v').unwrap_or(text);
         let (body, build) = match text.split_once('+') {
             Some((b, n)) => {
-                let clean = n.trim_start_matches('B').trim_start_matches('b');
-                (b, clean.parse::<u32>().unwrap_or(0))
+                let clean = n.strip_prefix(['B', 'b']).unwrap_or(n);
+                (b, clean.parse::<u32>().ok()?)
             }
             None => (text, 0),
         };
@@ -48,6 +48,9 @@ impl CocktailVersion {
             Self::parse_semver(body)?
         };
         let stage = stage.to_ascii_uppercase();
+        if !(1..=4).contains(&quarter) || !STAGE_ORDER.contains(&stage.as_str()) {
+            return None;
+        }
         Some(Self {
             year,
             quarter,
@@ -62,7 +65,7 @@ impl CocktailVersion {
     /// 产品版本形态：`26Q4.08.AT-D.01`；旧格式 `26Q4.11.DP` 没有小版本。
     fn parse_compact(body: &str) -> Option<(u32, u32, u32, String, Option<u32>)> {
         let parts: Vec<&str> = body.split('.').collect();
-        if parts.len() < 2 {
+        if !(2..=4).contains(&parts.len()) {
             return None;
         }
         let head = parts[0];
@@ -85,14 +88,14 @@ impl CocktailVersion {
             None => (body, None),
         };
         let parts: Vec<&str> = core.split('.').collect();
-        if parts.len() < 3 {
+        if parts.len() != 3 {
             return None;
         }
         let year = parts[0].parse::<u32>().ok()?;
         let quarter = parts[1].parse::<u32>().ok()?;
         let major = parts[2].parse::<u32>().ok()?;
         let (stage, minor) = match pre {
-            Some(pre) if !pre.is_empty() => split_stage_minor(pre),
+            Some(pre) => split_stage_minor(pre)?,
             _ => ("DT".to_string(), None),
         };
         Some((year, quarter, major, stage, minor))
@@ -144,13 +147,13 @@ impl CocktailVersion {
 }
 
 /// 从 prerelease 标识符拆出阶段和小版本：`AT-D-01` → (`AT-D`, 1)，`AT-D` → (`AT-D`, None)。
-fn split_stage_minor(pre: &str) -> (String, Option<u32>) {
+fn split_stage_minor(pre: &str) -> Option<(String, Option<u32>)> {
     if let Some((stage, minor)) = pre.rsplit_once('-') {
         if !minor.is_empty() && minor.chars().all(|c| c.is_ascii_digit()) {
-            return (stage.to_string(), minor.parse::<u32>().ok());
+            return Some((stage.to_string(), Some(minor.parse::<u32>().ok()?)));
         }
     }
-    (pre.to_string(), None)
+    Some((pre.to_string(), None))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -474,6 +477,17 @@ mod tests {
         assert!(CocktailVersion::parse("").is_none());
         assert!(CocktailVersion::parse("abc").is_none());
         assert!(CocktailVersion::parse("26").is_none());
+        for bad in [
+            "v26Q5.09.GA.01",
+            "v26Q4.10.GA.01.extra",
+            "26.4.9.5-GA",
+            "26.4.9-",
+            "26.4.9-GA+bad",
+            "26.0.9-GA",
+            "26.4.9-GA-99999999999",
+        ] {
+            assert!(CocktailVersion::parse(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]
