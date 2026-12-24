@@ -410,15 +410,18 @@ async fn transition(
 ) -> Result<StatusCode, (StatusCode, Json<ErrorBody>)> {
     let admin = current_admin(state, headers).await?;
     let conn = db_conn(&state)?;
-    let Some(existing) = db::get_ticket(&conn, id).map_err(|e| {
+    let internal = |e: anyhow::Error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(ErrorBody {
                 error: e.to_string(),
             }),
         )
-    })?
-    else {
+    };
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| internal(e.into()))?;
+    let Some(existing) = db::get_ticket(&tx, id).map_err(internal)? else {
         return Err((
             StatusCode::NOT_FOUND,
             Json(ErrorBody {
@@ -434,18 +437,28 @@ async fn transition(
             }),
         ));
     }
-    let resolution = note.clone().unwrap_or_default();
-    db::update_ticket_state(&conn, id, next, Some(&admin.username), &resolution).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
+    let updated = db::update_ticket_state(
+        &tx,
+        id,
+        next,
+        Some(&admin.username),
+        note.as_deref().unwrap_or_default(),
+    )
+    .map_err(internal)?;
+    if !updated {
+        return Err((
+            StatusCode::CONFLICT,
             Json(ErrorBody {
-                error: e.to_string(),
+                error: "工单状态已变更".into(),
             }),
-        )
-    })?;
-    if let Some(text) = note {
-        let _ = db::append_ticket_note(&conn, id, &admin.username, &text);
+        ));
     }
+    if let Some(text) = note {
+        if !db::append_ticket_note(&tx, id, &admin.username, &text).map_err(internal)? {
+            return Err(internal(anyhow::anyhow!("工单附注未保存")));
+        }
+    }
+    tx.commit().map_err(|e| internal(e.into()))?;
     let _ = db::record_action(
         &conn,
         &admin.username,

@@ -128,18 +128,22 @@ pub async fn update_settings(
             .net_alert_rx_mbps
             .map(|m| if m <= 0.0 { 0.0 } else { m * 1024.0 * 1024.0 }),
     };
-    if let Err(e) = crate::db::patch_panel(&conn, patch) {
-        return bad_request(e.to_string()).into_response();
-    }
-    if let Some(new_name) = body.username.as_deref() {
-        match crate::auth::validate_username(new_name) {
-            Ok(name) => {
-                if let Err(e) = crate::db::rename_admin(&conn, admin.id, &name) {
-                    return bad_request(e.to_string()).into_response();
-                }
-            }
-            Err(e) => return bad_request(e.to_string()).into_response(),
+    let save = || -> anyhow::Result<()> {
+        let username = body
+            .username
+            .as_deref()
+            .map(crate::auth::validate_username)
+            .transpose()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::db::patch_panel(&tx, patch)?;
+        if let Some(name) = username {
+            crate::db::rename_admin(&tx, admin.id, &name)?;
         }
+        tx.commit()?;
+        Ok(())
+    };
+    if let Err(e) = save() {
+        return bad_request(e.to_string()).into_response();
     }
     crate::util::audit(
         "settings.update",

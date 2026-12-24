@@ -188,6 +188,7 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             ttl_secs INTEGER NOT NULL DEFAULT 0,
             expires_at TEXT,
             comment TEXT,
+            firewall INTEGER NOT NULL DEFAULT 1,
             game_ban INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             applied INTEGER NOT NULL DEFAULT 0,
@@ -255,6 +256,11 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         CREATE INDEX IF NOT EXISTS idx_actions_target ON player_actions(target);
         CREATE INDEX IF NOT EXISTS idx_actions_at ON player_actions(at DESC);
 
+        CREATE TABLE IF NOT EXISTS audit_import_pending (
+            id INTEGER PRIMARY KEY,
+            prefix_len INTEGER NOT NULL,
+            checksum TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS audit_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             at TEXT NOT NULL,
@@ -430,6 +436,13 @@ pub(crate) fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     ] {
         ensure_column(conn, "nodes", name, decl)?;
     }
+    // Older rows never recorded intent; keep their historical behavior.
+    ensure_column(
+        conn,
+        "netops_rules",
+        "firewall",
+        "INTEGER NOT NULL DEFAULT 1",
+    )?;
     ensure_column(conn, "jobs", "client_key", "TEXT")?;
     let mut stmt = conn.prepare(
         "SELECT id, action, unit_id, generation, idempotency_key FROM jobs
@@ -1330,6 +1343,7 @@ pub struct NetopsRule {
     pub ttl_secs: u64,
     pub expires_at: Option<String>,
     pub comment: Option<String>,
+    pub firewall: bool,
     pub game_ban: bool,
     pub created_at: String,
     pub applied: bool,
@@ -1339,7 +1353,7 @@ pub struct NetopsRule {
 pub fn list_netops(conn: &Connection) -> anyhow::Result<Vec<NetopsRule>> {
     let mut stmt = conn.prepare(
         "SELECT id, cidr, verdict, proto, port, instance_id, ttl_secs, expires_at,
-                comment, game_ban, created_at, applied, apply_error
+                comment, game_ban, created_at, applied, apply_error, firewall
          FROM netops_rules ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map([], |r| {
@@ -1357,6 +1371,7 @@ pub fn list_netops(conn: &Connection) -> anyhow::Result<Vec<NetopsRule>> {
             created_at: r.get(10)?,
             applied: r.get::<_, i64>(11)? != 0,
             apply_error: r.get(12)?,
+            firewall: r.get::<_, i64>(13)? != 0,
         })
     })?;
     Ok(rows.filter_map(Result::ok).collect())
@@ -1366,8 +1381,8 @@ pub fn insert_netops(conn: &Connection, rule: &NetopsRule) -> anyhow::Result<()>
     conn.execute(
         "INSERT INTO netops_rules (
             id, cidr, verdict, proto, port, instance_id, ttl_secs, expires_at,
-            comment, game_ban, created_at, applied, apply_error
-        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            comment, game_ban, created_at, applied, apply_error, firewall
+        ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
         params![
             rule.id,
             rule.cidr,
@@ -1382,6 +1397,7 @@ pub fn insert_netops(conn: &Connection, rule: &NetopsRule) -> anyhow::Result<()>
             rule.created_at,
             rule.applied as i64,
             rule.apply_error,
+            rule.firewall as i64,
         ],
     )?;
     Ok(())
@@ -1407,7 +1423,7 @@ pub fn mark_netops_applied(
     error: Option<&str>,
 ) -> anyhow::Result<()> {
     conn.execute(
-        "UPDATE netops_rules SET applied = ?1, apply_error = ?2",
+        "UPDATE netops_rules SET applied = ?1, apply_error = ?2 WHERE firewall <> 0",
         params![applied as i64, error],
     )?;
     Ok(())
@@ -1441,7 +1457,7 @@ pub fn upsert_player(
         "INSERT INTO player_profiles (
             instance_id, name, uuid, first_seen, last_seen, last_left, total_secs,
             last_world, last_ping_ms, last_ip
-         ) VALUES (?1,?2,?3,?4,?4,?5,0,?6,?7,?8)
+         ) VALUES (?1,?2,?3,?4,?4,?5,?10,?6,?7,?8)
          ON CONFLICT(instance_id, name) DO UPDATE SET
             uuid = COALESCE(excluded.uuid, player_profiles.uuid),
             last_ip = COALESCE(excluded.last_ip, player_profiles.last_ip),
@@ -1876,21 +1892,40 @@ pub fn deactivate_ban(conn: &Connection, id: &str) -> anyhow::Result<bool> {
 }
 
 pub fn active_bans_for(conn: &Connection, instance: &str) -> anyhow::Result<Vec<BanRow>> {
-    let all = list_bans(conn, false)?;
     let now = chrono::Utc::now();
-    Ok(all
-        .into_iter()
-        .filter(|b| {
-            let not_expired = b
-                .expires_at
+    let mut out = Vec::new();
+    // The backend materializes each query. Page in a deterministic order
+    // and apply the public cap only after scope and expiry filtering.
+    let mut offset = 0;
+    loop {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {BAN_COLS} FROM global_bans WHERE active = 1
+             ORDER BY banned_at DESC, id DESC LIMIT 500 OFFSET {offset}"
+        ))?;
+        let mut n = 0;
+        for row in stmt.query_map([], map_ban)? {
+            let b = row?;
+            n += 1;
+            if !b.instances.is_empty() && !b.instances.iter().any(|i| i == instance) {
+                continue;
+            }
+            if b.expires_at
                 .as_deref()
                 .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.with_timezone(&chrono::Utc) > now)
-                .unwrap_or(true);
-            let scoped = b.instances.is_empty() || b.instances.iter().any(|i| i == instance);
-            not_expired && scoped
-        })
-        .collect())
+                .is_some_and(|t| t <= now)
+            {
+                continue;
+            }
+            out.push(b);
+            if out.len() == 2000 {
+                return Ok(out);
+            }
+        }
+        if n < 500 {
+            return Ok(out);
+        }
+        offset += n;
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -1992,7 +2027,7 @@ pub fn update_ticket_state(
     resolution: &str,
 ) -> anyhow::Result<bool> {
     let n = conn.execute(
-        "UPDATE tickets SET state = ?2, handler = COALESCE(?3, handler), resolution = ?4, updated_at = ?5 WHERE id = ?1",
+        "UPDATE tickets SET state = ?2, handler = COALESCE(?3, handler), resolution = ?4, updated_at = ?5 WHERE id = ?1 AND state NOT IN ('approved','rejected','closed')",
         params![id, state, handler, resolution, chrono::Utc::now().to_rfc3339()],
     )?;
     Ok(n > 0)
@@ -2004,16 +2039,21 @@ pub fn append_ticket_note(
     who: &str,
     text: &str,
 ) -> anyhow::Result<bool> {
-    let Some(row) = get_ticket(conn, id)? else {
+    let Some(raw) = conn
+        .query_row("SELECT notes FROM tickets WHERE id=?1", params![id], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?
+    else {
         return Ok(false);
     };
-    let mut notes = row.notes.as_array().cloned().unwrap_or_default();
+    let mut notes: Vec<serde_json::Value> = serde_json::from_str(&raw)?;
     notes.push(serde_json::json!({
         "at": chrono::Utc::now().to_rfc3339(),
         "by": who,
         "text": text
     }));
-    conn.execute(
+    let changed = conn.execute(
         "UPDATE tickets SET notes = ?2, updated_at = ?3 WHERE id = ?1",
         params![
             id,
@@ -2021,7 +2061,7 @@ pub fn append_ticket_note(
             chrono::Utc::now().to_rfc3339()
         ],
     )?;
-    Ok(true)
+    Ok(changed == 1)
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -2210,6 +2250,98 @@ mod legacy_schema {
     const OLD: &str = "CREATE TABLE instances(id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, created_at TEXT NOT NULL);
         CREATE TABLE login_attempts(id INTEGER PRIMARY KEY, username TEXT NOT NULL, at TEXT NOT NULL);
         CREATE TABLE audit_log(id INTEGER PRIMARY KEY, at TEXT NOT NULL, action TEXT NOT NULL);";
+    #[test]
+    fn player_time_and_scoped_bans_survive_first_insert_and_paging() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        for (left, add, total) in [
+            (true, 123, 123),
+            (false, 0, 123),
+            (true, 5, 128),
+            (true, 0, 128),
+        ] {
+            upsert_player(
+                &conn, "a", "player", None, None, None, None, "now", left, add,
+            )
+            .unwrap();
+            assert_eq!(list_players(&conn, "a").unwrap()[0].total_secs, total);
+        }
+        insert_ban(
+            &conn,
+            "first",
+            "name",
+            "player",
+            "test",
+            "test",
+            None,
+            &["a".into()],
+            "test",
+        )
+        .unwrap();
+        conn.execute_batch("UPDATE global_bans SET banned_at='2000-01-01'")
+            .unwrap();
+        for i in 1..=2001 {
+            insert_ban(
+                &conn,
+                &i.to_string(),
+                "other",
+                "player",
+                "test",
+                "test",
+                None,
+                &["b".into()],
+                "test",
+            )
+            .unwrap();
+            if i >= 1999 {
+                assert_eq!(active_bans_for(&conn, "a").unwrap()[0].id, "first");
+            }
+        }
+        assert_eq!(active_bans_for(&conn, "b").unwrap().len(), 2000);
+    }
+
+    #[test]
+    fn migrated_and_game_only_rules_keep_distinct_scope() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        conn.execute_batch("ALTER TABLE netops_rules DROP COLUMN firewall;
+        INSERT INTO netops_rules(id,cidr,verdict,proto,created_at,game_ban) VALUES('old','192.0.2.9','drop','tcp','now',1)").unwrap();
+        migrate(&conn).unwrap();
+        let mut rule = list_netops(&conn).unwrap().pop().unwrap();
+        assert!(rule.firewall);
+        rule.id = "new".into();
+        rule.firewall = false;
+        insert_netops(&conn, &rule).unwrap();
+        migrate(&conn).unwrap();
+        mark_netops_applied(&conn, true, None).unwrap();
+        for row in list_netops(&conn).unwrap() {
+            assert_eq!(row.firewall, row.id == "old");
+            assert_eq!(row.applied, row.firewall);
+        }
+    }
+
+    #[test]
+    fn terminal_tickets_and_invalid_notes_are_preserved() {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        insert_ticket(
+            &conn, "one", "test", "player", "instance", "subject", "body",
+        )
+        .unwrap();
+        conn.execute_batch("UPDATE tickets SET notes='{}'").unwrap();
+        assert!(append_ticket_note(&conn, "one", "owner", "text").is_err());
+        assert_eq!(
+            get_ticket(&conn, "one").unwrap().unwrap().notes,
+            serde_json::json!({})
+        );
+        assert!(update_ticket_state(&conn, "one", "approved", None, "first").unwrap());
+        assert!(!update_ticket_state(&conn, "one", "rejected", None, "second").unwrap());
+        assert_eq!(
+            get_ticket(&conn, "one").unwrap().unwrap().resolution,
+            "first"
+        );
+    }
+
     #[test]
     fn owner_lookup_follows_role_changes_without_reopening_setup() {
         let conn = Connection::open_in_memory().unwrap();

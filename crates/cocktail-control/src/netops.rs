@@ -193,6 +193,7 @@ pub async fn create(state: &AppState, req: CreateNetopsRequest) -> anyhow::Resul
         ttl_secs: ttl,
         expires_at,
         comment,
+        firewall: req.firewall,
         game_ban: req.game_ban,
         created_at: now.to_rfc3339(),
         applied: false,
@@ -315,7 +316,7 @@ async fn apply_all(state: &AppState) -> anyhow::Result<()> {
     };
     let ports_all = game_ports(state).await;
     let mut expanded = Vec::new();
-    for rule in &rules {
+    for rule in rules.iter().filter(|r| r.firewall) {
         let ports = if let Some(p) = rule.port {
             vec![p]
         } else {

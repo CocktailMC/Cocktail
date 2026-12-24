@@ -22,19 +22,21 @@ pub(crate) fn property_contents(before: &str, key: &str, value: &str) -> String 
     let mut lines: Vec<String> = before.lines().map(str::to_string).collect();
 
     let mut found = false;
-    for line in &mut lines {
+    lines.retain_mut(|line| {
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if let Some((k, _)) = trimmed.split_once('=') {
-            if k.trim() == key {
-                *line = format!("{key}={value}");
-                found = true;
-                break;
+        if !trimmed.starts_with('#')
+            && trimmed
+                .split_once('=')
+                .is_some_and(|(k, _)| k.trim() == key)
+        {
+            if found {
+                return false;
             }
+            *line = format!("{key}={value}");
+            found = true;
         }
-    }
+        true
+    });
     if !found {
         lines.push(format!("{key}={value}"));
     }
@@ -181,39 +183,96 @@ fn audit_conn() -> Option<crate::db::DbConn> {
 
 pub fn migrate_audit_jsonl() {
     let path = cocktail_shared::paths::data_dir().join("audit.jsonl");
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return;
-    };
     let Some(guard) = audit_conn() else {
+        tracing::warn!("audit import deferred: database unavailable");
         return;
     };
-    let count: i64 = guard
-        .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))
-        .unwrap_or(0);
-    if count > 0 {
-        return;
+    if let Err(error) = import_audit(&guard, &path) {
+        tracing::warn!(%error, "audit import or archival incomplete; retained source file");
     }
-    let mut moved = 0usize;
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(rec) = serde_json::from_str::<AuditRecord>(line) else {
-            continue;
-        };
-        let row = crate::db::AuditRow {
-            at: rec.at,
-            action: rec.action,
-            instance_id: rec.instance_id,
-            actor: rec.actor,
-            detail: rec.detail,
-        };
-        if crate::db::insert_audit(&guard, &row).is_ok() {
-            moved += 1;
-        }
+}
+
+fn import_audit(conn: &crate::db_backend::Connection, path: &Path) -> anyhow::Result<()> {
+    use rusqlite::OptionalExtension;
+    if !path.try_exists()? {
+        return Ok(());
     }
-    let _ = crate::db::prune_audit(&guard, AUDIT_MAX_ROWS);
-    if moved > 0 {
-        let _ = fs::rename(&path, path.with_extension("jsonl.migrated"));
-        tracing::info!(rows = moved, "audit.jsonl migrated into database");
+    // audit() dual-writes. Only resume a non-empty database if an earlier
+    // import registered the exact prefix before business writes resumed.
+    let pending = conn
+        .query_row(
+            "SELECT prefix_len, checksum FROM audit_import_pending WHERE id=1",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?;
+    if pending.is_none()
+        && conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get::<_, i64>(0))? > 0
+    {
+        return Ok(());
     }
+    let bytes = fs::read(path)?;
+    let prefix = if let Some((len, digest)) = &pending {
+        let data = bytes
+            .get(..usize::try_from(*len)?)
+            .ok_or_else(|| anyhow::anyhow!("truncated audit input"))?;
+        anyhow::ensure!(
+            crate::crypto::sha256_hex(data) == *digest,
+            "audit input changed during retry"
+        );
+        data
+    } else {
+        bytes.as_slice()
+    };
+    let raw = std::str::from_utf8(prefix)?;
+    if raw.trim().is_empty() {
+        return Ok(());
+    }
+    let rows = raw
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(serde_json::from_str::<AuditRecord>)
+        .collect::<Result<Vec<_>, _>>()?;
+    if pending.is_none() {
+        conn.execute(
+            "INSERT INTO audit_import_pending (id,prefix_len,checksum) VALUES (1,?1,?2)",
+            rusqlite::params![prefix.len() as i64, crate::crypto::sha256_hex(prefix)],
+        )?;
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Claim the batch inside the transaction. An insert failure restores it.
+    anyhow::ensure!(
+        tx.execute("DELETE FROM audit_import_pending WHERE id=1", [])? == 1,
+        "audit batch already taken"
+    );
+    // Retention is based on insert IDs. Historical records imported on
+    // retry must never evict newer activity already in the database.
+    let existing = tx.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get::<_, i64>(0))?;
+    let available = AUDIT_MAX_ROWS.saturating_sub(usize::try_from(existing)?);
+    let moved = rows.len().min(available);
+    let skipped = rows.len() - moved;
+    for rec in rows.into_iter().skip(skipped) {
+        crate::db::insert_audit(
+            &tx,
+            &crate::db::AuditRow {
+                at: rec.at,
+                action: rec.action,
+                instance_id: rec.instance_id,
+                actor: rec.actor,
+                detail: rec.detail,
+            },
+        )?;
+    }
+    tx.commit()?;
+    // A resumed file can also contain newer, dual-written entries. Leave
+    // those in place and never overwrite an existing archive.
+    if bytes.len() == prefix.len() {
+        let dest = path.with_extension("jsonl.migrated");
+        anyhow::ensure!(!dest.try_exists()?, "audit archive already exists");
+        fs::rename(path, dest)?;
+    }
+    tracing::info!(rows = moved, skipped, "audit.jsonl migrated into database");
+    Ok(())
 }
 
 pub fn list_audit(
@@ -388,6 +447,51 @@ pub async fn notify_webhook(url: &str, instance_id: &str, status: &str, name: &s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn property_updates_remove_conflicting_duplicates() {
+        let raw = "#server-port=1\nserver-port=2\nother=yes\n server-port =3\n";
+        let once = super::property_contents(raw, "server-port", "4");
+        assert_eq!(once, "#server-port=1\nserver-port=4\nother=yes\n");
+        assert_eq!(super::property_contents(&once, "server-port", "4"), once);
+    }
+
+    #[test]
+    fn audit_retry_imports_only_the_original_batch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("audit.jsonl");
+        let conn = crate::db_backend::Connection::open_in_memory().unwrap();
+        crate::db::migrate(&conn).unwrap();
+        let count = || {
+            conn.query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        let row = |a: &str| serde_json::json!({"at":"now","action":a,"actor":"test"}).to_string();
+        let raw = ["a", "b", "c"].map(row).join("\n");
+        std::fs::write(&path, format!("{raw}\n{{")).unwrap();
+        assert!(super::import_audit(&conn, &path).is_err());
+        assert_eq!(count(), 0);
+        std::fs::write(&path, &raw).unwrap();
+        conn.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON audit_log WHEN NEW.action='b' BEGIN SELECT RAISE(ABORT,'audit'); END;").unwrap();
+        assert!(super::import_audit(&conn, &path).is_err());
+        assert_eq!(count(), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        conn.execute_batch(
+            "DROP TRIGGER fail; INSERT INTO audit_log(at,action,actor,detail) VALUES('now','d','test','null')",
+        )
+        .unwrap();
+        std::fs::write(&path, format!("{raw}\n{}", row("d"))).unwrap();
+        for _ in 0..2 {
+            super::import_audit(&conn, &path).unwrap();
+            assert_eq!(count(), 4);
+        }
+        assert_eq!(
+            conn.query_row("SELECT COUNT(DISTINCT action) FROM audit_log", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            4
+        );
+    }
+
     use super::{inject_jvm_memory, minecraft_ready};
 
     #[test]
