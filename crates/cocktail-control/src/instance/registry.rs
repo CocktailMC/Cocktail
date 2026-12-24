@@ -471,6 +471,27 @@ async fn start_instance_inner(
         .get_mut(id)
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
 
+    if !is_local_node(&node_id) {
+        drop(guard);
+        let result = cluster::dispatch_intent(
+            state,
+            &node_id,
+            id,
+            cluster::RemoteIntent::Start { automatic },
+        )
+        .await;
+        match &result {
+            Ok(_) => util::audit("instance.start", Some(id), json!({"node":node_id}), "api"),
+            Err(e) => util::audit(
+                "instance.start_failed",
+                Some(id),
+                json!({"node":node_id,"error":format!("{e:#}")}),
+                "api",
+            ),
+        }
+        return result;
+    }
+
     if !automatic
         && !matches!(
             instance.status,
@@ -481,110 +502,14 @@ async fn start_instance_inner(
         instance.last_restart_at = None;
     }
 
-    // A-05：远端节点必须先 send_down 成功，才提交内存状态与 desired；
-    // 发送失败直接返回错误且不改状态（避免"控制面显示 Starting、节点没收到"的假状态）。
     if matches!(
         instance.status,
         InstanceStatus::Running | InstanceStatus::Starting
     ) {
-        if !is_local_node(&node_id) {
-            let mut spec = instance.spec.clone();
-            spec.desired_running = true;
-            let next_gen = instance.generation.saturating_add(1);
-            let snap = ApplyInstance {
-                id: instance.id.clone(),
-                spec,
-                generation: next_gen,
-            };
-            let instance_id = instance.id.clone();
-            drop(guard);
-            if let Err(e) = cluster::send_down(
-                state,
-                &node_id,
-                AgentDown::Apply {
-                    instance: snap,
-                    seq: 0,
-                },
-            )
-            .await
-            {
-                util::audit(
-                    "instance.start_failed",
-                    Some(&instance_id),
-                    json!({ "node": node_id, "error": format!("{e:#}"), "phase": "send_down" }),
-                    "api",
-                );
-                return Err(e);
-            }
-            let mut g = state.instances.write().await;
-            if let Some(inst) = g.get_mut(&instance_id) {
-                inst.spec.desired_running = true;
-                inst.generation = next_gen;
-                inst.updated_at = Utc::now();
-            }
-            let view = g
-                .get(&instance_id)
-                .map(|i| i.public_view())
-                .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
-            drop(g);
-            state.persist().await?;
-            return Ok(view);
-        }
         instance.spec.desired_running = true;
         let view = instance.public_view();
         drop(guard);
         state.persist().await?;
-        return Ok(view);
-    }
-
-    if !is_local_node(&node_id) {
-        let mut spec = instance.spec.clone();
-        spec.desired_running = true;
-        let next_gen = instance.generation.saturating_add(1);
-        let snap = ApplyInstance {
-            id: instance.id.clone(),
-            spec,
-            generation: next_gen,
-        };
-        let instance_id = instance.id.clone();
-        drop(guard);
-        if let Err(e) = cluster::send_down(
-            state,
-            &node_id,
-            AgentDown::Apply {
-                instance: snap,
-                seq: 0,
-            },
-        )
-        .await
-        {
-            util::audit(
-                "instance.start_failed",
-                Some(&instance_id),
-                json!({ "node": node_id, "error": format!("{e:#}"), "phase": "send_down" }),
-                "api",
-            );
-            return Err(e);
-        }
-        let mut g = state.instances.write().await;
-        if let Some(inst) = g.get_mut(&instance_id) {
-            inst.spec.desired_running = true;
-            inst.generation = next_gen;
-            inst.status = InstanceStatus::Starting;
-            inst.updated_at = Utc::now();
-        }
-        let view = g
-            .get(&instance_id)
-            .map(|i| i.public_view())
-            .ok_or_else(|| anyhow::anyhow!("instance not found after remote start commit"))?;
-        drop(g);
-        state.persist().await?;
-        util::audit(
-            "instance.start",
-            Some(&instance_id),
-            json!({ "node": node_id }),
-            "api",
-        );
         return Ok(view);
     }
 
@@ -986,45 +911,20 @@ async fn stop_inner(
 
     let node_id = instance.spec.node_id.clone();
 
-    // A-05：远端节点先 send_down 成功再改内存状态；发送失败保持原状态（Running）。
     if !is_local_node(&node_id) {
-        let snap_id = id.to_string();
         drop(guard);
-        // Serialize with incoming status and reconnect until the intent is committed.
-        let node = state
-            .lifecycle_lock(&format!("agent:{node_id}"))
-            .lock_owned()
-            .await;
-        let confirmation = cluster::request_stop(state, &node_id, &snap_id)
+        let (done, confirmation) = tokio::sync::oneshot::channel();
+        let view = cluster::dispatch_intent(state, &node_id, id, cluster::RemoteIntent::Stop(done))
             .await
             .inspect_err(|e| {
                 util::audit(
                     "instance.stop_failed",
-                    Some(&snap_id),
+                    Some(id),
                     json!({ "node": node_id, "error": format!("{e:#}") }),
                     "api",
                 );
             })?;
-        let mut g = state.instances.write().await;
-        if let Some(inst) = g.get_mut(&snap_id) {
-            inst.spec.desired_running = false;
-            inst.generation = inst.generation.saturating_add(1);
-            inst.status = InstanceStatus::Stopping;
-            inst.updated_at = Utc::now();
-        }
-        let view = g
-            .get(&snap_id)
-            .map(|i| i.public_view())
-            .ok_or_else(|| anyhow::anyhow!("instance not found after remote stop commit"))?;
-        drop(g);
-        state.persist().await?;
-        util::audit(
-            "instance.stop",
-            Some(&snap_id),
-            json!({ "node": node_id }),
-            "api",
-        );
-        drop(node);
+        util::audit("instance.stop", Some(id), json!({ "node": node_id }), "api");
         if wait_for_exit {
             tokio::time::timeout(std::time::Duration::from_secs(60), confirmation)
                 .await

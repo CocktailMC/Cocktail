@@ -1,7 +1,7 @@
 use crate::auth;
 use crate::db;
 use crate::db::TryConn;
-use crate::instance::InstanceEvent;
+use crate::instance::{InstanceEvent, InstanceStatus, InstanceView};
 use crate::proto::{AgentDown, AgentUp, ApplyInstance};
 use crate::state::SharedState;
 use axum::extract::ws::{Message, WebSocket};
@@ -131,7 +131,14 @@ fn find_agent_node(
 
 async fn run_session(state: SharedState, node_id: String, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
-    let (connection_id, mut rx, mut closed) = register_connection(&state, &node_id).await;
+    // The node may have been deleted during the WebSocket upgrade.
+    let (connection_id, mut rx, mut closed) = {
+        let _placement = state.placement_lock.lock().await;
+        if !node_exists(&state, &node_id).await {
+            return;
+        }
+        register_connection(&state, &node_id).await
+    };
     tracing::info!(%node_id, "agent connected");
 
     let snapshot: Vec<ApplyInstance> = {
@@ -259,26 +266,24 @@ async fn handle_up(state: &SharedState, node_id: &str, up: AgentUp) {
             } else {
                 None
             };
-            let mut guard = state.instances.write().await;
-            let Some(inst) = guard.get_mut(&instance_id) else {
-                return;
-            };
-            if inst.spec.node_id != node_id {
+            let at = Utc::now();
+            if let Err(error) = state
+                .update_remote(&instance_id, node_id, |inst| {
+                    inst.status = status;
+                    inst.last_pid = pid;
+                    inst.updated_at = at;
+                })
+                .await
+            {
+                tracing::warn!(%error, %instance_id, "agent status was not committed");
                 return;
             }
-            let at = Utc::now();
-            inst.status = status;
-            inst.last_pid = pid;
-            inst.updated_at = at;
-            drop(guard);
             state.publish(InstanceEvent::StatusChanged {
                 instance_id,
                 status,
                 at,
             });
-            if state.persist().await.is_ok()
-                && let Some((_, done)) = confirmation
-            {
+            if let Some((_, done)) = confirmation {
                 let _ = done.send(());
             }
         }
@@ -330,35 +335,6 @@ pub async fn send_down(
     node_id: &str,
     msg: AgentDown,
 ) -> anyhow::Result<()> {
-    enqueue(state, node_id, msg, None).await
-}
-
-pub(crate) async fn request_stop(
-    state: &crate::state::AppState,
-    node_id: &str,
-    id: &str,
-) -> anyhow::Result<tokio::sync::oneshot::Receiver<()>> {
-    let (done, rx) = tokio::sync::oneshot::channel();
-    enqueue(
-        state,
-        node_id,
-        AgentDown::Stop {
-            instance_id: id.into(),
-            seq: 0,
-        },
-        Some((id, done)),
-    )
-    .await?;
-    Ok(rx)
-}
-
-// Assign sequence numbers under the queue lock so a waiter is bound to the exact session and command.
-async fn enqueue(
-    state: &crate::state::AppState,
-    node_id: &str,
-    msg: AgentDown,
-    stop: Option<(&str, tokio::sync::oneshot::Sender<()>)>,
-) -> anyhow::Result<()> {
     let mut agents = state.agents.lock().await;
     let agent = agents
         .get_mut(node_id)
@@ -367,11 +343,78 @@ async fn enqueue(
     agent
         .sender
         .send(msg.with_seq(agent.seq))
-        .map_err(|_| anyhow::anyhow!("节点通道已关闭"))?;
-    if let Some((id, done)) = stop {
-        agent.stops.insert(id.into(), (agent.seq, done));
+        .map_err(|_| anyhow::anyhow!("节点通道已关闭"))
+}
+
+pub(crate) enum RemoteIntent {
+    Start { automatic: bool },
+    Stop(tokio::sync::oneshot::Sender<()>),
+}
+
+pub(crate) async fn dispatch_intent(
+    state: &crate::state::AppState,
+    node_id: &str,
+    id: &str,
+    intent: RemoteIntent,
+) -> anyhow::Result<InstanceView> {
+    let _node = state
+        .lifecycle_lock(&format!("agent:{node_id}"))
+        .lock_owned()
+        .await;
+    let mut agents = state.agents.lock().await;
+    let agent = agents
+        .get_mut(node_id)
+        .ok_or_else(|| anyhow::anyhow!("节点 {node_id} 离线：请在该机器上运行 cocktail-agent"))?;
+    anyhow::ensure!(!agent.sender.is_closed(), "节点通道已关闭");
+    let view = state
+        .update_remote(id, node_id, |inst| {
+            inst.generation = inst.generation.saturating_add(1);
+            inst.updated_at = Utc::now();
+            inst.spec.desired_running = matches!(intent, RemoteIntent::Start { .. });
+            match intent {
+                RemoteIntent::Start { automatic } => {
+                    if !matches!(
+                        inst.status,
+                        InstanceStatus::Running | InstanceStatus::Starting
+                    ) {
+                        if !automatic {
+                            inst.restart_attempts = 0;
+                            inst.last_restart_at = None;
+                        }
+                        inst.status = InstanceStatus::Starting;
+                    }
+                }
+                RemoteIntent::Stop(_) => inst.status = InstanceStatus::Stopping,
+            }
+        })
+        .await?;
+    // No yield after commit. If the receiver vanished, reconnect reconciles
+    // the committed intent via Welcome. Never claim delivery or roll it back.
+    agent.seq += 1;
+    let seq = agent.seq;
+    agent.stops.remove(id);
+    let msg = match &intent {
+        RemoteIntent::Start { .. } => AgentDown::Apply {
+            instance: ApplyInstance {
+                id: id.into(),
+                spec: view.spec.clone(),
+                generation: view.generation,
+            },
+            seq,
+        },
+        RemoteIntent::Stop(_) => AgentDown::Stop {
+            instance_id: id.into(),
+            seq,
+        },
+    };
+    agent
+        .sender
+        .send(msg)
+        .map_err(|_| anyhow::anyhow!("节点通道已关闭，启停意图已保存，请重连后核实状态"))?;
+    if let RemoteIntent::Stop(done) = intent {
+        agent.stops.insert(id.into(), (seq, done));
     }
-    Ok(())
+    Ok(view)
 }
 
 pub async fn list_views(state: &crate::state::AppState) -> anyhow::Result<Vec<db::NodeView>> {
@@ -448,9 +491,21 @@ pub async fn delete_node(state: &crate::state::AppState, id: &str) -> anyhow::Re
     if used {
         anyhow::bail!("该节点上仍有实例，请先迁移或删除");
     }
+    let _node = state
+        .lifecycle_lock(&format!("agent:{id}"))
+        .lock_owned()
+        .await;
+    let mut agents = state.agents.lock().await;
+    let mut live = state.node_live.write().await;
     let conn = state.db.try_conn().map_err(anyhow::Error::from)?;
     db::delete_node(&conn, id)?;
     drop(conn);
+    if let Some(agent) = agents.remove(id) {
+        agent.close.send_replace(true);
+    }
+    live.remove(id);
+    drop(live);
+    drop(agents);
     crate::util::audit("node.delete", None, serde_json::json!({ "id": id }), "api");
     Ok(())
 }
@@ -468,6 +523,78 @@ pub async fn node_exists(state: &crate::state::AppState, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remote_dispatch_and_confirmation_follow_commit() {
+        use crate::instance;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("remote.db");
+        let state = crate::state::test_state(&path).await;
+        state.spawn_event_applier();
+        let mut events = state.events.subscribe();
+        let spec = serde_json::from_value(serde_json::json!({
+            "name":"demo","workdir":"remote","node_id":"agent",
+            "desired_running":true,"port":26727,"eula_accepted":true
+        }))
+        .unwrap();
+        let mut inst = instance::Instance::with_id("sample".into(), spec);
+        inst.status = InstanceStatus::Running;
+        inst.last_pid = Some(1234);
+        let generation = inst.generation;
+        state.insert_instance(inst).await.unwrap();
+        let stop = || instance::stop_instance(&state, "sample");
+        assert!(stop().await.is_err());
+        let (_, closed, _) = register_connection(&state, "agent").await;
+        drop(closed);
+        assert!(stop().await.is_err());
+        let (session, mut rx, _) = register_connection(&state, "agent").await;
+        let conn = state.db.get().unwrap();
+        let reject = || {
+            conn.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON instances BEGIN SELECT RAISE(ABORT,'refused'); END;").unwrap()
+        };
+        reject();
+        assert!(stop().await.is_err());
+        assert!(instance::start_instance(&state, "sample").await.is_err());
+        assert!(rx.is_empty());
+        let current = instance::get_instance(&state, "sample").await.unwrap();
+        assert_eq!(
+            (
+                current.status,
+                current.generation,
+                current.desired_running,
+                current.pid
+            ),
+            (InstanceStatus::Running, generation, true, Some(1234))
+        );
+        conn.execute_batch("DROP TRIGGER fail").unwrap();
+        let (result, ()) = tokio::join!(instance::delete_instance(&state, "sample"), async {
+            let seq = rx.recv().await.unwrap().seq();
+            reject();
+            handle_current_up(
+                &state,
+                "agent",
+                session,
+                AgentUp::Status {
+                    instance_id: "sample".into(),
+                    status: InstanceStatus::Stopped,
+                    pid: None,
+                    stop_seq: Some(seq),
+                },
+            )
+            .await;
+        });
+        assert!(result.is_err());
+        tokio::task::yield_now().await;
+        assert!(events.try_recv().is_err());
+        let persisted = db::load_instances(&db::pool_at(&path).unwrap().get().unwrap()).unwrap();
+        let current = state.instances.read().await;
+        for inst in [&current["sample"], &persisted[0]] {
+            assert_eq!(inst.status, InstanceStatus::Stopping);
+            assert_eq!(inst.last_pid, Some(1234));
+            assert!(!inst.spec.desired_running);
+            assert_eq!(inst.generation, generation + 1);
+        }
+    }
 
     #[tokio::test]
     async fn delete_requires_exit_for_current_session_and_stop() {

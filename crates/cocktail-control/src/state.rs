@@ -101,9 +101,6 @@ impl AppState {
             let conn = db.get()?;
             db::ensure_local_node(&conn)?;
             let (instances, schedules) = hydrate_state(&conn)?;
-            let snapshot: Vec<Instance> =
-                instances.values().map(Instance::persist_snapshot).collect();
-            crate::units::sync_snapshot(&conn, &snapshot, &schedules)?;
             let setup_pending = crate::auth::setup_required(&conn)?;
             (instances, schedules, setup_pending)
         };
@@ -293,6 +290,41 @@ impl AppState {
         Ok(result)
     }
 
+    // The caller serializes this node's session. Do not acquire the instance
+    // lifecycle lock here: delete/restart hold it while waiting for a reply.
+    pub(crate) async fn update_remote(
+        &self,
+        id: &str,
+        node: &str,
+        edit: impl FnOnce(&mut Instance),
+    ) -> anyhow::Result<crate::instance::InstanceView> {
+        let _persist = self.persist_lock.lock().await;
+        let mut instances = self.instances.write().await;
+        let schedules = self.schedules.read().await;
+        let current = instances
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+        anyhow::ensure!(
+            current.spec.node_id == node && !crate::instance::is_local_node(node),
+            "instance node changed"
+        );
+        let mut next = current.persist_snapshot();
+        edit(&mut next);
+        let snapshot = instances
+            .values()
+            .filter(|i| i.id != id)
+            .chain(std::iter::once(&next))
+            .map(Instance::persist_snapshot)
+            .collect();
+        self.commit_snapshot(snapshot, &schedules)?;
+        let current = instances.get_mut(id).unwrap();
+        next.last_metrics = current.last_metrics.take();
+        next.last_players = std::mem::take(&mut current.last_players);
+        next.process = current.process.take();
+        *current = next;
+        Ok(current.public_view())
+    }
+
     pub(crate) async fn insert_instance(&self, instance: Instance) -> anyhow::Result<()> {
         let _persist = self.persist_lock.lock().await;
         let mut instances = self.instances.write().await;
@@ -467,15 +499,24 @@ fn restrict_state_file(path: &std::path::Path) {
 fn hydrate_state(
     db: &crate::db_backend::Connection,
 ) -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
+    hydrate_from(db, &state_path())
+}
+
+fn hydrate_from(
+    db: &crate::db_backend::Connection,
+    path: &std::path::Path,
+) -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
     let mut instances: HashMap<_, _> = db::load_instances(db)?
         .into_iter()
         .map(|instance| (instance.id.clone(), instance))
         .collect();
     if let Some(schedules) = db::load_schedules(db)? {
+        let snapshot: Vec<_> = instances.values().map(Instance::persist_snapshot).collect();
+        crate::units::sync_snapshot(db, &snapshot, &schedules)?;
         return Ok((instances, schedules));
     }
     let schedules = if db.kind() == crate::db_backend::DatabaseKind::Sqlite {
-        let (legacy_instances, schedules) = load_from_disk()?;
+        let (legacy_instances, schedules) = load_from_disk(path)?;
         if instances.is_empty() {
             instances = legacy_instances;
         }
@@ -483,22 +524,25 @@ fn hydrate_state(
     } else {
         Vec::new()
     };
+    anyhow::ensure!(
+        schedules
+            .iter()
+            .all(|s| instances.contains_key(&s.instance_id)),
+        "state.json contains schedules for missing instances; reconcile before migration"
+    );
+    let snapshot: Vec<_> = instances.values().map(Instance::persist_snapshot).collect();
     let tx = db.unchecked_transaction()?;
-    db::replace_instances_in(
-        &tx,
-        &instances
-            .values()
-            .map(Instance::persist_snapshot)
-            .collect::<Vec<_>>(),
-    )?;
+    db::replace_instances_in(&tx, &snapshot)?;
+    crate::units::sync_snapshot_in(&tx, &snapshot, &schedules)?;
     db::store_schedules(&tx, &schedules)?;
     tx.commit()?;
     Ok((instances, schedules))
 }
 
-fn load_from_disk() -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
-    let path = state_path();
-    if !path.exists() {
+fn load_from_disk(
+    path: &std::path::Path,
+) -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)> {
+    if !path.try_exists()? {
         return Ok((HashMap::new(), Vec::new()));
     }
     let raw = fs::read_to_string(path)?;
@@ -517,4 +561,46 @@ fn load_from_disk() -> anyhow::Result<(HashMap<String, Instance>, Vec<Schedule>)
         map.insert(inst.id.clone(), inst);
     }
     Ok((map, persisted.schedules))
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn initial_import_rolls_back_the_whole_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("state.json");
+        let spec = serde_json::from_value(
+            serde_json::json!({"name":"demo","workdir":"remote","node_id":"agent","port":26727}),
+        )
+        .unwrap();
+        let instance = Instance::with_id("sample".into(), spec);
+        let raw = serde_json::to_vec(&PersistedState {
+            instances: vec![instance],
+            schedules: vec![],
+        })
+        .unwrap();
+        fs::write(&path, &raw).unwrap();
+        let conn = crate::db_backend::Connection::open_in_memory().unwrap();
+        db::migrate(&conn).unwrap();
+        for table in ["instances", "units", "control_state"] {
+            conn.execute_batch(&format!("CREATE TRIGGER fail BEFORE INSERT ON {table} BEGIN SELECT RAISE(ABORT,'import'); END;")).unwrap();
+            assert!(hydrate_from(&conn, &path).is_err());
+            assert!(db::load_instances(&conn).unwrap().is_empty());
+            assert!(db::load_schedules(&conn).unwrap().is_none());
+            assert_eq!(
+                conn.query_row("SELECT COUNT(*) FROM units", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+            assert_eq!(fs::read(&path).unwrap(), raw);
+            conn.execute_batch("DROP TRIGGER fail").unwrap();
+        }
+        for _ in 0..2 {
+            assert_eq!(hydrate_from(&conn, &path).unwrap().0.len(), 1);
+            assert!(db::load_schedules(&conn).unwrap().unwrap().is_empty());
+            fs::write(&path, "{").unwrap();
+        }
+    }
 }
