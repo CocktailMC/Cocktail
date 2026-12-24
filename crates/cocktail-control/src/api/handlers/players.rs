@@ -244,7 +244,7 @@ pub async fn player_rcon_action(
         serde_json::json!({ "player": name, "command": body.command }),
         "api",
     );
-    match result {
+    match result.map_err(|e| bad_request(e.to_string()))? {
         Some(resp) => Ok(Json(serde_json::json!({ "ok": true, "response": resp }))),
         None => Err(bad_request("rcon not enabled for this instance")),
     }

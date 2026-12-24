@@ -113,8 +113,17 @@ pub fn extract_rcon_config(workdir: &str) -> Option<RconConfig> {
     }
 }
 
-pub fn try_rcon(workdir: &str, command: &str) -> Option<String> {
-    let cfg = extract_rcon_config(workdir)?;
-    let mut client = RconClient::connect(&cfg.host, cfg.port, &cfg.password).ok()?;
-    client.exec(command).ok()
+// Only connection/setup failures are safe to retry via another transport.
+// Once a command write starts, even a write error can mean partial delivery.
+pub fn try_rcon(workdir: &str, command: &str) -> anyhow::Result<Option<String>> {
+    let Some(cfg) = extract_rcon_config(workdir) else {
+        return Ok(None);
+    };
+    let Ok(mut client) = RconClient::connect(&cfg.host, cfg.port, &cfg.password) else {
+        return Ok(None);
+    };
+    client
+        .exec(command)
+        .map(Some)
+        .map_err(|e| e.context("RCON command outcome unknown; verify server state before retrying"))
 }

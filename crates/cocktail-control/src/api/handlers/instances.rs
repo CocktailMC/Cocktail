@@ -407,6 +407,7 @@ pub async fn rcon_exec(
     let cmd = body.command.clone();
     let result = tokio::task::spawn_blocking(move || crate::rcon::try_rcon(&workdir, &cmd))
         .await
+        .map_err(|e| bad_request(e.to_string()))?
         .map_err(|e| bad_request(e.to_string()))?;
     match result {
         Some(resp) => Ok(Json(serde_json::json!({ "ok": true, "response": resp }))),
