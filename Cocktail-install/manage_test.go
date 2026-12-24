@@ -65,12 +65,24 @@ func TestLifecycle(t *testing.T) {
 
 func TestSwapFailureRecovers(t *testing.T) {
 	dir := t.TempDir()
-	must(t, os.Mkdir(filepath.Join(dir, "app"), 0700))
+	app := filepath.Join(dir, "app")
+	must(t, os.Mkdir(app, 0700))
+	probe := filepath.Join(app, "probe.txt")
+	const want = "old-app\n"
+	must(t, os.WriteFile(probe, []byte(want), 0600))
 	if err := swap(dir, filepath.Join(dir, "missing"), true, func(string) {}); err == nil {
 		t.Fatal("missing stage")
 	}
-	_, err := os.Stat(filepath.Join(dir, "app"))
+	got, err := os.ReadFile(probe)
 	must(t, err)
+	if string(got) != want {
+		t.Fatalf("restored bytes = %q, want %q", got, want)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, "app-backup-*"))
+	must(t, err)
+	if len(left) != 0 {
+		t.Fatalf("unexpected backups left after recovery: %v", left)
+	}
 }
 
 func TestActions(t *testing.T) {
