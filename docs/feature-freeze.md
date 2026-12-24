@@ -26,7 +26,7 @@
 | 控制面热接管 | 控制面重启后认回运行中的进程 / 容器；Windows 命名管道、Unix detached runtime | “运行中实例跨重启”的实际验证受本环境限制，见验收报告 |
 | 控制台 / 指标 / 事件 | 实例日志 WebSocket（先回填再增量）、命令发送、`/events/ws` 状态与指标事件、断线重连与 REST 回填 | TPS 依赖核心输出，Vanilla 常取不到；指标不是资源精确计费依据 |
 | 文件与世界 / 备份 | 文件浏览 / 读写 / 上传 / 下载 / mkdir；世界列表 / 导出 / 导入 / 下载 / 重置；备份创建 / 列表 / 预览 / 删除 / 恢复 | 世界导出与下载落 `data/exports/<instance>/`（随机后缀、24h 清理），与备份隔离；恢复前自动快照已在代码中实现，实际结果以验收报告为准；备份 / 恢复 / 删除 / 预览拒绝路径穿越 ID |
-| 计划任务与自动化 | 定时备份 / 重启 / 指令；失败重试、连续失败自动停用与审计；自动化规则 CRUD | `schedules` 及 `next_run` / `enabled` 存入数据库 control_state，旧 SQLite 首次从 state.json 迁移；失败计数与健康状态仅进程内存，重启清零（§4） |
+| 计划任务与自动化 | 定时备份 / 重启 / 指令；失败重试、连续失败自动停用与审计；自动化规则 CRUD | `schedules` 及 `next_run` / `enabled` 存入数据库 control_state，旧 SQLite 首次从 state.json 迁移；连续失败次数一并保存，重启后延续（§4） |
 | 玩家管理 | kick / ban / pardon / op / deop / 白名单；玩家名与 RCON 命令动词白名单校验 | 其余玩家动作走 `/players/{name}/rcon` 或 `/rcon/exec` |
 | 通用 Unit 与 process Driver | Unit CRUD / 激活 / 停用 / 日志 / 模板 / Driver schema；`process` Driver 的 command / args / port / `stop_mode`；TCP 5s 就绪探针；启动前端口预检；指数退避重启；观测失败置 `unknown`/`failed` | `units` 表仍是 `instances` 的只读投影；UI 为只读 Units/Job 控制台，无创建 / 编辑表单 |
 | Job | 13 态状态机、deadline（默认 1800s，`COCKTAIL_JOB_TIMEOUT_SECS`）、超时 `timed_out`、运行中取消（best-effort）、重启后恢复收敛、列表 / 详情 / 取消接口 | 取消不保证运行时侧动作回滚；不承诺分布式事务 |
@@ -64,7 +64,7 @@
 
 | 项 | 当前状态 | AT-D 处理 |
 |:---|:---|:---|
-| 计划任务失败计数 / 健康状态仅进程内存 | 调度配置和下次执行时间已持久化到 control_state，重启后失败计数清零 | 备份数据库与旧 state.json，AT 复查重启语义 |
+| 计划任务恢复 | control_state 保存调度配置、下次执行时间和连续失败次数。旧记录缺少计数时从 0 开始 | 备份数据库与旧 state.json，AT 复查第 5 次失败停用和成功后计数清零 |
 | Unit 重启 attempts 仅进程内存；只有 TCP 就绪探针 | 重启退避 2/4/8…上限 60s、单周期最多 5 次；崩溃循环不因单次启动成功清零 attempts，连续稳定存活 60s 才重置预算（显式 activate 重新获得预算）；观测失败置 `unknown`/`failed`；无 HTTP / 进程级健康检查 | 以验收报告为准；不做新健康检查能力 |
 | 世界重置 API 无服务端二次确认 | 后端直接删除世界目录；管理端已用 `confirmDanger` 要求输入名称确认 | 已知风险；验收只确认 UI 确认与删除语义，不新增服务端确认协议 |
 | 备份恢复前快照与恢复数据完整性 | 代码在恢复前自动创建快照（工作目录不存在时跳过；快照不覆盖被恢复的备份；失败则取消恢复）；先完整解压再 staging → rename → 回滚；损坏备份失败时原 workdir 保留；备份 ID 改为时间戳 + 随机后缀并拒绝路径穿越 | 需验收确认；未见证据前不写成“已验证” |

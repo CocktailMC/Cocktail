@@ -92,7 +92,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 
 | ID | 检查项 | 预期行为 | 方法 | 证据 / 结果位置 | Windows 本机 | Linux |
 |:---|:---|:---|:---|:---|:---|:---|
-| ACC-SCHED-01 | 计划任务 CRUD 与失败语义 | `backup` / `restart` / `command` 计划任务可创建 / 列出 / 删除；配置和下次执行时间写入数据库 control_state；失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计与面板事件；失败计数 / 健康状态仅进程内存，重启清零 | 自动（单测 / API） | 报告 `ACC-SCHED-01`；`instance/registry.rs` 相关测试/审计记录；`data/state.json` | 见报告（单测 / 脚本） | CI ubuntu 单测覆盖 |
+| ACC-SCHED-01 | 计划任务 CRUD 与失败语义 | `backup` / `restart` / `command` 计划任务可创建 / 列出 / 删除；配置和下次执行时间写入数据库 control_state；失败按 60s 重试，连续 5 次自动停用并写 `schedule.disabled` 审计与面板事件；重启后保留连续失败次数，执行成功后清零 | 自动（单测 / API） | 报告 `ACC-SCHED-01`；`instance/registry.rs` 相关测试/审计记录；`data/state.json` | 见报告（单测 / 脚本） | CI ubuntu 单测覆盖 |
 | ACC-SCHED-02 | 自动化规则 | `/automations` 规则 CRUD 受 `automations` 权限约束；规则执行不绕过 Job / 审计语义 | 自动 / 手工 | 报告 `ACC-SCHED-02` | 未纳入本机运行（见报告） | CI 单测覆盖 |
 
 ## 8. 通用 Unit 与 Job
@@ -190,7 +190,7 @@ AT-D 验证冻结范围内的功能是否按设计目标正确实现，重点（
 | LIM-06 | `units` 表是 `instances` 只读投影；P3b 未做 | 通用 Unit 不是独立主数据；实例不可经 Unit API 修改 | 后续版本线 |
 | LIM-07 | Unit 只读控制台，无创建 / 编辑表单；Driver 表单 / 依赖图 / 时间线（P7）未做 | 通用 Unit 管理依赖 API | 后续版本线 |
 | LIM-08 | Unit 仅 TCP 5s 就绪探针；重启 attempts 仅进程内存；无 HTTP / 进程级健康检查 | 健康判断有限，重启计数会清零 | 后续版本线 |
-| LIM-09 | 计划任务配置和下次执行时间存于数据库，失败计数和健康状态在内存 | 旧版首次迁移依赖 state.json，重启清零失败计数 | AT 验证恢复与调度 |
+| LIM-09 | 计划任务配置、下次执行时间和连续失败次数存于数据库 | 旧版 SQLite 首次迁移依赖 state.json，缺失的计数按 0 处理 | AT 验证恢复与调度 |
 | LIM-10 | 文件上传 / 下载全量内存缓冲（body 上限 2 GiB）；世界下载读入内存后删除 | 大文件 OOM 风险 | 后续版本线 |
 | LIM-11 | 世界重置 API 无服务端确认、不自动备份；UI 已要求输入名称 | 直接 API 调用可误删世界 | 已知风险，文档提示 |
 | LIM-12 | 视频教程进度内存态、列表进度恒 0 | 教程进度不可靠 | 后续版本线 |
