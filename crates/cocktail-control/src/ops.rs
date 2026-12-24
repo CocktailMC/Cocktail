@@ -44,7 +44,6 @@ pub fn spawn(state: &SharedState) {
             state.purge_sessions().await;
             crate::automations::tick(&state).await;
             crate::automations::run_backup_hours(&state).await;
-            sample_local_node(&state).await;
             if let Err(e) = tick(&state).await {
                 tracing::debug!(error = %e, "ops tick");
             }
@@ -115,6 +114,7 @@ async fn tick(state: &SharedState) -> anyhow::Result<()> {
         }
     }
     *state.ops.latest.write().await = Some(sample.clone());
+    sample_local_node(state).await;
 
     let qq = QqConfig {
         app_id: cfg.qq_app_id.clone(),

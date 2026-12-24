@@ -72,23 +72,16 @@ impl QqClient {
             "msg_type": 0,
             "msg_seq": seq,
         });
-        let mut last_err = None;
-        if !cfg.group_openid.is_empty() {
-            match post_message(http, cfg, &token, "groups", &cfg.group_openid, &body).await {
-                Ok(()) => {}
-                Err(e) => last_err = Some(e),
+        let mut errors = Vec::new();
+        for (target, id) in [("groups", &cfg.group_openid), ("users", &cfg.user_openid)] {
+            if !id.is_empty()
+                && let Err(error) = post_message(http, cfg, &token, target, id, &body).await
+            {
+                errors.push(format!("{target}: {error}"));
             }
         }
-        if !cfg.user_openid.is_empty() {
-            match post_message(http, cfg, &token, "users", &cfg.user_openid, &body).await {
-                Ok(()) => last_err = None,
-                Err(e) => last_err = Some(e),
-            }
-        }
-        match last_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
+        anyhow::ensure!(errors.is_empty(), "{}", errors.join("; "));
+        Ok(())
     }
 
     async fn access_token(&self, http: &reqwest::Client, cfg: &QqConfig) -> anyhow::Result<String> {
