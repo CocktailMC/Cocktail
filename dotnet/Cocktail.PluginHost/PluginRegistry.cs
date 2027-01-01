@@ -66,18 +66,24 @@ internal sealed class PluginRegistry
                     continue;
                 }
 
-                if (manifest is null || string.IsNullOrWhiteSpace(manifest.Id))
+                if (manifest is null
+                    || string.IsNullOrWhiteSpace(manifest.Id)
+                    || !ValidPluginId(manifest.Id))
                 {
+                    _log.LogError("invalid plugin id in {Dir}", pluginDir);
                     continue;
                 }
-
-                var state = new PluginState
+                if (!_plugins.TryAdd(manifest.Id, new PluginState
                 {
                     Manifest = manifest,
                     Directory = pluginDir,
                     Enabled = saved.GetValueOrDefault(manifest.Id, true),
-                };
-                _plugins[manifest.Id] = state;
+                }))
+                {
+                    _log.LogError("duplicate plugin id {Id} in {Dir}", manifest.Id, pluginDir);
+                    continue;
+                }
+                var state = _plugins[manifest.Id];
                 if (state.Enabled)
                 {
                     await StartPluginAsync(state, ct);
@@ -193,13 +199,27 @@ internal sealed class PluginRegistry
             {
                 throw new InvalidOperationException("no plugin assembly in directory");
             }
-
-            var dll = Path.GetFullPath(Path.Combine(state.Directory, assemblyName));
+            if (Path.IsPathRooted(assemblyName)
+                || assemblyName.Contains("..", StringComparison.Ordinal)
+                || assemblyName.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) >= 0
+                || assemblyName != Path.GetFileName(assemblyName))
+            {
+                throw new InvalidOperationException("plugin assembly must be a bare file name");
+            }
+            var pluginRoot = Path.GetFullPath(state.Directory);
+            var dll = Path.GetFullPath(Path.Combine(pluginRoot, assemblyName));
+            if (!string.Equals(Path.GetDirectoryName(dll), pluginRoot, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("plugin assembly escapes plugin directory");
+            }
             if (!File.Exists(dll))
             {
                 throw new FileNotFoundException("plugin assembly missing", dll);
             }
-
+            if ((File.GetAttributes(dll) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidOperationException("plugin assembly must not be a link");
+            }
             // 校验入口 DLL 的 SHA-256（如果 manifest 声明了 entryAssemblySha256）。
             // 防止磁盘上的 DLL 被替换为恶意版本后仍被加载执行。
             if (!string.IsNullOrWhiteSpace(state.Manifest.EntryAssemblySha256))
@@ -312,6 +332,21 @@ internal sealed class PluginRegistry
         File.WriteAllText(_statePath, JsonSerializer.Serialize(map, PluginJson.Options));
     }
 
+    private static bool ValidPluginId(string id)
+    {
+        if (id.Length == 0 || id.StartsWith('.'))
+        {
+            return false;
+        }
+        foreach (var c in id)
+        {
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.'))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
     /// <summary>
     /// 计算文件 SHA-256，返回小写 hex 字符串（无分隔符）。
     /// 流式读取避免大 DLL 一次性占用内存。

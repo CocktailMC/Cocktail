@@ -244,14 +244,27 @@ fn unwrap_nested_tarball(dest: &Path) -> anyhow::Result<()> {
         return Ok(());
     }
     let inner = files[0].clone();
-    crate::sevenz::extract(&inner, dest)?;
+    if name.ends_with(".tar") {
+        extract_tar_file(&inner, dest)?;
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        extract_tar_gz_file(&inner, dest)?;
+    } else {
+        crate::sevenz::extract(&inner, dest)?;
+    }
     let _ = fs::remove_file(&inner);
-    if name.ends_with(".xz") && !name.ends_with(".tar.xz") {
-        unwrap_nested_tarball(dest)?;
-    } else if name.ends_with(".tar.xz") || name.ends_with(".xz") {
+    if name.ends_with(".xz") {
         unwrap_nested_tarball(dest)?;
     }
     Ok(())
+}
+fn extract_tar_file(path: &Path, dest: &Path) -> anyhow::Result<()> {
+    let file = File::open(path)?;
+    unpack_tar(Archive::new(file), dest)
+}
+fn extract_tar_gz_file(path: &Path, dest: &Path) -> anyhow::Result<()> {
+    let file = File::open(path)?;
+    let gz = GzDecoder::new(file);
+    unpack_tar(Archive::new(gz), dest)
 }
 
 fn maybe_flatten(dest: &Path) -> anyhow::Result<bool> {
@@ -617,5 +630,42 @@ mod tests {
         assert!(merge_tree(&src, &dst).is_err());
         assert_eq!(fs::read(&outside).unwrap(), b"secret");
         let _ = fs::remove_dir_all(&tmp);
+    }
+    #[test]
+    fn nested_tar_gz_skips_symlinks() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("cocktail-nested-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let mut tar_bytes = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_bytes);
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_mode(0o777);
+            link.set_mtime(0);
+            builder
+                .append_link(&mut link, "linked", "/etc/passwd")
+                .unwrap();
+            let mut file = tar::Header::new_gnu();
+            file.set_entry_type(tar::EntryType::Regular);
+            file.set_size(4);
+            file.set_mode(0o644);
+            file.set_mtime(0);
+            builder
+                .append_data(&mut file, "keep.txt", &b"keep"[..])
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&tar_bytes).unwrap();
+        let packed = gz.finish().unwrap();
+        fs::write(root.join("inner.tar.gz"), packed).unwrap();
+        unwrap_nested_tarball(&root).unwrap();
+        assert!(root.join("keep.txt").is_file());
+        assert!(fs::symlink_metadata(root.join("linked")).is_err());
+        let _ = fs::remove_dir_all(&root);
     }
 }

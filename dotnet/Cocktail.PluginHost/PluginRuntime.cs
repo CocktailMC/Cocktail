@@ -29,10 +29,18 @@ internal sealed class PluginRuntime : IPluginContext, IPluginLog, IPluginRouter,
         var plane = Environment.GetEnvironmentVariable("COCKTAIL_PLANE")?.TrimEnd('/')
                     ?? "http://127.0.0.1:11011";
         var http = new HttpClient { BaseAddress = new Uri(plane) };
-        var token = Environment.GetEnvironmentVariable("COCKTAIL_API_TOKEN");
-        if (string.IsNullOrEmpty(token))
+        var token = Environment.GetEnvironmentVariable("COCKTAIL_PLUGIN_TOKEN");
+        if (string.IsNullOrWhiteSpace(token))
         {
-            token = Environment.GetEnvironmentVariable("COCKTAIL_PLUGIN_TOKEN");
+            try
+            {
+                var tokenFile = Path.Combine(HostPaths.DataDir, ".plugin-token");
+                token = File.Exists(tokenFile) ? File.ReadAllText(tokenFile).Trim() : null;
+            }
+            catch (IOException)
+            {
+                token = null;
+            }
         }
         if (!string.IsNullOrEmpty(token))
         {
