@@ -1022,6 +1022,18 @@ fn deny_control(perms: &[String], method: &str, path: &str) -> anyhow::Result<()
         anyhow::bail!("plugins cannot call the extension proxy");
     }
     let m = method.to_ascii_uppercase();
+    if m == "GET"
+        && p.starts_with("/api/v1/instances/")
+        && (p.contains("/properties")
+            || p.contains("/worlds")
+            || p.contains("/backups")
+            || p.contains("/plugins"))
+    {
+        return require_any(
+            perms,
+            &["controlplane.files.read", "controlplane.files.write"],
+        );
+    }
     let need = if p == "/api/v1/instances" && m == "GET"
         || p.starts_with("/api/v1/instances/") && m == "GET" && !p.contains("/files")
     {
@@ -1084,6 +1096,31 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn file_backed_reads_require_files_scope() {
+        let instances_only = vec!["controlplane.instances.read".to_string()];
+        for path in [
+            "/api/v1/instances/abc/properties",
+            "/api/v1/instances/abc/worlds/world/download",
+            "/api/v1/instances/abc/backups",
+            "/api/v1/instances/abc/plugins",
+        ] {
+            assert!(
+                deny_control(&instances_only, "GET", path).is_err(),
+                "{path} must require files permission"
+            );
+        }
+        let files_write = vec!["controlplane.files.write".to_string()];
+        assert!(deny_control(&files_write, "GET", "/api/v1/instances/abc/properties").is_ok());
+        assert!(
+            deny_control(
+                &files_write,
+                "GET",
+                "/api/v1/instances/abc/worlds/world/download"
+            )
+            .is_ok()
+        );
+    }
     #[test]
     fn cannot_call_extension_proxy() {
         assert!(
