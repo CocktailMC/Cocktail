@@ -707,6 +707,10 @@ fn add_dir_to_zip(
 ) -> anyhow::Result<()> {
     for ent in fs::read_dir(current)? {
         let ent = ent?;
+        let file_type = ent.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = ent.path();
         let name = path
             .strip_prefix(root)?
@@ -715,12 +719,12 @@ fn add_dir_to_zip(
         if skip_backup_rel(&name) {
             continue;
         }
-        if path.is_dir() {
+        if file_type.is_dir() {
             if !name.is_empty() {
                 zip.add_directory(format!("{name}/"), opts)?;
             }
             add_dir_to_zip(zip, root, &path, opts)?;
-        } else {
+        } else if file_type.is_file() {
             zip.start_file(name, opts)?;
             let mut f = File::open(&path)?;
             let mut buf = Vec::new();
@@ -800,18 +804,25 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> anyhow::Result<()> {
 }
 
 fn dir_size(path: &Path) -> anyhow::Result<u64> {
-    let mut total = 0u64;
-    if path.is_file() {
-        return Ok(fs::metadata(path)?.len());
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(0);
     }
+    if meta.is_file() {
+        return Ok(meta.len());
+    }
+    let mut total = 0u64;
     for ent in fs::read_dir(path)? {
         let ent = ent?;
-        let p = ent.path();
-        total += if p.is_dir() {
-            dir_size(&p)?
-        } else {
-            ent.metadata()?.len()
-        };
+        let file_type = ent.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            total += dir_size(&ent.path())?;
+        } else if file_type.is_file() {
+            total += ent.metadata()?.len();
+        }
     }
     Ok(total)
 }
@@ -1466,5 +1477,40 @@ mod tests {
             })
             .collect();
         assert!(leftovers.is_empty(), "leftover temp dirs: {leftovers:?}");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn backup_skips_symlinks_outside_workdir() {
+        let (tmp, _cwd) = enter_temp();
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, b"host-secret").unwrap();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("keep.txt"), b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("leak.txt")).unwrap();
+        let outside_dir = tmp.path().join("outside-dir");
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(outside_dir.join("secret.txt"), b"host-secret").unwrap();
+        std::os::unix::fs::symlink(&outside_dir, work.join("leakdir")).unwrap();
+        let bak = create_backup("inst", work.to_str().unwrap()).unwrap();
+        let zip_path = PathBuf::from("data")
+            .join("backups")
+            .join("inst")
+            .join(&bak.id);
+        let mut archive = ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .filter_map(|i| {
+                archive
+                    .by_index(i)
+                    .ok()
+                    .map(|file| file.name().unwrap_or_default().to_string())
+            })
+            .collect();
+        assert!(names.contains(&"keep.txt".to_string()));
+        assert!(
+            !names
+                .iter()
+                .any(|name| name == "leak.txt" || name.starts_with("leakdir/"))
+        );
     }
 }
