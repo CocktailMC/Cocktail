@@ -196,7 +196,10 @@ pub fn external_url_allowed(raw: &str) -> bool {
     if let Ok(ip) = host_trimmed.trim_matches(['[', ']']).parse::<IpAddr>() {
         return !is_private_ip(ip);
     }
-    if host_trimmed.starts_with("0x") || host_trimmed.parse::<u64>().is_ok() {
+    if host_trimmed.starts_with("0x")
+        || host_trimmed.parse::<u64>().is_ok()
+        || host_trimmed.chars().all(|c| c.is_ascii_digit() || c == '.')
+    {
         return false;
     }
     host_trimmed.contains('.')
@@ -530,6 +533,8 @@ mod tests {
         assert!(!external_url_allowed("https://[::ffff:127.0.0.1]/x"));
         assert!(!external_url_allowed("https://[::ffff:7f00:1]/x"));
         assert!(!external_url_allowed("https://localhost./x"));
+        assert!(!external_url_allowed("https://127.1/x"));
+        assert!(!external_url_allowed("https://0177.0.0.1/x"));
         assert!(!external_url_allowed("https://metadata.google.internal/x"));
         assert!(!external_url_allowed("https://svc.cluster.local/x"));
         assert!(!external_url_allowed("file:///etc/passwd"));
