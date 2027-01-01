@@ -78,6 +78,9 @@ fn config_path() -> PathBuf {
 
 fn config_key(path: &Path, create: bool) -> anyhow::Result<[u8; 32]> {
     let key_path = path.with_file_name(".database.key");
+    if std::fs::symlink_metadata(&key_path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        anyhow::bail!("数据库配置密钥不能是符号链接");
+    }
     if !key_path.exists() && create {
         std::fs::create_dir_all(key_path.parent().unwrap())?;
         let mut file = tempfile::NamedTempFile::new_in(key_path.parent().unwrap())?;
@@ -114,6 +117,9 @@ fn save_config(path: &Path, config: &StoredConfig) -> anyhow::Result<()> {
 }
 
 fn load_config(path: &Path) -> anyhow::Result<Option<StoredConfig>> {
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        anyhow::bail!("数据库配置不能是符号链接");
+    }
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -405,10 +405,7 @@ pub async fn ensure_instance_jre(
     mc_version: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
     let major = java_major.unwrap_or_else(|| recommended_java_major(mc_version));
-
-    let work = std::path::absolute(workdir)
-        .with_context(|| format!("resolve instance directory {workdir}"))?;
-    let dest = instance_jre_home(&work);
+    let dest = crate::files::resolve_in_workdir(workdir, INSTANCE_JRE_REL)?;
     if let Some(bin) = locate_java(&dest) {
         let cached_major = major_from_home(&dest);
         // 双重校验：meta 中声明的 major 必须与 java.exe 实际版本一致。
