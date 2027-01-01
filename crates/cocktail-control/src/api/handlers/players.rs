@@ -112,7 +112,7 @@ pub async fn player_detail(
 
 fn read_ops_list(workdir: &str) -> Vec<String> {
     let path = std::path::Path::new(workdir).join("ops.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = crate::util::read_regular_text(&path) else {
         return Vec::new();
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -133,7 +133,7 @@ fn read_ops_list(workdir: &str) -> Vec<String> {
 
 fn read_banned_players(workdir: &str) -> Vec<String> {
     let path = std::path::Path::new(workdir).join("banned-players.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = crate::util::read_regular_text(&path) else {
         return Vec::new();
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {
@@ -154,7 +154,7 @@ fn read_banned_players(workdir: &str) -> Vec<String> {
 
 fn read_banned_ips(workdir: &str) -> Vec<String> {
     let path = std::path::Path::new(workdir).join("banned-ips.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = crate::util::read_regular_text(&path) else {
         return Vec::new();
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {

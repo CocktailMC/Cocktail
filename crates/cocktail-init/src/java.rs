@@ -821,9 +821,13 @@ fn extract_tar_gz(path: &Path, dest: &Path) -> anyhow::Result<()> {
         let Some(out) = safe_join(dest, &rel) else {
             continue;
         };
-        if entry.header().entry_type().is_dir() {
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_symlink() || entry_type.is_hard_link() {
+            continue;
+        }
+        if entry_type.is_dir() {
             fs::create_dir_all(&out)?;
-        } else {
+        } else if entry_type.is_file() {
             if let Some(parent) = out.parent() {
                 fs::create_dir_all(parent)?;
             }

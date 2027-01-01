@@ -105,17 +105,19 @@ pub fn resolve_token() -> String {
         }
     }
     let path = cocktail_shared::paths::data_dir().join(".plugin-token");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            restrict_file(&path);
-            return trimmed.to_string();
+    let regular = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+    if regular {
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                restrict_file(&path);
+                return trimmed.to_string();
+            }
         }
     }
     let token = format!("pt_{}", uuid::Uuid::new_v4());
-    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
-    let _ = std::fs::write(&path, &token);
-    restrict_file(&path);
+    let _ = crate::util::write_atomic_private(&path, token.as_bytes());
     token
 }
 
@@ -621,11 +623,8 @@ fn load_enabled_map() -> HashMap<String, bool> {
 }
 
 fn save_enabled_map(map: &HashMap<String, bool>) {
-    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
-    let _ = std::fs::write(
-        enabled_path(),
-        serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".into()),
-    );
+    let body = serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".into());
+    let _ = crate::util::write_atomic(&enabled_path(), body.as_bytes());
 }
 
 host_fn!(cocktail_log(user_data: HostCtx; level: String, msg: String) {
@@ -904,7 +903,13 @@ fn kv_path(data_dir: &Path, key: &str) -> anyhow::Result<PathBuf> {
     if key.is_empty() || key.contains(':') {
         anyhow::bail!("invalid kv key");
     }
-    path_under(&data_dir.join("kv"), &key)
+    let data = resolved_path(data_dir)?;
+    let kv_root = resolved_path(&data.join("kv"))?;
+    anyhow::ensure!(
+        kv_root == data.join("kv"),
+        "kv directory escapes plugin data"
+    );
+    path_under(&kv_root, &key)
 }
 
 fn resolve_fs_path(ctx: &HostCtx, rel: &str) -> anyhow::Result<PathBuf> {
@@ -950,6 +955,9 @@ fn copy_dir(src: &Path, dest: &Path) -> anyhow::Result<()> {
         }
         let from = entry.path();
         let to = dest.join(entry.file_name());
+        if std::fs::symlink_metadata(&to).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            anyhow::bail!("destination contains symbolic link");
+        }
         if from.is_dir() {
             if from.file_name().and_then(|s| s.to_str()) == Some(".snapshots") {
                 continue;
@@ -1178,5 +1186,31 @@ mod tests {
         assert!(deny_url("http://127.0.0.1:80@evil.example/").is_err());
         assert!(deny_url("https://api.github.com@evil.example/").is_err());
         assert!(deny_url("http://127.0.0.1:8080/api").is_ok());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn kv_path_rejects_symlinked_kv_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data/extensions/gameops/data");
+        std::fs::create_dir_all(&data).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, data.join("kv")).unwrap();
+        assert!(kv_path(&data, "key.json").is_err());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_rejects_symlink_destination() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dst).unwrap();
+        std::fs::write(src.join("a.txt"), b"new").unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, dst.join("a.txt")).unwrap();
+        assert!(copy_dir(&src, &dst).is_err());
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
     }
 }

@@ -54,7 +54,21 @@ fn hex_digit(b: u8) -> Option<u8> {
 /// 失败时返回 Error（由 server 转 RPC error）。
 pub fn get_master_key() -> Result<Vec<u8>, String> {
     let path = key_path();
-
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "master.key must not be a symlink: {}",
+                path.display()
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!(
+                "master.key is not a regular file: {}",
+                path.display()
+            ));
+        }
+        _ => {}
+    }
     // 已存在文件：尝试解析 hex
     if let Ok(text) = std::fs::read_to_string(&path) {
         if let Some(bytes) = unhex(text.trim()) {
@@ -75,15 +89,21 @@ pub fn get_master_key() -> Result<Vec<u8>, String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create data dir: {e}"))?;
     }
-    std::fs::write(&path, hex(&key)).map_err(|e| format!("write master.key: {e}"))?;
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+    let tmp = parent.join(format!(".master.key.{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, hex(&key)).map_err(|e| format!("write master.key: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&path) {
+        if let Ok(meta) = std::fs::metadata(&tmp) {
             let mut perms = meta.permissions();
             perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(&path, perms);
+            let _ = std::fs::set_permissions(&tmp, perms);
         }
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("write master.key: {e}"));
     }
     Ok(key.to_vec())
 }
@@ -162,6 +182,23 @@ mod tests {
         let content = fs::read_to_string("data/master.key").unwrap();
         assert_eq!(content, "not-hex-garbage");
 
+        let _ = fs::remove_dir_all("data");
+        std::env::set_current_dir(prev).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_master_key_is_rejected() {
+        let _guard = cwd_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = std::env::current_dir().unwrap();
+        std::env::set_current_dir(tmp.path()).unwrap();
+        let _ = fs::remove_dir_all("data");
+        fs::create_dir_all("data").unwrap();
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, "data/master.key").unwrap();
+        assert!(get_master_key().is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"keep");
         let _ = fs::remove_dir_all("data");
         std::env::set_current_dir(prev).unwrap();
     }

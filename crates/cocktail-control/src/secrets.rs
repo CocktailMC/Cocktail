@@ -29,27 +29,19 @@ fn salt_path() -> PathBuf {
 /// 仅在 passphrase 模式下使用；hex env/file 模式直接用 32 字节密钥，跳过 HKDF。
 fn load_or_create_salt() -> Vec<u8> {
     let path = salt_path();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Some(bytes) = crypto::unhex(text.trim()) {
-            if bytes.len() == 32 {
-                return bytes;
+    let regular = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+    if regular {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(bytes) = crypto::unhex(text.trim()) {
+                if bytes.len() == 32 {
+                    return bytes;
+                }
             }
         }
     }
     let salt = crypto::random_bytes(32);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&path, crypto::hex(&salt));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(&path, perms);
-        }
-    }
+    let _ = crate::util::write_atomic_private(&path, crypto::hex(&salt).as_bytes());
     salt
 }
 
@@ -72,27 +64,19 @@ fn load_or_create() -> Vec<u8> {
         }
     }
     let path = key_path();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        if let Some(bytes) = crypto::unhex(text.trim()) {
-            if bytes.len() == 32 {
-                return bytes;
+    let regular = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+    if regular {
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Some(bytes) = crypto::unhex(text.trim()) {
+                if bytes.len() == 32 {
+                    return bytes;
+                }
             }
         }
     }
     let key = crypto::random_bytes(32);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    let _ = std::fs::write(&path, crypto::hex(&key));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&path) {
-            let mut perms = meta.permissions();
-            perms.set_mode(0o600);
-            let _ = std::fs::set_permissions(&path, perms);
-        }
-    }
+    let _ = crate::util::write_atomic_private(&path, crypto::hex(&key).as_bytes());
     key
 }
 
