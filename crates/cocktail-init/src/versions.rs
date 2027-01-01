@@ -192,7 +192,7 @@ async fn write_server_jar(
     url: &str,
     label: &str,
 ) -> anyhow::Result<(String, Vec<String>)> {
-    let jar_path = Path::new(workdir).join("server.jar");
+    let jar_path = crate::files::resolve_in_workdir(workdir, "server.jar")?;
     tracing::info!(%url, %label, "downloading server jar");
     // TODO 阶段 2：原 control 端 `http::Transfer::new(label)` + `download_vec(&client, url, &job, ...)`
     // 改为 event push；当前 init 端 `download_vec(url, max_bytes)` 不带进度回调。
@@ -200,7 +200,7 @@ async fn write_server_jar(
     if bytes.len() < 1024 {
         anyhow::bail!("downloaded jar looks too small ({} bytes)", bytes.len());
     }
-    fs::write(&jar_path, &bytes)
+    crate::files::write_workdir_bytes(workdir, "server.jar", &bytes)
         .with_context(|| format!("write downloaded server jar {}", jar_path.display()))?;
     tracing::info!(path = %jar_path.display(), size = bytes.len(), "server jar installed");
     Ok(java_jar_startup("server.jar"))
@@ -567,7 +567,7 @@ async fn install_quilt(
         None => latest_quilt_loader(mc).await?,
     };
     let (_ver, url) = latest_quilt_installer_url().await?;
-    let installer = Path::new(workdir).join("quilt-installer.jar");
+    let installer = crate::files::resolve_in_workdir(workdir, "quilt-installer.jar")?;
     download_file(&url, &installer, "Quilt 安装器").await?;
     let java = installer_java(workdir, mc).await?;
     run_java_installer(
@@ -718,7 +718,7 @@ async fn install_forge(
     let url = format!(
         "https://maven.minecraftforge.net/net/minecraftforge/forge/{combo}/forge-{combo}-installer.jar"
     );
-    let installer = Path::new(workdir).join("forge-installer.jar");
+    let installer = crate::files::resolve_in_workdir(workdir, "forge-installer.jar")?;
     download_file(&url, &installer, &format!("Forge {mc}")).await?;
     let java = installer_java(workdir, mc).await?;
     run_java_installer(&java, workdir, &installer, &["--installServer"]).await?;
@@ -839,7 +839,7 @@ async fn install_neoforge(
     let url = format!(
         "https://maven.neoforged.net/releases/net/neoforged/neoforge/{build}/neoforge-{build}-installer.jar"
     );
-    let installer = Path::new(workdir).join("neoforge-installer.jar");
+    let installer = crate::files::resolve_in_workdir(workdir, "neoforge-installer.jar")?;
     download_file(&url, &installer, &format!("NeoForge {build}")).await?;
     let java = installer_java(workdir, mc).await?;
     run_java_installer(&java, workdir, &installer, &["--installServer"]).await?;

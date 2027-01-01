@@ -71,7 +71,29 @@ pub fn resolve_in_workdir(workdir: &str, relative: &str) -> anyhow::Result<PathB
     }
     Ok(resolved)
 }
-
+/// 在 workdir 内原子写入文件：先经 resolve_in_workdir 校验目标，再写临时文件并 rename 替换，
+/// 避免通过预先放置的符号链接写到 workdir 之外。
+pub(crate) fn write_workdir_bytes(
+    workdir: &str,
+    relative: &str,
+    bytes: &[u8],
+) -> anyhow::Result<PathBuf> {
+    let path = resolve_in_workdir(workdir, relative)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .ok_or_else(|| anyhow::anyhow!("invalid path"))?;
+    let tmp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, bytes)?;
+    if let Err(error) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    Ok(path)
+}
 pub fn list_files(workdir: &str, relative: &str) -> anyhow::Result<Vec<FileEntry>> {
     let dir = resolve_in_workdir(workdir, relative)?;
     if !dir.is_dir() {
@@ -338,10 +360,11 @@ pub fn ensure_seed_files(workdir: &str, port: u16, eula_accepted: bool) -> anyho
     fs::create_dir_all(Path::new(workdir).join("runtime"))?;
     fs::create_dir_all(Path::new(workdir).join(".cocktail").join("tmp"))?;
     fs::create_dir_all(Path::new(workdir).join(".cocktail").join("appdata"))?;
-    let props = PathBuf::from(workdir).join("server.properties");
+    let props = resolve_in_workdir(workdir, "server.properties")?;
     if !props.exists() {
-        fs::write(
-            &props,
+        write_workdir_bytes(
+            workdir,
+            "server.properties",
             format!(
                 "\
 # Cocktail Manager seed
@@ -353,23 +376,31 @@ difficulty=easy
 online-mode=true
 white-list=false
 "
-            ),
+            )
+            .as_bytes(),
         )?;
     } else {
-        set_property_file(&props, "server-port", &port.to_string())?;
+        set_property_file(
+            workdir,
+            "server.properties",
+            "server-port",
+            &port.to_string(),
+        )?;
     }
-    let eula = PathBuf::from(workdir).join("eula.txt");
+    let eula = resolve_in_workdir(workdir, "eula.txt")?;
     if !eula.exists() || eula_accepted {
         write_eula(workdir, eula_accepted)?;
     }
     Ok(())
 }
-
 pub fn sync_port(workdir: &str, port: u16) -> anyhow::Result<()> {
-    let props = PathBuf::from(workdir).join("server.properties");
-    set_property_file(&props, "server-port", &port.to_string())
+    set_property_file(
+        workdir,
+        "server.properties",
+        "server-port",
+        &port.to_string(),
+    )
 }
-
 pub fn create_backup(instance_id: &str, workdir: &str) -> anyhow::Result<BackupInfo> {
     // A-09：ID 只到秒时，同秒内的两次备份会写同一个文件互相覆盖——例如手动备份
     // 与计划任务撞在同一秒，或"恢复"自动创建的恢复前快照恰好与被恢复备份同秒
@@ -1195,7 +1226,7 @@ fn guess_version_from_logs(workdir: &str) -> Option<String> {
 }
 
 pub fn write_mc_version_marker(workdir: &str, version: &str) -> anyhow::Result<()> {
-    let path = Path::new(workdir).join("server.properties");
+    let path = resolve_in_workdir(workdir, "server.properties")?;
     let mut lines: Vec<String> = fs::read_to_string(&path)
         .map(|s| s.lines().map(|l| l.to_string()).collect())
         .unwrap_or_default();
@@ -1206,7 +1237,7 @@ pub fn write_mc_version_marker(workdir: &str, version: &str) -> anyhow::Result<(
 ",
     );
     out.push('\n');
-    fs::write(path, out)?;
+    write_workdir_bytes(workdir, "server.properties", out.as_bytes())?;
     Ok(())
 }
 
@@ -1236,9 +1267,10 @@ pub fn total_dir_bytes(path: &str) -> u64 {
 }
 
 /// 内联自 control 端 `util::set_property_file`：写入/更新 .properties 文件中的某个键。
-fn set_property_file(path: &Path, key: &str, value: &str) -> anyhow::Result<()> {
+fn set_property_file(workdir: &str, relative: &str, key: &str, value: &str) -> anyhow::Result<()> {
+    let path = resolve_in_workdir(workdir, relative)?;
     let mut lines: Vec<String> = if path.exists() {
-        fs::read_to_string(path)?
+        fs::read_to_string(&path)?
             .lines()
             .map(|l| l.to_string())
             .collect()
@@ -1263,25 +1295,20 @@ fn set_property_file(path: &Path, key: &str, value: &str) -> anyhow::Result<()> 
     if !found {
         lines.push(format!("{key}={value}"));
     }
-    fs::write(path, lines.join("\n") + "\n")?;
+    write_workdir_bytes(workdir, relative, (lines.join("\n") + "\n").as_bytes())?;
     Ok(())
 }
-
 /// 内联自 control 端 `util::write_eula`：写入 eula.txt。
 fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
-    let path = Path::new(workdir).join("eula.txt");
     let val = if accepted { "true" } else { "false" };
-    fs::write(
-        path,
-        format!(
-            "# By changing the setting below to TRUE you are indicating your agreement to Mojang EULA.\n\
-             # https://aka.ms/MinecraftEULA\n\
-             eula={val}\n"
-        ),
-    )?;
+    let body = format!(
+        "# By changing the setting below to TRUE you are indicating your agreement to Mojang EULA.\n\
+         # https://aka.ms/MinecraftEULA\n\
+         eula={val}\n"
+    );
+    write_workdir_bytes(workdir, "eula.txt", body.as_bytes())?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1512,5 +1539,25 @@ mod tests {
                 .iter()
                 .any(|name| name == "leak.txt" || name.starts_with("leakdir/"))
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn seed_files_refuse_symlinked_config_outside_workdir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.conf");
+        fs::write(&outside, b"host-only\n").unwrap();
+        let work = tmp.path().join("work");
+        fs::create_dir_all(&work).unwrap();
+        std::os::unix::fs::symlink(&outside, work.join("server.properties")).unwrap();
+        assert!(ensure_seed_files(work.to_str().unwrap(), 25565, true).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"host-only\n");
+
+        let work2 = tmp.path().join("work2");
+        fs::create_dir_all(&work2).unwrap();
+        let outside_eula = tmp.path().join("outside-eula.txt");
+        fs::write(&outside_eula, b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside_eula, work2.join("eula.txt")).unwrap();
+        assert!(ensure_seed_files(work2.to_str().unwrap(), 25565, true).is_err());
+        assert_eq!(fs::read(&outside_eula).unwrap(), b"keep");
     }
 }

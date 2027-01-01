@@ -115,7 +115,12 @@ pub fn write_properties(path: &Path, entries: &[(String, String)]) -> anyhow::Re
 
 pub fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
     let path = Path::new(workdir).join("eula.txt");
-    fs::write(path, eula_contents(accepted))?;
+    let tmp = path.with_file_name(format!(".eula-{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, eula_contents(accepted))?;
+    if let Err(error) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -483,5 +488,25 @@ mod tests {
         assert_eq!(args[0], "-Xms256M");
         // xms = max(128, 256) = 256 for tiny heaps
         assert_eq!(args[1], "-Xmx256M");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn write_eula_replaces_symlink_without_following() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"keep").unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        symlink(&outside, work.join("eula.txt")).unwrap();
+        super::write_eula(work.to_str().unwrap(), true).unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        let meta = std::fs::symlink_metadata(work.join("eula.txt")).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        assert!(
+            std::fs::read_to_string(work.join("eula.txt"))
+                .unwrap()
+                .contains("eula=true")
+        );
     }
 }
