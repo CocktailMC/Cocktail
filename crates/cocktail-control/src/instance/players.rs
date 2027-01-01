@@ -275,7 +275,7 @@ pub async fn history(state: &AppState, instance_id: &str) -> Vec<PlayerInfo> {
 
 pub fn read_whitelist(workdir: &str) -> Vec<String> {
     let path = Path::new(workdir).join("whitelist.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
+    let Ok(raw) = crate::util::read_regular_text(&path) else {
         return Vec::new();
     };
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) else {

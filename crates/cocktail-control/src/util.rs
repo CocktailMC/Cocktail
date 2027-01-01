@@ -148,6 +148,13 @@ fn write_atomic_inner(path: &Path, bytes: &[u8], private: bool) -> anyhow::Resul
     }
     Ok(())
 }
+/// 读取普通文本文件；路径是符号链接时返回错误，避免跟随到工作区外。
+pub fn read_regular_text(path: &Path) -> std::io::Result<String> {
+    if fs::symlink_metadata(path)?.file_type().is_symlink() {
+        return Err(std::io::Error::other("refusing to read symbolic link"));
+    }
+    fs::read_to_string(path)
+}
 pub fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
     let path = Path::new(workdir).join("eula.txt");
     let tmp = path.with_file_name(format!(".eula-{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -435,11 +442,16 @@ pub fn audit(action: &str, instance_id: Option<&str>, detail: serde_json::Value,
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let (Ok(line), Ok(mut f)) = (
-        serde_json::to_string(&entry),
-        OpenOptions::new().create(true).append(true).open(path),
-    ) {
-        let _ = writeln!(f, "{line}");
+    let regular = fs::symlink_metadata(&path)
+        .map(|meta| !meta.file_type().is_symlink())
+        .unwrap_or(true);
+    if regular {
+        if let (Ok(line), Ok(mut f)) = (
+            serde_json::to_string(&entry),
+            OpenOptions::new().create(true).append(true).open(&path),
+        ) {
+            let _ = writeln!(f, "{line}");
+        }
     }
     if let Some(guard) = audit_conn() {
         let row = crate::db::AuditRow {
