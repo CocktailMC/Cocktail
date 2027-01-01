@@ -292,19 +292,29 @@ pub async fn import_world(workdir: &str, world: &str, zip_bytes: &[u8]) -> anyho
 }
 
 fn dir_size(path: &Path) -> anyhow::Result<u64> {
+    fn walk(path: &Path, total: &mut u64, depth: u32) -> anyhow::Result<()> {
+        if depth > 32 {
+            return Ok(());
+        }
+        let meta = fs::symlink_metadata(path)?;
+        if meta.file_type().is_symlink() {
+            return Ok(());
+        }
+        if meta.is_file() {
+            *total += meta.len();
+            return Ok(());
+        }
+        if !meta.is_dir() {
+            return Ok(());
+        }
+        for ent in fs::read_dir(path)? {
+            let ent = ent?;
+            walk(&ent.path(), total, depth + 1)?;
+        }
+        Ok(())
+    }
     let mut total = 0u64;
-    if path.is_file() {
-        return Ok(fs::metadata(path)?.len());
-    }
-    for ent in fs::read_dir(path)? {
-        let ent = ent?;
-        let p = ent.path();
-        total += if p.is_dir() {
-            dir_size(&p)?
-        } else {
-            ent.metadata()?.len()
-        };
-    }
+    walk(path, &mut total, 0)?;
     Ok(total)
 }
 
@@ -502,5 +512,22 @@ mod tests {
         assert!(validate_world_name("my world").is_ok());
         assert!(work.join("world").join("level.dat").exists());
         assert!(!exports.exists());
+    }
+    #[cfg(unix)]
+    #[test]
+    fn world_size_skips_symlinked_host_directories() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().join("instance");
+        let world = work.join("world");
+        fs::create_dir_all(&world).unwrap();
+        fs::write(world.join("level.dat"), b"level").unwrap();
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret.bin"), vec![0u8; 4096]).unwrap();
+        symlink(&outside, world.join("linked")).unwrap();
+        let worlds = list_worlds(work.to_str().unwrap()).unwrap();
+        assert_eq!(worlds.len(), 1);
+        assert_eq!(worlds[0].size_bytes, 5);
     }
 }

@@ -472,13 +472,15 @@ pub async fn rcon_setup(
         ));
     }
     let workdir = view.spec.workdir.clone();
+    let path = instance::files::resolve_in_workdir(&workdir, "server.properties")
+        .await
+        .map_err(|e| bad_request(e.to_string()))?;
     let enable = body.enable;
     let password = body
         .password
         .unwrap_or_else(|| format!("{}", uuid::Uuid::new_v4().simple()));
     let port = body.port.unwrap_or(25575);
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let path = std::path::Path::new(&workdir).join("server.properties");
         let raw = std::fs::read_to_string(&path).unwrap_or_default();
         let mut lines: Vec<String> = raw.lines().map(|l| l.to_string()).collect();
         lines.retain(|l| {
@@ -494,7 +496,15 @@ pub async fn rcon_setup(
         lines.push(format!("rcon.password={password}"));
         let mut out = lines.join("\n");
         out.push('\n');
-        std::fs::write(path, out)?;
+        let tmp = path.with_file_name(format!(
+            ".server.properties.{}.tmp",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::write(&tmp, out)?;
+        if let Err(error) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(error.into());
+        }
         Ok(())
     })
     .await

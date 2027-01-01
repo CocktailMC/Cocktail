@@ -82,6 +82,9 @@ impl RconClient {
 
 pub fn extract_rcon_config(workdir: &str) -> Option<RconConfig> {
     let path = std::path::Path::new(workdir).join("server.properties");
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return None;
+    }
     let raw = std::fs::read_to_string(path).ok()?;
     let mut enabled = false;
     let mut port = 25575u16;
@@ -123,4 +126,22 @@ pub fn try_rcon(workdir: &str, command: &str) -> Option<String> {
     let cfg = extract_rcon_config(workdir)?;
     let mut client = RconClient::connect(&cfg.host, cfg.port, &cfg.password).ok()?;
     client.exec(command).ok()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn rcon_config_ignores_symlinked_server_properties() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(
+            &outside,
+            b"enable-rcon=true\nrcon.password=secret\nrcon.port=25575\n",
+        )
+        .unwrap();
+        symlink(&outside, tmp.path().join("server.properties")).unwrap();
+        assert!(extract_rcon_config(tmp.path().to_str().unwrap()).is_none());
+    }
 }
