@@ -867,9 +867,18 @@ pub fn console_log_path(instance_id: &str) -> std::path::PathBuf {
 }
 
 fn open_console_log(instance_id: &str) -> anyhow::Result<std::fs::File> {
+    anyhow::ensure!(
+        !instance_id.is_empty()
+            && !instance_id.contains(['/', '\\'])
+            && !instance_id.contains(".."),
+        "invalid instance id for console log"
+    );
     let path = console_log_path(instance_id);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        anyhow::bail!("console log must not be a symlink: {}", path.display());
     }
     Ok(std::fs::OpenOptions::new()
         .create(true)
@@ -882,6 +891,9 @@ fn ensure_fifo(path: &std::path::Path) -> anyhow::Result<()> {
     use std::os::unix::fs::FileTypeExt;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        anyhow::bail!("fifo path must not be a symlink: {}", path.display());
     }
     if path.exists() {
         let ft = std::fs::metadata(path)?.file_type();
