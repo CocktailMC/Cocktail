@@ -921,8 +921,14 @@ fn find_files(dir: &Path, name: &str, depth: u32, out: &mut Vec<PathBuf>) {
         return;
     };
     for e in entries.flatten() {
+        let Ok(file_type) = e.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let p = e.path();
-        if p.is_dir() {
+        if file_type.is_dir() {
             find_files(&p, name, depth - 1, out);
         } else if p.file_name().and_then(|n| n.to_str()) == Some(name) {
             out.push(p);
