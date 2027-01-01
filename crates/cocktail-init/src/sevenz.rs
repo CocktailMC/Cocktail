@@ -102,9 +102,51 @@ pub fn ensure_bin() -> anyhow::Result<PathBuf> {
     anyhow::bail!("当前平台缺少已签名的内嵌 7z")
 }
 
+/// 先用 `7z l -slt` 列出条目，检测是否包含符号链接/硬链接。
+/// 7z 解压时会恢复链接并可能被后续条目写穿，因此含链接的压缩包直接拒绝。
+fn archive_has_links(bin: &Path, archive: &Path) -> anyhow::Result<bool> {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("l").arg("-slt").arg(archive);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    hide_console_std(&mut cmd);
+    let out = cmd
+        .output()
+        .map_err(|e| anyhow::anyhow!("无法启动内置 7z（{}）：{e}", bin.display()))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let detail = [stderr.trim(), stdout.trim()]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or("unknown error");
+        anyhow::bail!("7z 列表失败：{detail}");
+    }
+    Ok(list_output_has_links(&String::from_utf8_lossy(&out.stdout)))
+}
+fn list_output_has_links(text: &str) -> bool {
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        if value.trim().is_empty() {
+            continue;
+        }
+        let key = key.trim().to_ascii_lowercase();
+        if key == "symbolic link" || key == "hard link" {
+            return true;
+        }
+    }
+    false
+}
 /// 用内置/系统 7z 解压 archive 到 dest（自动创建 dest 目录）。
 pub fn extract(archive: &Path, dest: &Path) -> anyhow::Result<()> {
     let bin = ensure_bin()?;
+    anyhow::ensure!(
+        !archive_has_links(&bin, archive)?,
+        "压缩包包含符号链接或硬链接，已拒绝"
+    );
     fs::create_dir_all(dest).with_context(|| format!("create {}", dest.display()))?;
     let mut cmd = std::process::Command::new(&bin);
     cmd.arg("x")
@@ -144,7 +186,16 @@ fn hide_console_std(cmd: &mut std::process::Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    #[test]
+    fn detects_link_entries_from_list_output() {
+        assert!(list_output_has_links(
+            "Path = link\nSymbolic Link = /etc/passwd\n"
+        ));
+        assert!(list_output_has_links("Path = hard\nHard Link = keep.txt\n"));
+        assert!(!list_output_has_links(
+            "Path = ok.txt\nSymbolic Link = \nHard Link = \nAttributes = A_\n"
+        ));
+    }
     #[test]
     fn bundled_7za_extracts_roundtrip() {
         // ensure_bin resolves data/runtime/7z relative to the test process cwd.

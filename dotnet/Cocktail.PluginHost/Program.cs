@@ -2,10 +2,14 @@ using System.Text.Json;
 using Cocktail.PluginHost;
 using Cocktail.Sdk;
 
+if (!PluginAuth.HasToken)
+{
+    throw new InvalidOperationException(
+        "COCKTAIL_PLUGIN_TOKEN or data/.plugin-token is required to start the plugin host");
+}
 var builder = WebApplication.CreateBuilder(args);
 builder.Logging.AddSimpleConsole(o => o.SingleLine = true);
 builder.Services.AddSingleton<PluginRegistry>();
-
 var app = builder.Build();
 var registry = app.Services.GetRequiredService<PluginRegistry>();
 await registry.DiscoverAndLoadAsync(CancellationToken.None);
@@ -27,8 +31,12 @@ app.MapGet("/health", (PluginRegistry plugins) =>
     }, PluginJson.Options);
 });
 
-app.MapGet("/v1/catalog", (PluginRegistry plugins) =>
+app.MapGet("/v1/catalog", (HttpRequest req, PluginRegistry plugins) =>
 {
+    if (!PluginAuth.Ok(req))
+    {
+        return Results.Unauthorized();
+    }
     var items = plugins.All.Select(p => new
     {
         id = p.Manifest.Id,
@@ -44,15 +52,21 @@ app.MapGet("/v1/catalog", (PluginRegistry plugins) =>
     });
     return Results.Json(new { items }, PluginJson.Options);
 });
-
-app.MapPost("/v1/reload", async (PluginRegistry plugins, CancellationToken ct) =>
+app.MapPost("/v1/reload", async (HttpRequest req, PluginRegistry plugins, CancellationToken ct) =>
 {
+    if (!PluginAuth.Ok(req))
+    {
+        return Results.Unauthorized();
+    }
     await plugins.ReloadAsync(ct);
     return Results.Json(new { ok = true, plugins = plugins.All.Count }, PluginJson.Options);
 });
-
-app.MapPut("/v1/plugins/{id}/enabled", async (string id, EnabledBody body, PluginRegistry plugins, CancellationToken ct) =>
+app.MapPut("/v1/plugins/{id}/enabled", async (string id, HttpRequest req, EnabledBody body, PluginRegistry plugins, CancellationToken ct) =>
 {
+    if (!PluginAuth.Ok(req))
+    {
+        return Results.Unauthorized();
+    }
     try
     {
         await plugins.SetEnabledAsync(id, body.Enabled, ct);
@@ -119,7 +133,11 @@ if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase))
 {
     url = "http://" + url;
 }
-
+if (!PluginAuth.IsLoopbackUrl(url))
+{
+    throw new InvalidOperationException(
+        $"COCKTAIL_PLUGIN_BIND must listen on a loopback address, got {url}");
+}
 app.Logger.LogInformation("Cocktail plugin host listening on {Url}", url);
 app.Run(url);
 
@@ -137,20 +155,73 @@ internal sealed class RawBytesResult(int status, string contentType, byte[] body
 
 internal static class PluginAuth
 {
+    private static readonly Lazy<string?> Token = new(ResolveToken);
+    public static bool HasToken => !string.IsNullOrEmpty(Token.Value);
+    private static string? ResolveToken()
+    {
+        var env = Environment.GetEnvironmentVariable("COCKTAIL_PLUGIN_TOKEN");
+        if (!string.IsNullOrWhiteSpace(env))
+        {
+            return env.Trim();
+        }
+        try
+        {
+            var path = Path.Combine(HostPaths.DataDir, ".plugin-token");
+            if (File.Exists(path))
+            {
+                var value = File.ReadAllText(path).Trim();
+                if (value.Length > 0)
+                {
+                    return value;
+                }
+            }
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+    public static bool IsLoopbackUrl(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        {
+            return false;
+        }
+        if (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+        if (uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return System.Net.IPAddress.TryParse(uri.Host, out var ip)
+            && System.Net.IPAddress.IsLoopback(ip);
+    }
+    private static bool FixedEquals(string left, string right)
+    {
+        var a = System.Text.Encoding.UTF8.GetBytes(left);
+        var b = System.Text.Encoding.UTF8.GetBytes(right);
+        return a.Length == b.Length
+            && System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(a, b);
+    }
     public static bool Ok(HttpRequest req)
     {
-        var expected = Environment.GetEnvironmentVariable("COCKTAIL_PLUGIN_TOKEN");
+        var expected = Token.Value;
         if (string.IsNullOrEmpty(expected))
         {
-            return true;
+            return false;
         }
-
-        if (req.Headers.TryGetValue("X-Cocktail-Plugin", out var header) && header == expected)
+        if (req.Headers.TryGetValue("X-Cocktail-Plugin", out var header)
+            && FixedEquals(header.ToString(), expected))
         {
             return true;
         }
-
         var auth = req.Headers.Authorization.ToString();
-        return auth.Equals($"Bearer {expected}", StringComparison.Ordinal);
+        return auth.StartsWith("Bearer ", StringComparison.Ordinal)
+            && FixedEquals(auth["Bearer ".Length..], expected);
     }
 }
