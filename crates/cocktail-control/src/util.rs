@@ -113,6 +113,41 @@ pub fn write_properties(path: &Path, entries: &[(String, String)]) -> anyhow::Re
     Ok(())
 }
 
+/// 同目录临时文件 + rename 原子替换，替换符号链接本身而不跟随到链接目标。
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_atomic_inner(path, bytes, false)
+}
+/// 同 [`write_atomic`]，但临时文件在 rename 前即设为 0600（Unix）。
+pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    write_atomic_inner(path, bytes, true)
+}
+fn write_atomic_inner(path: &Path, bytes: &[u8], private: bool) -> anyhow::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".into());
+    let tmp = parent.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::write(&tmp, bytes)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(&tmp)?.permissions();
+        perms.set_mode(0o600);
+        fs::set_permissions(&tmp, perms)?;
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    if let Err(error) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
+    Ok(())
+}
 pub fn write_eula(workdir: &str, accepted: bool) -> anyhow::Result<()> {
     let path = Path::new(workdir).join("eula.txt");
     let tmp = path.with_file_name(format!(".eula-{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -135,6 +170,9 @@ pub(crate) fn eula_contents(accepted: bool) -> String {
 
 pub fn eula_is_accepted(workdir: &str) -> bool {
     let path = Path::new(workdir).join("eula.txt");
+    if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return false;
+    }
     fs::read_to_string(path)
         .map(|s| {
             s.lines().any(|l| {
@@ -508,5 +546,20 @@ mod tests {
                 .unwrap()
                 .contains("eula=true")
         );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_replaces_symlink_without_following() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        std::fs::write(&outside, b"keep").unwrap();
+        let link = tmp.path().join("target.txt");
+        symlink(&outside, &link).unwrap();
+        super::write_atomic(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        let meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(meta.is_file() && !meta.file_type().is_symlink());
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
     }
 }

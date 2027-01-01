@@ -143,15 +143,17 @@ fn is_private_ip(ip: IpAddr) -> bool {
                 || v.is_loopback()
                 || v.is_link_local()
                 || v.is_broadcast()
+                || v.is_multicast()
                 || v.is_unspecified()
                 || v.octets()[0] == 0
                 || (v.octets()[0] == 100 && (64..128).contains(&v.octets()[1]))
         }
         IpAddr::V6(v) => {
-            v.is_loopback()
-                || v.is_unspecified()
-                || (v.segments()[0] & 0xfe00) == 0xfc00
-                || (v.segments()[0] & 0xffc0) == 0xfe80
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_private_ip(IpAddr::V4(v4));
+            }
+            let first = v.segments()[0];
+            !(0x2000..=0x3fff).contains(&first)
         }
     }
 }
@@ -178,30 +180,31 @@ pub fn external_url_allowed(raw: &str) -> bool {
         Some((h, port)) if port.chars().all(|c| c.is_ascii_digit()) => h,
         _ => host,
     };
-    if host_only.is_empty() {
+    if host_only.is_empty() || host_only.contains('%') {
         return false;
     }
+    let host_trimmed = host_only.trim_end_matches('.');
     if matches!(
-        host_only,
+        host_trimmed,
         "localhost" | "metadata" | "metadata.google.internal"
     ) {
         return false;
     }
-    if host_only.ends_with(".local") || host_only.ends_with(".internal") {
+    if host_trimmed.ends_with(".local") || host_trimmed.ends_with(".internal") {
         return false;
     }
-    if let Ok(ip) = host_only.trim_matches(['[', ']']).parse::<IpAddr>() {
+    if let Ok(ip) = host_trimmed.trim_matches(['[', ']']).parse::<IpAddr>() {
         return !is_private_ip(ip);
     }
-    if host_only.starts_with("0x") || host_only.parse::<u64>().is_ok() {
+    if host_trimmed.starts_with("0x") || host_trimmed.parse::<u64>().is_ok() {
         return false;
     }
-    host_only.contains('.')
+    host_trimmed.contains('.')
 }
 
 pub async fn resolve_host_external(host: &str, port: u16) -> bool {
-    if host.parse::<IpAddr>().is_ok() {
-        return true;
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return !is_private_ip(ip);
     }
     let target = format!("{host}:{port}");
     match tokio::net::lookup_host(target).await {
@@ -240,7 +243,11 @@ pub async fn external_url_allowed_resolved(raw: &str) -> bool {
         }
         _ => (host, 443),
     };
-    resolve_host_external(host_only.trim_matches(['[', ']']), port).await
+    resolve_host_external(
+        host_only.trim_end_matches('.').trim_matches(['[', ']']),
+        port,
+    )
+    .await
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -520,6 +527,9 @@ mod tests {
         assert!(!external_url_allowed("https://172.16.0.1/x"));
         assert!(!external_url_allowed("https://[::1]/x"));
         assert!(!external_url_allowed("https://[fd00::1]/x"));
+        assert!(!external_url_allowed("https://[::ffff:127.0.0.1]/x"));
+        assert!(!external_url_allowed("https://[::ffff:7f00:1]/x"));
+        assert!(!external_url_allowed("https://localhost./x"));
         assert!(!external_url_allowed("https://metadata.google.internal/x"));
         assert!(!external_url_allowed("https://svc.cluster.local/x"));
         assert!(!external_url_allowed("file:///etc/passwd"));
@@ -536,6 +546,8 @@ mod tests {
         assert!(!external_url_allowed_resolved("https://10.1.2.3/x").await);
         assert!(!external_url_allowed_resolved("https://192.168.0.1/x").await);
         assert!(!external_url_allowed_resolved("https://169.254.169.254/x").await);
+        assert!(!external_url_allowed_resolved("https://[::ffff:127.0.0.1]/x").await);
+        assert!(!external_url_allowed_resolved("https://localhost./x").await);
         assert!(!external_url_allowed_resolved("http://example.com/x").await);
         assert!(!external_url_allowed_resolved("").await);
     }

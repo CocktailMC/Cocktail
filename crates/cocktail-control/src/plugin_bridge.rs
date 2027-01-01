@@ -105,17 +105,19 @@ pub fn resolve_token() -> String {
         }
     }
     let path = cocktail_shared::paths::data_dir().join(".plugin-token");
-    if let Ok(existing) = std::fs::read_to_string(&path) {
-        let trimmed = existing.trim();
-        if !trimmed.is_empty() {
-            restrict_file(&path);
-            return trimmed.to_string();
+    let regular = std::fs::symlink_metadata(&path)
+        .is_ok_and(|meta| meta.is_file() && !meta.file_type().is_symlink());
+    if regular {
+        if let Ok(existing) = std::fs::read_to_string(&path) {
+            let trimmed = existing.trim();
+            if !trimmed.is_empty() {
+                restrict_file(&path);
+                return trimmed.to_string();
+            }
         }
     }
     let token = format!("pt_{}", uuid::Uuid::new_v4());
-    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
-    let _ = std::fs::write(&path, &token);
-    restrict_file(&path);
+    let _ = crate::util::write_atomic_private(&path, token.as_bytes());
     token
 }
 
@@ -621,11 +623,8 @@ fn load_enabled_map() -> HashMap<String, bool> {
 }
 
 fn save_enabled_map(map: &HashMap<String, bool>) {
-    let _ = std::fs::create_dir_all(cocktail_shared::paths::data_dir());
-    let _ = std::fs::write(
-        enabled_path(),
-        serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".into()),
-    );
+    let body = serde_json::to_string_pretty(map).unwrap_or_else(|_| "{}".into());
+    let _ = crate::util::write_atomic(&enabled_path(), body.as_bytes());
 }
 
 host_fn!(cocktail_log(user_data: HostCtx; level: String, msg: String) {

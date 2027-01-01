@@ -110,8 +110,8 @@ pub(crate) fn detect_modloader_startup(workdir: &Path) -> Option<(String, Vec<St
     if let Some(args_file) = args_files.first() {
         let rel = pathdiff(workdir, args_file);
         let jvm = workdir.join("user_jvm_args.txt");
-        if !jvm.exists() {
-            let _ = fs::write(&jvm, "# Cocktail-managed JVM args\n");
+        if std::fs::symlink_metadata(&jvm).is_err() {
+            let _ = crate::util::write_atomic(&jvm, b"# Cocktail-managed JVM args\n");
         }
         return Some((
             "java".into(),

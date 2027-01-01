@@ -1528,6 +1528,9 @@ pub fn tail_console_log(unit_id: &str, tail: usize) -> Vec<String> {
     let path = cocktail_shared::paths::data_dir()
         .join("logs")
         .join(format!("{}.console.log", safe_instance_id(unit_id)));
+    if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Vec::new();
+    }
     let Ok(file) = std::fs::File::open(path) else {
         return Vec::new();
     };
