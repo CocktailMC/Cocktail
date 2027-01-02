@@ -54,6 +54,14 @@ pub async fn create_instance(
     }
     ensure_port_free(state, req.port, &node_id, None).await?;
 
+    if crate::util::is_plugin_machine()
+        && (req.command.is_some()
+            || !req.args.is_empty()
+            || req.docker_image.is_some()
+            || req.runtime != RuntimeKind::Process)
+    {
+        anyhow::bail!("plugins cannot set command, args, image or container runtime for instances");
+    }
     let id = Uuid::new_v4().to_string();
     let workdir = req
         .workdir
@@ -139,6 +147,14 @@ async fn update_instance_locked(
     let current = get_instance(state, id)
         .await
         .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+    if crate::util::is_plugin_machine()
+        && (req.command.is_some()
+            || req.args.is_some()
+            || req.docker_image.is_some()
+            || req.runtime.is_some())
+    {
+        anyhow::bail!("plugins cannot change instance command, args, image or runtime");
+    }
     ensure_exclusive_workdir(state, &current.spec.workdir, Some(id)).await?;
     let target_node = req
         .node_id
@@ -1551,6 +1567,18 @@ pub async fn apply_spec_body(
     }
     if !cluster::node_exists(state, &manifest.spec.node_id).await {
         anyhow::bail!("节点不存在：{}", manifest.spec.node_id);
+    }
+    if crate::util::is_plugin_machine() {
+        let current = get_instance(state, id)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("instance not found"))?;
+        anyhow::ensure!(
+            manifest.spec.command == current.spec.command
+                && manifest.spec.args == current.spec.args
+                && manifest.spec.docker_image == current.spec.docker_image
+                && manifest.spec.runtime == current.spec.runtime,
+            "plugins cannot change instance command, args, image or runtime"
+        );
     }
     ensure_port_free(state, manifest.spec.port, &manifest.spec.node_id, Some(id)).await?;
     ensure_exclusive_workdir(state, &manifest.spec.workdir, Some(id)).await?;
