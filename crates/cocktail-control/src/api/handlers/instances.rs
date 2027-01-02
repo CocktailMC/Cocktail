@@ -9,7 +9,10 @@ use axum::response::IntoResponse;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 
-use crate::api::handlers::{ErrorBody, bad_request, current_admin, map_result, not_found};
+use crate::api::handlers::{
+    ErrorBody, bad_request, caller_can_settings, current_admin, map_result, not_found,
+    redact_instance_secrets,
+};
 use crate::instance::{
     self, BulkActionRequest, CommandRequest, CreateInstanceRequest, EulaRequest, InstanceEvent,
     InstanceStatus, PropertiesUpdate, UpdateInstanceRequest,
@@ -17,17 +20,27 @@ use crate::instance::{
 use crate::state::SharedState;
 use crate::util;
 
-pub async fn list_instances(State(state): State<SharedState>) -> impl IntoResponse {
-    Json(instance::list_instances(&state).await)
+pub async fn list_instances(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let list = instance::list_instances(&state)
+        .await
+        .into_iter()
+        .map(|view| redact_instance_secrets(view, can_settings))
+        .collect::<Vec<_>>();
+    Json(list)
 }
-
 pub async fn get_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
+    let can_settings = caller_can_settings(&state, &headers).await;
     instance::get_instance(&state, &id)
         .await
-        .map(Json)
+        .map(|view| Json(redact_instance_secrets(view, can_settings)))
         .ok_or_else(|| not_found("instance not found"))
 }
 
@@ -47,9 +60,14 @@ pub async fn create_instance(
 pub async fn update_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(req): Json<UpdateInstanceRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::update_instance(&state, &id, req).await)
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = instance::update_instance(&state, &id, req)
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 pub async fn accept_eula(
@@ -65,9 +83,11 @@ pub async fn start_instance(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(
-        crate::jobs::start_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
-    )
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = crate::jobs::start_instance(&state, &id, "api", crate::jobs::client_key(&headers))
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 pub async fn stop_instance(
@@ -75,9 +95,11 @@ pub async fn stop_instance(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(
-        crate::jobs::stop_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
-    )
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = crate::jobs::stop_instance(&state, &id, "api", crate::jobs::client_key(&headers))
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 pub async fn restart_instance(
@@ -85,11 +107,13 @@ pub async fn restart_instance(
     Path(id): Path<String>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(
-        crate::jobs::restart_instance(&state, &id, "api", crate::jobs::client_key(&headers)).await,
-    )
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result =
+        crate::jobs::restart_instance(&state, &id, "api", crate::jobs::client_key(&headers))
+            .await
+            .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
-
 pub async fn delete_instance(
     State(state): State<SharedState>,
     Path(id): Path<String>,
@@ -382,9 +406,14 @@ pub async fn get_instance_spec(
 pub async fn apply_instance_spec(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     body: String,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::apply_spec_body(&state, &id, &body).await)
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = instance::apply_spec_body(&state, &id, &body)
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 #[derive(Deserialize)]

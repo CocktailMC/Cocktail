@@ -1,13 +1,14 @@
+use crate::api::handlers::{
+    ErrorBody, bad_request, caller_can_settings, map_result, not_found, redact_instance_secrets,
+};
+use crate::instance::{self, WriteFileRequest};
+use crate::state::SharedState;
 use axum::Json;
 use axum::extract::multipart::Multipart;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
-
-use crate::api::handlers::{ErrorBody, bad_request, map_result, not_found};
-use crate::instance::{self, WriteFileRequest};
-use crate::state::SharedState;
 
 #[derive(Deserialize)]
 pub struct PathQuery {
@@ -137,6 +138,7 @@ fn default_true_bool() -> bool {
 pub async fn install_jar(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(q): Query<InstallJarQuery>,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
@@ -157,9 +159,12 @@ pub async fn install_jar(
         }
     }
     let bytes = bytes.ok_or_else(|| bad_request("missing file field"))?;
-    map_result(
-        instance::install_local_jar(&state, &id, &q.path, bytes, Some(q.core), q.accept_eula).await,
-    )
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result =
+        instance::install_local_jar(&state, &id, &q.path, bytes, Some(q.core), q.accept_eula)
+            .await
+            .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 #[derive(Deserialize)]
@@ -193,6 +198,7 @@ fn archive_args(q: &ImportArchiveQuery) -> serde_json::Result<Vec<String>> {
 pub async fn import_archive(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Query(q): Query<ImportArchiveQuery>,
     mut multipart: Multipart,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
@@ -236,6 +242,9 @@ pub async fn import_archive(
             }
         };
     let _ = tokio::fs::remove_dir_all(&staging).await;
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let mut result = result;
+    result.instance = redact_instance_secrets(result.instance, can_settings);
     map_result(Ok(result))
 }
 
@@ -303,9 +312,14 @@ pub struct StartupJarBody {
 pub async fn set_startup_jar(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(body): Json<StartupJarBody>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::set_startup_jar(&state, &id, &body.path).await)
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = instance::set_startup_jar(&state, &id, &body.path)
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 #[cfg(test)]
