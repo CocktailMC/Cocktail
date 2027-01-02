@@ -1,5 +1,8 @@
+use crate::api::handlers::current_admin;
+use crate::state::SharedState;
 use axum::Json;
-use axum::extract::Query;
+use axum::extract::{Query, State};
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -26,9 +29,13 @@ pub struct AuditListResponse {
     pub offset: usize,
 }
 
-pub async fn list_audit(Query(q): Query<AuditQuery>) -> Json<AuditListResponse> {
+pub async fn list_audit(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Query(q): Query<AuditQuery>,
+) -> Json<AuditListResponse> {
     let limit = q.limit.clamp(1, 200);
-    let (items, total) = crate::util::list_audit(
+    let (mut items, total) = crate::util::list_audit(
         limit,
         q.offset,
         q.action.as_deref(),
@@ -36,6 +43,15 @@ pub async fn list_audit(Query(q): Query<AuditQuery>) -> Json<AuditListResponse> 
         q.actor.as_deref(),
         q.q.as_deref(),
     );
+    let can_settings = match current_admin(&state, &headers).await {
+        Ok(admin) => crate::auth::can(&admin.role, "settings"),
+        Err(_) => false,
+    };
+    if !can_settings {
+        for item in &mut items {
+            crate::util::redact_env_values(&mut item.detail);
+        }
+    }
     Json(AuditListResponse {
         items,
         total,

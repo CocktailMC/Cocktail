@@ -431,6 +431,28 @@ pub fn is_plugin_machine() -> bool {
     PLUGIN_MACHINE.try_with(|v| *v).unwrap_or(false)
 }
 
+/// 递归把 JSON 对象中所有 `env` 映射的值替换为 `***`。
+pub fn redact_env_values(value: &mut serde_json::Value) {
+    fn walk(value: &mut serde_json::Value) {
+        if let Some(obj) = value.as_object_mut() {
+            for (key, child) in obj.iter_mut() {
+                if key == "env" {
+                    if let Some(env) = child.as_object_mut() {
+                        for entry in env.values_mut() {
+                            *entry = serde_json::Value::String("***".into());
+                        }
+                    }
+                }
+                walk(child);
+            }
+        } else if let Some(list) = value.as_array_mut() {
+            for child in list {
+                walk(child);
+            }
+        }
+    }
+    walk(value);
+}
 pub fn current_actor(fallback: &str) -> String {
     ACTOR
         .try_with(|a| a.clone())
@@ -567,6 +589,17 @@ mod tests {
                 .unwrap()
                 .contains("eula=true")
         );
+    }
+    #[test]
+    fn redact_env_values_hides_secrets() {
+        let mut value = serde_json::json!({
+            "driver_spec": { "env": { "PASSWORD": "secret", "PORT": "8080" } },
+            "items": [{ "env": { "TOKEN": "abc" } }]
+        });
+        super::redact_env_values(&mut value);
+        assert_eq!(value["driver_spec"]["env"]["PASSWORD"], "***");
+        assert_eq!(value["driver_spec"]["env"]["PORT"], "***");
+        assert_eq!(value["items"][0]["env"]["TOKEN"], "***");
     }
     #[cfg(unix)]
     #[test]
