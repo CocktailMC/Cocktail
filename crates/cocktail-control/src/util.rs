@@ -413,13 +413,22 @@ pub struct AuditEntry<'a> {
 
 tokio::task_local! {
     pub static ACTOR: String;
+    pub static PLUGIN_MACHINE: bool;
 }
-
 pub async fn with_actor<F, T>(actor: String, fut: F) -> T
 where
     F: std::future::Future<Output = T>,
 {
     ACTOR.scope(actor, fut).await
+}
+pub async fn with_plugin_machine<F, T>(plugin: bool, fut: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    PLUGIN_MACHINE.scope(plugin, fut).await
+}
+pub fn is_plugin_machine() -> bool {
+    PLUGIN_MACHINE.try_with(|v| *v).unwrap_or(false)
 }
 
 pub fn current_actor(fallback: &str) -> String {

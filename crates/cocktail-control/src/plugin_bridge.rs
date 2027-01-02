@@ -1046,9 +1046,9 @@ fn deny_control(perms: &[String], method: &str, path: &str) -> anyhow::Result<()
             &["controlplane.files.read", "controlplane.files.write"],
         );
     } else if p.contains("/files")
-        || p.contains("/modrinth/install")
-        || p.contains("/hangar/install")
-        || p.contains("/spiget/install")
+        || p.contains("/install")
+        || p.contains("/import-archive")
+        || p.contains("/startup-jar")
     {
         "controlplane.files.write"
     } else if p.starts_with("/api/v1/instances") {
@@ -1120,6 +1120,24 @@ mod tests {
             )
             .is_ok()
         );
+    }
+    #[test]
+    fn install_endpoints_require_files_scope() {
+        let instances_write = vec!["controlplane.instances.write".to_string()];
+        for path in [
+            "/api/v1/instances/abc/install",
+            "/api/v1/instances/abc/install-jar",
+            "/api/v1/instances/abc/import-archive",
+            "/api/v1/instances/abc/startup-jar",
+        ] {
+            assert!(
+                deny_control(&instances_write, "POST", path).is_err(),
+                "{path} must require files.write"
+            );
+        }
+        let files_write = vec!["controlplane.files.write".to_string()];
+        assert!(deny_control(&files_write, "POST", "/api/v1/instances/abc/install-jar").is_ok());
+        assert!(deny_control(&files_write, "POST", "/api/v1/instances/abc/import-archive").is_ok());
     }
     #[test]
     fn cannot_call_extension_proxy() {

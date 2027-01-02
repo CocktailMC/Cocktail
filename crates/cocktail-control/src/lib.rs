@@ -1002,7 +1002,11 @@ async fn auth_middleware(
         }
     }
 
-    crate::util::with_actor(actor, next.run(req)).await
+    crate::util::with_plugin_machine(
+        plugin_machine,
+        crate::util::with_actor(actor, next.run(req)),
+    )
+    .await
 }
 
 /// 插件 Token 允许的路径集合。保持与 `plugin_bridge::deny_control` 一致：
