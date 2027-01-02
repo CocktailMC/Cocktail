@@ -1,6 +1,6 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use std::collections::BTreeMap;
 
@@ -8,7 +8,7 @@ use cocktail_unit::{DesiredState, JobState, PlacementSpec, UnitKind, UnitSpec};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::api::handlers::{ApiError, ErrorBody, bad_request, db_conn, not_found};
+use crate::api::handlers::{ApiError, ErrorBody, bad_request, current_admin, db_conn, not_found};
 use crate::jobs;
 use crate::state::SharedState;
 use crate::unit_driver;
@@ -148,26 +148,55 @@ pub async fn cancel_job(
 
 pub async fn list_units(
     State(state): State<SharedState>,
+    headers: HeaderMap,
     Query(query): Query<UnitQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let can_settings = caller_can_settings(&state, &headers).await;
     let conn = db_conn(&state)?;
-    units::list(&conn, query.kind.as_deref())
-        .map(Json)
-        .map_err(|err| bad_request(err.to_string()))
+    let list =
+        units::list(&conn, query.kind.as_deref()).map_err(|err| bad_request(err.to_string()))?;
+    Ok(Json(
+        list.into_iter()
+            .map(|unit| redact_unit_secrets(unit, can_settings))
+            .collect::<Vec<_>>(),
+    ))
 }
-
 pub async fn get_unit(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     unit_driver::refresh(&state, &id).await;
+    let can_settings = caller_can_settings(&state, &headers).await;
     let conn = db_conn(&state)?;
     let unit = units::get(&conn, &id)
         .map_err(|err| bad_request(err.to_string()))?
         .ok_or_else(|| not_found("unit not found"))?;
-    Ok(Json(unit))
+    Ok(Json(redact_unit_secrets(unit, can_settings)))
 }
-
+async fn caller_can_settings(state: &SharedState, headers: &HeaderMap) -> bool {
+    match current_admin(state, headers).await {
+        Ok(admin) => crate::auth::can(&admin.role, "settings"),
+        Err(_) => false,
+    }
+}
+fn redact_unit_secrets(mut unit: units::UnitView, can_settings: bool) -> units::UnitView {
+    if can_settings {
+        return unit;
+    }
+    if let Some(driver) = unit
+        .spec
+        .get_mut("driver_spec")
+        .and_then(Value::as_object_mut)
+    {
+        if let Some(env) = driver.get_mut("env").and_then(Value::as_object_mut) {
+            for value in env.values_mut() {
+                *value = Value::String("***".into());
+            }
+        }
+    }
+    unit
+}
 pub async fn list_unit_drivers() -> impl IntoResponse {
     Json(serde_json::json!([
         {
@@ -304,7 +333,10 @@ pub async fn create_unit(
                 }),
             ));
         }
-        return Ok((StatusCode::CREATED, unit_after(&state, &unit.id)?));
+        return Ok((
+            StatusCode::CREATED,
+            unit_after(&state, &unit.id, &headers).await?,
+        ));
     }
     Ok((StatusCode::CREATED, Json(unit)))
 }
@@ -393,7 +425,7 @@ pub async fn update_unit(
             ));
         }
         unit_driver::refresh(&state, &id).await;
-        return Ok(unit_after(&state, &id)?);
+        return Ok(unit_after(&state, &id, &headers).await?);
     }
     Ok(Json(updated))
 }
@@ -544,7 +576,7 @@ pub async fn activate_unit(
             serde_json::json!({"unit_id": id, "kind": unit.kind}),
             "api",
         );
-        return unit_after(&state, &id);
+        return unit_after(&state, &id, &headers).await;
     }
     if !matches!(unit.kind.as_str(), "group" | "service") {
         return Err(bad_request(format!(
@@ -563,7 +595,7 @@ pub async fn activate_unit(
         serde_json::json!({"unit_id": id, "kind": unit.kind, "instance_id": instance_id}),
         "api",
     );
-    unit_after(&state, &id)
+    unit_after(&state, &id, &headers).await
 }
 
 pub async fn deactivate_unit(
@@ -588,7 +620,7 @@ pub async fn deactivate_unit(
             serde_json::json!({"unit_id": id, "kind": unit.kind}),
             "api",
         );
-        return unit_after(&state, &id);
+        return unit_after(&state, &id, &headers).await;
     }
     if !matches!(unit.kind.as_str(), "group" | "service") {
         return Err(bad_request(format!(
@@ -607,20 +639,55 @@ pub async fn deactivate_unit(
         serde_json::json!({"unit_id": id, "kind": unit.kind, "instance_id": instance_id}),
         "api",
     );
-    unit_after(&state, &id)
+    unit_after(&state, &id, &headers).await
 }
 
-fn unit_after(state: &SharedState, id: &str) -> Result<Json<units::UnitView>, ApiError> {
+async fn unit_after(
+    state: &SharedState,
+    id: &str,
+    headers: &HeaderMap,
+) -> Result<Json<units::UnitView>, ApiError> {
+    let can_settings = caller_can_settings(state, headers).await;
     let conn = db_conn(state)?;
     units::get(&conn, id)
         .map_err(|err| bad_request(err.to_string()))?
+        .map(|unit| redact_unit_secrets(unit, can_settings))
         .map(Json)
         .ok_or_else(|| not_found("unit not found"))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::redact_unit_secrets;
     use crate::api::handlers::testutil::request;
+    #[test]
+    fn unit_env_secrets_are_redacted_without_settings() {
+        let unit = crate::units::UnitView {
+            id: "unit:1".into(),
+            kind: "container".into(),
+            driver: "container".into(),
+            name: "demo".into(),
+            desired: "active".into(),
+            generation: 0,
+            node_id: None,
+            labels: Default::default(),
+            spec: serde_json::json!({
+                "driver_spec": { "env": { "DB_PASSWORD": "top-secret", "PORT": "8080" } }
+            }),
+            created_at: String::new(),
+            updated_at: String::new(),
+            state: None,
+            instances: Vec::new(),
+        };
+        let redacted = redact_unit_secrets(unit.clone(), false);
+        assert_eq!(redacted.spec["driver_spec"]["env"]["DB_PASSWORD"], "***");
+        assert_eq!(redacted.spec["driver_spec"]["env"]["PORT"], "***");
+        let visible = redact_unit_secrets(unit, true);
+        assert_eq!(
+            visible.spec["driver_spec"]["env"]["DB_PASSWORD"],
+            "top-secret"
+        );
+    }
     use crate::state::test_state;
     use axum::http::StatusCode;
 
