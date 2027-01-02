@@ -1,16 +1,17 @@
-use axum::Json;
-use axum::body::Body;
-use axum::extract::{Path, Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
-use serde::Deserialize;
-
-use crate::api::handlers::{ErrorBody, map_result, not_found};
+use crate::api::handlers::{
+    ErrorBody, caller_can_settings, map_result, not_found, redact_instance_secrets,
+};
 use crate::instance::{
     self, HangarVersionsQuery, InstallHangarRequest, InstallModrinthRequest, InstallRequest,
     InstallSpigetRequest, ModrinthVersionsQuery, SearchQuery,
 };
 use crate::state::SharedState;
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 pub async fn list_plugins(
     State(state): State<SharedState>,
@@ -48,9 +49,14 @@ pub async fn list_core_loaders(
 pub async fn install_core(
     State(state): State<SharedState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     Json(req): Json<InstallRequest>,
 ) -> Result<impl IntoResponse, (StatusCode, Json<ErrorBody>)> {
-    map_result(instance::install_core(&state, &id, req).await)
+    let can_settings = caller_can_settings(&state, &headers).await;
+    let result = instance::install_core(&state, &id, req)
+        .await
+        .map(|view| redact_instance_secrets(view, can_settings));
+    map_result(result)
 }
 
 pub async fn modrinth_search(

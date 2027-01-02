@@ -44,6 +44,21 @@ pub async fn current_admin(
     let conn = db_conn(state)?;
     current_admin_on(state, headers, &conn)
 }
+pub async fn caller_can_settings(state: &SharedState, headers: &HeaderMap) -> bool {
+    match current_admin(state, headers).await {
+        Ok(admin) => crate::auth::can(&admin.role, "settings"),
+        Err(_) => false,
+    }
+}
+pub fn redact_instance_secrets(
+    mut view: crate::instance::InstanceView,
+    can_settings: bool,
+) -> crate::instance::InstanceView {
+    if !can_settings {
+        view.spec.webhook_url = None;
+    }
+    view
+}
 
 pub(super) fn current_admin_on(
     state: &SharedState,
