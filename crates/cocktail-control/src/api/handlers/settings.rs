@@ -57,9 +57,14 @@ pub async fn get_settings(State(state): State<SharedState>, headers: HeaderMap) 
     let Ok(panel) = crate::db::panel(&conn) else {
         return bad_request("无法读取面板设置").into_response();
     };
+    let can_settings = crate::auth::can(&admin.role, "settings");
     Json(SettingsResponse {
         panel_name: panel.panel_name,
-        webhook_url: panel.webhook_url,
+        webhook_url: if can_settings {
+            panel.webhook_url
+        } else {
+            None
+        },
         env_webhook_set: state.env_webhook_url.is_some(),
         env_api_token_set: state.env_api_token.is_some(),
         admin_username: admin.username,
