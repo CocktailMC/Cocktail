@@ -308,6 +308,8 @@ pub async fn create_unit(
         let conn = db_conn(&state)?;
         units::create_generic(&conn, name, &spec).map_err(|err| bad_request(err.to_string()))?
     };
+    let mut audit_spec = spec.driver_spec.clone();
+    crate::util::redact_env_values(&mut audit_spec);
     crate::util::audit(
         "unit.create",
         Some(&unit.id),
@@ -317,7 +319,7 @@ pub async fn create_unit(
             "kind": kind.as_str(),
             "driver": spec.driver,
             "desired": desired.as_str(),
-            "driver_spec": spec.driver_spec,
+            "driver_spec": audit_spec,
         }),
         "api",
     );
